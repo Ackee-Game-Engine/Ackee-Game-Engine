@@ -60,7 +60,8 @@ pub fn derive_resource(input: TokenStream) -> TokenStream {
 /// Makes a function a system (ABI 1.52): its parameters (`&SystemCtx`, `Query<Data, Filter>`,
 /// `Res<R>`, `ResMut<R>`, `Commands`) are its declaration, so what it reaches cannot drift from
 /// what it says. Options: `stage = pre_update | fixed_update | update | post_update`,
-/// `before = "label"`, `after = "label"`, `parallel`, `main_thread`, `predicted`.
+/// `before = "label"`, `after = "label"`, `replaces = "label"` (an engine system it runs in
+/// place of, ABI 1.56), `parallel`, `main_thread`, `predicted`.
 #[proc_macro_attribute]
 pub fn system(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = parse_macro_input!(item as syn::ItemFn);

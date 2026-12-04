@@ -73,8 +73,8 @@ pub use camera::{EditorCamera, ViewAngle};
 pub use character_creator::{CreatorSession, CreatorState};
 pub use editor::{
     ComponentView, DropTarget, Editor, EditorOptions, EntityKind, HierarchyRow, ModuleResourceRow,
-    ModuleSystemRow, PlayState, Preset, PresetCategory, PropertyRow, VatPreview, collider_children,
-    transform_desc,
+    ModuleSystemRow, PlayState, Preset, PresetCategory, PropertyRow, RuleRow, VatPreview,
+    collider_children, transform_desc,
 };
 pub use history::{Edit, EntityPath, History};
 pub use level_tools::{CameraBookmark, Matching, SceneViewState};

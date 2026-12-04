@@ -92,6 +92,7 @@ members = [
     "samples/dissolve_rust",
     "samples/runtime_mesh_rust",
     "samples/terraform_rust",
+    "samples/rules_rust",
     "samples/fire_smoke_rust",
     "samples/panning_water_rust",
     "samples/starter_fps_rust",

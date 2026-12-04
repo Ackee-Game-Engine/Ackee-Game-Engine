@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 55;
+pub const ACKEE_API_VERSION_MINOR: u32 = 56;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -463,6 +463,19 @@ pub const ACKEE_SCULPT_NOISE: u32 = 4;
 pub const ACKEE_TERRAIN_CLEAR_TREES: u32 = 1;
 /// Terraforming flags: grass density on the changed ground drops to zero.
 pub const ACKEE_TERRAIN_CLEAR_GRASS: u32 = 2;
+/// The first minor version with rules ([`AckeeApi::rule_count`] to
+/// [`AckeeApi::rule_set_enabled`], and [`AckeeSystemInfo::replaces`], ADR 0156): every named
+/// system of the schedule, the engine's and the modules', is a rule that gameplay can switch
+/// off or replace with a system of its own.
+pub const ACKEE_RULES_MINOR: u32 = 56;
+/// [`AckeeApi::rule_state`] and [`AckeeApi::rule_stage`]: no rule has that name.
+pub const ACKEE_RULE_UNKNOWN: i32 = -1;
+/// [`AckeeApi::rule_state`]: the rule is switched off.
+pub const ACKEE_RULE_OFF: i32 = 0;
+/// [`AckeeApi::rule_state`]: the rule runs.
+pub const ACKEE_RULE_ON: i32 = 1;
+/// [`AckeeApi::rule_state`]: a module system runs in the rule's place.
+pub const ACKEE_RULE_REPLACED: i32 = 2;
 /// [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
 pub const ACKEE_STAGE_PRE_UPDATE: u32 = 0;
 /// Once per fixed simulation step, before physics, beside `on_fixed_tick`.
@@ -6105,6 +6118,39 @@ pub struct AckeeApi {
         hardness: f32,
         amount: f32,
     ) -> bool,
+
+    // ----- ABI 1.56: rules (ADR 0156). -----------------------------------------------------
+    // `ACKEE_RULES_MINOR`. Every named system of the schedule, the engine's (`physics`,
+    // `water`, `crowds`, ...) and the modules' (`module.system`), is a rule: an entity with its
+    // name, stage and whether it runs. A rule switched off keeps its place in the order and runs
+    // again when it is switched on. A switch takes effect at the start of the next stage. The
+    // calls are refused in a parallel tick and a parallel system.
+    /// How many rules the schedule has (ABI 1.56).
+    pub rule_count: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// Writes up to `capacity` bytes of the `index`th rule's name to `out`, in the schedule's
+    /// order (stage by stage), and returns its full length; 0 past the last (ABI 1.56).
+    pub rule_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        index: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// What the rule `name` (UTF-8, not terminated) is doing: `ACKEE_RULE_ON`, `_OFF`,
+    /// `_REPLACED`, or `ACKEE_RULE_UNKNOWN` (ABI 1.56).
+    pub rule_state:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, name_len: usize) -> i32,
+    /// The stage the rule `name` runs in (an `ACKEE_STAGE_*` constant), or
+    /// `ACKEE_RULE_UNKNOWN` (ABI 1.56).
+    pub rule_stage:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, name_len: usize) -> i32,
+    /// Switches the rule `name` on or off (ABI 1.56). False for an unknown name, and for
+    /// switching on a rule a module system replaces.
+    pub rule_set_enabled: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_len: usize,
+        enabled: bool,
+    ) -> bool,
 }
 
 /// A circular sculpt of the ground ([`AckeeApi::terrain_sculpt`], ABI 1.55). A versioned
@@ -7157,6 +7203,16 @@ pub struct AckeeSystemInfo {
     pub resource_size: u32,
     /// Called once per run (once per piece for a parallel system). Required.
     pub run: Option<unsafe extern "C" fn(context: *const AckeeSystemContext) -> AckeeStatus>,
+
+    // ----- ABI 1.56 -------------------------------------------------------------------------
+    // Read only when the module's `abi_minor` is at least [`ACKEE_RULES_MINOR`] and
+    // `system_info_size` reaches past it.
+    /// One of the engine's own systems (a rule, ADR 0156, named as `before` names them:
+    /// `physics`, `water`, ...) that this system runs in place of, in the same stage, or empty.
+    /// While the module is loaded the engine's system does not run, and this one takes its
+    /// place in the order. An unknown name, another stage's system, a module's system and a
+    /// system another module already replaces are refused at load.
+    pub replaces: AckeeStr,
 }
 
 /// What a system's `run` is handed (ABI 1.52).
@@ -7433,7 +7489,11 @@ const _: () = {
     // ABI 1.55 (ADR 0155): three terraforming calls, from `terrain_sculpt` to `terrain_paint`.
     assert!(std::mem::offset_of!(AckeeApi, terrain_sculpt) == ACKEE_API_1_54_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, terrain_paint) == ACKEE_API_1_54_SIZE + 2 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_54_SIZE + 3 * 8);
+    assert!(ACKEE_API_1_55_SIZE == ACKEE_API_1_54_SIZE + 3 * 8);
+    // ABI 1.56 (ADR 0156): five rule calls, from `rule_count` to `rule_set_enabled`.
+    assert!(std::mem::offset_of!(AckeeApi, rule_count) == ACKEE_API_1_55_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, rule_set_enabled) == ACKEE_API_1_55_SIZE + 4 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_55_SIZE + 5 * 8);
     assert!(size_of::<AckeeTerrainSculpt>() == 48);
     assert!(std::mem::offset_of!(AckeeTerrainSculpt, center) == 12);
     assert!(std::mem::offset_of!(AckeeTerrainSculpt, seed) == 44);
@@ -7450,7 +7510,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeClock, flags) == 12);
     assert!(size_of::<AckeeChunk>() == 32);
     assert!(size_of::<AckeeSystemContext>() == 32);
-    assert!(size_of::<AckeeSystemInfo>() == 80);
+    // ABI 1.56 appended `replaces`; a module built before it declares 80 bytes.
+    assert!(std::mem::offset_of!(AckeeSystemInfo, replaces) == 80);
+    assert!(size_of::<AckeeSystemInfo>() == 96);
     assert!(size_of::<AckeeDataInfo>() == 64);
     assert!(size_of::<AckeeLatencyReport>() == 56);
     assert!(align_of::<AckeeLatencyReport>() == 8);
@@ -7664,6 +7726,10 @@ pub const ACKEE_API_1_53_SIZE: usize = 4712;
 /// The size of [`AckeeApi`] as ABI 1.54 laid it out, which is where the 1.55 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_54_SIZE: usize = 4776;
+
+/// The size of [`AckeeApi`] as ABI 1.55 laid it out, which is where the 1.56 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_55_SIZE: usize = 4800;
 
 #[cfg(test)]
 mod tests {

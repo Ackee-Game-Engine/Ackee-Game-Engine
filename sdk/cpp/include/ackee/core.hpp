@@ -1358,6 +1358,16 @@ enum class SculptTool : std::uint32_t {
     Noise = ACKEE_SCULPT_NOISE,
 };
 
+/// What a rule (a named system of the schedule, ABI 1.56) is doing.
+enum class RuleState : std::int32_t {
+    /// No rule has that name (or the host is older than ABI 1.56).
+    Unknown = ACKEE_RULE_UNKNOWN,
+    Off = ACKEE_RULE_OFF,
+    On = ACKEE_RULE_ON,
+    /// A module system runs in its place.
+    Replaced = ACKEE_RULE_REPLACED,
+};
+
 /// What a terraforming edit clears from the ground it changes (ABI 1.55); combine with `|`.
 enum class TerrainClear : std::uint32_t {
     None = 0,
@@ -7277,6 +7287,45 @@ protected:
                                    AckeeVec3{center.x, center.y, center.z}, radius, hardness, amount);
     }
 
+    [[nodiscard]] bool has_rules() const { return api().abi_minor >= ACKEE_RULES_MINOR; }
+    /// What the rule `name` (`"physics"`, `"water"`, `"my_game.steer"`) is doing.
+    [[nodiscard]] RuleState rule_state(std::string_view name) const {
+        if (!has_rules()) {
+            return RuleState::Unknown;
+        }
+        return static_cast<RuleState>(api().rule_state(context().host, name.data(), name.size()));
+    }
+    /// The stage the rule `name` runs in (an `ACKEE_STAGE_*` constant), or -1.
+    [[nodiscard]] int rule_stage(std::string_view name) const {
+        if (!has_rules()) {
+            return ACKEE_RULE_UNKNOWN;
+        }
+        return api().rule_stage(context().host, name.data(), name.size());
+    }
+    /// Switches the rule `name` on or off from the next stage on. False for an unknown name, for
+    /// switching on a rule a module system replaces, and on an older host.
+    bool set_rule_enabled(std::string_view name, bool enabled) {
+        if (!has_rules()) {
+            return false;
+        }
+        return api().rule_set_enabled(context().host, name.data(), name.size(), enabled);
+    }
+    /// Every rule's name, in the schedule's order (stage by stage).
+    [[nodiscard]] std::vector<std::string> rules() const {
+        std::vector<std::string> names;
+        if (!has_rules()) {
+            return names;
+        }
+        const std::uint32_t count = api().rule_count(context().host);
+        names.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            std::string name(api().rule_name(context().host, i, nullptr, 0), '\0');
+            api().rule_name(context().host, i, name.data(), name.size());
+            names.push_back(std::move(name));
+        }
+        return names;
+    }
+
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }
     /// Asks the engine to preload each of `paths` (relative to the asset directory) on its I/O
     /// workers. Returns how many it took; a path already asked for counts.
@@ -8914,6 +8963,8 @@ struct SystemEntry {
     std::uint32_t flags = 0;
     std::vector<std::string> before;
     std::vector<std::string> after;
+    /// The engine system it runs in place of (ABI 1.56), or empty.
+    std::string replaces;
     std::vector<std::vector<std::pair<std::string, std::uint32_t>>> queries;
     std::vector<std::pair<std::string, bool>> resources;
     AckeeStatus (*run)(const AckeeSystemContext*) noexcept = nullptr;
@@ -9131,6 +9182,7 @@ struct TestRegistrar {
                 static_cast<std::uint32_t>(t.resources.size()),
                 static_cast<std::uint32_t>(sizeof(AckeeResourceAccess)),
                 entry.run,
+                entry.replaces.empty() ? AckeeStr{nullptr, 0} : str(entry.replaces),
             });
         }
         ext.data_count = static_cast<std::uint32_t>(data_infos.size());

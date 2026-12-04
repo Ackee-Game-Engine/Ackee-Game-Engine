@@ -38,6 +38,7 @@ mod error;
 mod external;
 mod query;
 mod reactive;
+mod rules;
 mod system;
 mod world;
 
@@ -59,5 +60,6 @@ pub use query::{
     Without,
 };
 pub use reactive::{MAX_OBSERVER_ROUNDS, ObserverFn, ObserverId, RequireFn, Trigger};
+pub use rules::{Rule, RuleError, RuleState, Rules, rule, rule_state, set_rule_enabled};
 pub use system::{SystemAccess, SystemWorld, WorldView};
 pub use world::{DynamicResourceId, MigrateFn, ResourceGuard, World};

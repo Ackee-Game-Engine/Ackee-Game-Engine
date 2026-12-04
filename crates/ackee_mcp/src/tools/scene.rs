@@ -726,6 +726,47 @@ pub const TOOLS: &[ToolDesc] = &[
         read_only: false,
         long_running: false,
     },
+    ToolDesc {
+        name: "scene.rules",
+        title: "The game's rules",
+        summary: "Lists every rule of the game's schedule (ADR 0156): the engine's named systems \
+                  and the modules', with what switches each.",
+        details: "A rule switched off does not run and keeps its place in the order. While the \
+                  editor plays, `on` is the running game's switch; otherwise it is what the \
+                  project's `[rules]` and the scene's `rules` map make it.",
+        permission: Permission::Read,
+        params: &[],
+        result: "`rules`: an array of `{ name, stage, module, replaced_by, project_off, scene, on }` \
+                 (`module` null for the engine's own, `scene` null where the scene does not \
+                 name it).",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.set_rule",
+        title: "Switch a rule",
+        summary: "Switches a rule of the game's schedule on or off (ADR 0156).",
+        details: "While editing it sets the scene's `rules` map, as one undo step; leave `on` out \
+                  to start the rule as the project does. While the editor plays it switches the \
+                  running game's rule and leaves the scene alone. A rule a module system \
+                  replaces cannot be switched on.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required(
+                "name",
+                ParamType::Text,
+                "The rule: `physics`, `my_game.steer`",
+            ),
+            Param::optional(
+                "on",
+                ParamType::Bool,
+                "On or off; left out, as the project starts it",
+            ),
+        ],
+        result: "the rule as it now stands, as `scene.rules` gives it.",
+        read_only: false,
+        long_running: false,
+    },
 ];
 
 const RESOURCES: &[ResourceDesc] = &[ResourceDesc {
@@ -799,6 +840,8 @@ impl ToolSet for SceneTools {
             "scene.weather_get" => Ok(ToolOutput::json(weather_json(session.editor()))),
             "scene.weather_set" => weather_set(session, args),
             "scene.set_globals" => set_globals(session, args),
+            "scene.rules" => Ok(ToolOutput::json(rules_json(session.editor_mut()))),
+            "scene.set_rule" => set_rule(session, args),
             "scene.resources" => Ok(ToolOutput::json(resources_json(session.editor()))),
             "scene.set_resource" => set_resource(session, args),
             "scene.schedule" => Ok(ToolOutput::json(schedule_json(session.editor_mut()))),
@@ -1978,6 +2021,44 @@ fn schedule_json(editor: &mut Editor) -> Value {
         })
         .collect();
     serde_json::json!({ "text": editor.describe_schedule(), "modules": modules })
+}
+
+fn rule_json(rule: &ackee_editor_core::RuleRow) -> Value {
+    serde_json::json!({
+        "name": rule.name,
+        "stage": format!("{:?}", rule.stage),
+        "module": rule.module,
+        "replaced_by": rule.replaced_by,
+        "project_off": rule.project_off,
+        "scene": rule.scene,
+        "on": rule.on,
+    })
+}
+
+fn rules_json(editor: &mut Editor) -> Value {
+    let rules: Vec<Value> = editor.rules().iter().map(rule_json).collect();
+    serde_json::json!({ "rules": rules })
+}
+
+fn set_rule(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let name = args.text("name")?.to_owned();
+    let on = match args.given("on")? {
+        true => Some(args.bool("on", true)?),
+        false => None,
+    };
+    let editor = session.editor_mut();
+    if !editor.rules().iter().any(|r| r.name == name) {
+        return Err(ToolError::new(format!(
+            "no rule is called `{name}`; `scene.rules` lists them"
+        )));
+    }
+    failed(editor.set_rule(&name, on))?;
+    let rule = editor
+        .rules()
+        .into_iter()
+        .find(|r| r.name == name)
+        .expect("checked above");
+    Ok(ToolOutput::json(rule_json(&rule)))
 }
 
 fn set_globals(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {

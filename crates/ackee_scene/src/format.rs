@@ -56,6 +56,11 @@ pub struct SceneFile {
     /// defaults.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resources: BTreeMap<String, BTreeMap<String, PropertyLiteral>>,
+    /// Rules (ADR 0156) the scene switches, by name: `false` off, `true` on. Switched when the
+    /// scene loads and switched back when it goes. A save records every rule gameplay left
+    /// other than how the game starts it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rules: BTreeMap<String, bool>,
 }
 
 /// A sub-level of a persistent scene.
@@ -6452,6 +6457,7 @@ impl SceneFile {
             sub_levels: self.sub_levels.clone(),
             world_origin: self.world_origin,
             resources: self.resources.clone(),
+            rules: self.rules.clone(),
         }
     }
 }

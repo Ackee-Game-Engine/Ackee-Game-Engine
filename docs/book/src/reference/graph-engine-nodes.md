@@ -541,7 +541,9 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.persisted` (pure) | `name`: string | `found`: bool, `kind`: u32, `boolean`: bool, `integer`: i64, `number`: f64, `text`: string | `persist_get` |
 | `native.player_killed` | `victim`: u32, `by`: i64 | `Result`: bool | `rules_killed` |
 | `native.possess` | `player`: u32, `pawn`: entity | `Result`: bool | `pawn_possess` |
+| `native.rule_state` (pure) | `name`: string | `Result`: i32 | `rule_state` |
 | `native.set_persisted` | `name`: string, `kind`: u32, `boolean`: bool, `integer`: i64, `number`: f64, `text`: string | `Result`: bool | `persist_set` |
+| `native.set_rule_enabled` | `name`: string, `enabled`: bool | `Result`: bool | `rule_set_enabled` |
 
 ## Game / Saves
 
@@ -1239,3 +1241,6 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `terrain_sculpt` | terraforming is a city builder's or a landscaping tool's work, written in Rust and C++: a path to level is an array of points a graph has no list for, and a sculpt is a versioned settings struct; nodes for sculpting and painting are a follow-up |
 | `terrain_flatten_path` | terraforming is a city builder's or a landscaping tool's work, written in Rust and C++: a path to level is an array of points a graph has no list for, and a sculpt is a versioned settings struct; nodes for sculpting and painting are a follow-up |
 | `terrain_paint` | terraforming is a city builder's or a landscaping tool's work, written in Rust and C++: a path to level is an array of points a graph has no list for, and a sculpt is a versioned settings struct; nodes for sculpting and painting are a follow-up |
+| `rule_count` | listing the schedule's rules is for tools, debug screens and code that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and `native.rule_state` |
+| `rule_name` | listing the schedule's rules is for tools, debug screens and code that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and `native.rule_state` |
+| `rule_stage` | listing the schedule's rules is for tools, debug screens and code that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and `native.rule_state` |

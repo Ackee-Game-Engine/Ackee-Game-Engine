@@ -378,7 +378,15 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("terrain_sculpt", TERRAFORMING),
     ("terrain_flatten_path", TERRAFORMING),
     ("terrain_paint", TERRAFORMING),
+    ("rule_count", RULE_LISTING),
+    ("rule_name", RULE_LISTING),
+    ("rule_stage", RULE_LISTING),
 ];
+
+/// Why the ABI 1.56 rule listing has no node.
+const RULE_LISTING: &str = "listing the schedule's rules is for tools, debug screens and code \
+     that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and \
+     `native.rule_state`";
 
 /// Why the ABI 1.55 terraforming calls have no node.
 const TERRAFORMING: &str = "terraforming is a city builder's or a landscaping tool's work, \
@@ -565,6 +573,38 @@ pub(crate) fn natives() -> &'static [Native] {
                 },
             )
             .at("Game|Globals", &["global_set"]),
+            native(
+                "rule_state",
+                FunctionFlags::PURE,
+                &[("name", TypeDesc::String)],
+                Some(TypeDesc::I32),
+                |world, args| {
+                    let state = match ackee_ecs::rule_state(world, text(&args[0])) {
+                        Some(ackee_ecs::RuleState::On) => ackee_script_api::ACKEE_RULE_ON,
+                        Some(ackee_ecs::RuleState::Off) => ackee_script_api::ACKEE_RULE_OFF,
+                        Some(ackee_ecs::RuleState::Replaced) => {
+                            ackee_script_api::ACKEE_RULE_REPLACED
+                        }
+                        None => ackee_script_api::ACKEE_RULE_UNKNOWN,
+                    };
+                    Ok(Some(PropertyValue::I32(state)))
+                },
+            )
+            .at("Game|Rules", &["rule_state"]),
+            native(
+                "set_rule_enabled",
+                FunctionFlags::default(),
+                &[("name", TypeDesc::String), ("enabled", TypeDesc::Bool)],
+                Some(TypeDesc::Bool),
+                |world, args| {
+                    let PropertyValue::Bool(enabled) = args[1] else {
+                        return Err("`enabled` must be bool".into());
+                    };
+                    let done = ackee_ecs::set_rule_enabled(world, text(&args[0]), enabled).is_ok();
+                    Ok(Some(PropertyValue::Bool(done)))
+                },
+            )
+            .at("Game|Rules", &["rule_set_enabled"]),
             native(
                 "play_sound",
                 FunctionFlags::default(),

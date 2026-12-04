@@ -197,6 +197,44 @@ Module systems join the engine's schedule as its own systems do. The schedule pl
 system in a layer by what it reads and writes, and runs systems that cannot see each other's
 data side by side.
 
+### Rules
+
+Every labelled system of the schedule is a **rule**: the engine's own (`physics`, `water`,
+`crowds`, `wind field`, ...) and every module system (`my_game.steer`). A rule can be switched
+off and on again, or replaced (ABI 1.56, [ADR 0156](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0156-rules.md)).
+A rule that is off keeps its place in the order, so switching it on again puts it back where
+it was. A switch takes effect from the next stage on.
+
+```rust
+// The game's own physics, in place of the engine's.
+#[system(stage = fixed_update, parallel, replaces = "physics")]
+fn fall(ctx: &SystemCtx, mut balls: Query<(&mut Transform, &mut Ball)>) { /* ... */ }
+
+#[system(stage = update, main_thread)]
+fn controls(ctx: &SystemCtx) {
+    let mut engine = ctx.engine();
+    if engine.key_pressed(Key::Space) {
+        let on = engine.rule_state("my_game.fall") != Some(RuleState::On);
+        engine.set_rule_enabled("my_game.fall", on);
+    }
+}
+```
+
+- `replaces = "label"` (C++: `ackee::replaces("label")`) names an engine rule in the same
+  stage. While the module is loaded, that rule does not run and this system runs in its place.
+  A rule can be replaced only once, and a replaced rule cannot be switched on.
+- `rule_state`, `rule_stage`, `set_rule_enabled` and `rules()` are on the engine's API (C++:
+  the same on `ackee::Component`, with `has_rules()`). Graphs have **Rule State** and
+  **Set Rule Enabled**.
+- `[rules] disabled = ["wind field"]` in `ackee.toml` starts rules off for the whole game. A
+  scene's `rules: {"physics": false}` switches rules while the scene is loaded. A name that no
+  rule has is warned about once.
+- The Systems panel lists every rule with a switch. MCP has `scene.rules` and
+  `scene.set_rule`.
+
+`samples/rules_rust` brings its own physics: its `fall` system replaces `physics`, and Space
+switches it off and on again.
+
 ### Parallel and main-thread systems
 
 A system is one of three kinds.

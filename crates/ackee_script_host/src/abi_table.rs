@@ -1047,4 +1047,10 @@ ackee_abi_core::abi_table! {
         host => crate::api_terraform::terrain_flatten_path;
     terrain_paint(layer: Str, center: AckeeVec3, radius: f32, hardness: f32, amount: f32) -> bool = false;
         host => crate::api_terraform::terrain_paint;
+    rule_count() -> u32 = 0; host => crate::api_rules::rule_count;
+    rule_name(index: u32, out: TextOut) -> usize = 0; host => crate::api_rules::rule_name;
+    rule_state(name: Str) -> i32 = ACKEE_RULE_UNKNOWN; host => crate::api_rules::rule_state;
+    rule_stage(name: Str) -> i32 = ACKEE_RULE_UNKNOWN; host => crate::api_rules::rule_stage;
+    rule_set_enabled(name: Str, enabled: bool) -> bool = false;
+        host => crate::api_rules::rule_set_enabled;
 }

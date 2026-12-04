@@ -59,8 +59,8 @@ use std::fmt::Write as _;
 
 use ackee_core::{FixedTime, Time, tasks};
 use ackee_ecs::{
-    Access, CommandQueue, ExternalBody, ExternalSystems, ResourceGuard, SystemAccess, SystemWorld,
-    Ticks, World,
+    Access, CommandQueue, Entity, ExternalBody, ExternalSystems, ResourceGuard, Rule, Rules,
+    SystemAccess, SystemWorld, Ticks, World,
 };
 
 /// A stage of the frame. See the [module docs](self).
@@ -251,6 +251,12 @@ struct Entry {
     /// Came from the world's [`ExternalSystems`] (a module's system, Phase 26), and goes when
     /// that changes.
     external: bool,
+    /// Its rule entity (ADR 0156), once the schedule has made it. Unlabelled systems have none.
+    rule: Option<Entity>,
+    /// Whether its rule lets it run, read at the start of each stage.
+    runs: bool,
+    /// The system of the schedule's own it runs in place of (a module system's `replaces`).
+    replaces: Option<String>,
 }
 
 #[derive(Default)]
@@ -267,6 +273,16 @@ struct StageSystems {
 }
 
 impl StageSystems {
+    /// Reads from each system's rule entity whether it runs this time (ADR 0156).
+    fn read_rules(&mut self, world: &World) {
+        for entry in &mut self.entries {
+            entry.runs = entry
+                .rule
+                .and_then(|e| world.get::<Rule>(e))
+                .is_none_or(Rule::runs);
+        }
+    }
+
     /// Works out the serial order from `before` and `after` only, then the layers from that
     /// order and the resolved accesses.
     fn sort(&mut self, stage: Stage, world: &mut World) {
@@ -309,6 +325,21 @@ impl StageSystems {
                         after = %label,
                         "ordering refers to a system that is not in this stage"
                     ),
+                }
+            }
+        }
+        // A system that replaces another takes its place: it follows what the other follows
+        // and goes before what the other goes before.
+        for (i, entry) in self.entries.iter().enumerate() {
+            let Some(j) = entry.replaces.as_deref().and_then(index_of) else {
+                continue;
+            };
+            let inherited = predecessors[j].clone();
+            predecessors[i].push(j);
+            predecessors[i].extend(inherited.into_iter().filter(|&p| p != i));
+            for (k, p) in predecessors.iter_mut().enumerate() {
+                if k != i && p.contains(&j) {
+                    p.push(i);
                 }
             }
         }
@@ -443,7 +474,13 @@ impl StageSystems {
         guarded: &[(TypeId, &'static str)],
     ) {
         let indices = std::mem::take(&mut self.layers[layer]);
-        match indices.as_slice() {
+        // A system whose rule is off keeps its place, and its last run, but does not run.
+        let running: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| self.entries[i].runs)
+            .collect();
+        match running.as_slice() {
             [] => {}
             &[i] if matches!(self.bodies[i], SystemBody::Exclusive(_)) => {
                 // An exclusive system sees everything, including commands queued before it.
@@ -483,7 +520,7 @@ impl StageSystems {
                 }
                 entry.last_run = entry.this_run;
             }
-            _ => self.run_parallel_layer(stage, &indices, world),
+            _ => self.run_parallel_layer(stage, &running, world),
         }
         self.layers[layer] = indices;
     }
@@ -562,6 +599,17 @@ impl StageSystems {
     }
 }
 
+/// A rule as [`Schedule::rule_list`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleInfo {
+    pub name: String,
+    pub stage: Stage,
+    /// The module it came from; none for the engine's own.
+    pub module: Option<String>,
+    /// The module system that replaces it.
+    pub replaced_by: Option<String>,
+}
+
 /// The systems of an app, grouped by stage.
 #[derive(Default)]
 pub struct Schedule {
@@ -572,6 +620,8 @@ pub struct Schedule {
     external_version: u64,
     /// Whether the schedule's own labels went to the world's [`ExternalSystems`].
     labels_published: bool,
+    /// Whether the rule entities have to be brought up to date with the systems (ADR 0156).
+    rules_dirty: bool,
 }
 
 impl fmt::Debug for Schedule {
@@ -629,9 +679,13 @@ impl Schedule {
             memory,
             guard: None,
             external: false,
+            rule: None,
+            runs: true,
+            replaces: None,
         });
         systems.bodies.push(spec.body);
         systems.dirty = true;
+        self.rules_dirty = true;
         self
     }
 
@@ -652,6 +706,13 @@ impl Schedule {
     }
 
     fn sync_external(&mut self, world: &mut World) {
+        self.sync_modules(world);
+        if self.rules_dirty {
+            self.sync_rules(world);
+        }
+    }
+
+    fn sync_modules(&mut self, world: &mut World) {
         let Some(external) = world.resource_mut::<ExternalSystems>() else {
             return;
         };
@@ -672,9 +733,12 @@ impl Schedule {
         }
         self.external_version = external.version();
         let systems = external.systems().to_vec();
+        self.rules_dirty = true;
         for stage in Stage::ALL {
             let stage_systems = &mut self.stages[stage.index()];
             let mut last_runs = std::collections::HashMap::new();
+            // A reloaded system keeps its rule entity, and so whether it is switched on.
+            let mut rules = std::collections::HashMap::new();
             let mut index = 0;
             while index < stage_systems.entries.len() {
                 if stage_systems.entries[index].external {
@@ -682,6 +746,9 @@ impl Schedule {
                     stage_systems.bodies.remove(index);
                     if let Some(label) = entry.label {
                         last_runs.insert(label.to_string(), entry.last_run);
+                        if let Some(rule) = entry.rule {
+                            rules.insert(label.to_string(), rule);
+                        }
                     }
                 } else {
                     index += 1;
@@ -700,7 +767,16 @@ impl Schedule {
             for system in systems.iter().filter(|s| s.stage == stage.index()) {
                 let mut after = system.after.clone();
                 let mut place = None;
-                if system.before.is_empty() && system.after.is_empty() {
+                if let Some(target) = &system.replaces {
+                    // In the replaced system's place: after it (it no longer runs, but keeps its
+                    // place in the order) and, through `sort`, before whatever follows it.
+                    after.push(target.clone());
+                    place = stage_systems
+                        .entries
+                        .iter()
+                        .position(|e| e.label.as_deref() == Some(target.as_str()))
+                        .map(|at| at + 1);
+                } else if system.before.is_empty() && system.after.is_empty() {
                     for label in system
                         .default_after
                         .iter()
@@ -751,6 +827,9 @@ impl Schedule {
                     memory,
                     guard: None,
                     external: true,
+                    rule: rules.remove(&system.label),
+                    runs: true,
+                    replaces: system.replaces.clone(),
                 };
                 match place {
                     Some(at) => {
@@ -767,6 +846,127 @@ impl Schedule {
         }
     }
 
+    /// Brings the rule entities (ADR 0156) up to date with the systems: makes one for each
+    /// labelled system that has none, marks the systems replaced by a module's, despawns the
+    /// rules of systems that went, and gives the world's [`Rules`] the new table.
+    fn sync_rules(&mut self, world: &mut World) {
+        self.rules_dirty = false;
+        if world.resource::<Rules>().is_none() {
+            world.insert_resource(Rules::default());
+        }
+        let old: Vec<Entity> = world
+            .resource::<Rules>()
+            .map(|r| r.iter().map(|(_, e)| e).collect())
+            .unwrap_or_default();
+        let mut order = Vec::new();
+        for stage in Stage::ALL {
+            let systems = &mut self.stages[stage.index()];
+            let replaced: std::collections::HashMap<String, String> = systems
+                .entries
+                .iter()
+                .filter_map(|e| Some((e.replaces.clone()?, e.label.as_deref()?.to_owned())))
+                .collect();
+            for entry in &mut systems.entries {
+                let Some(label) = entry.label.as_deref() else {
+                    continue;
+                };
+                if order
+                    .iter()
+                    .any(|(name, _): &(String, Entity)| name == label)
+                {
+                    // The same label in an earlier stage has the rule; labels are unique only
+                    // within a stage.
+                    ackee_core::log::warn!(
+                        ?stage,
+                        rule = label,
+                        "two stages have a system of this name; only the first is a rule"
+                    );
+                    entry.rule = None;
+                    continue;
+                }
+                let replaced_by = replaced.get(label).cloned();
+                let alive = entry
+                    .rule
+                    .is_some_and(|e| world.is_alive(e) && world.get::<Rule>(e).is_some());
+                let entity = match (alive, entry.rule) {
+                    (true, Some(entity)) => {
+                        let rule = world.get::<Rule>(entity).expect("checked alive");
+                        if rule.replaced_by != replaced_by {
+                            let rule = world.get_mut::<Rule>(entity).expect("checked alive");
+                            rule.replaced_by = replaced_by;
+                        }
+                        entity
+                    }
+                    _ => {
+                        let enabled = !world
+                            .resource::<Rules>()
+                            .is_some_and(|r| r.starts_off(label));
+                        let module = entry
+                            .external
+                            .then(|| label.split_once('.').map(|(m, _)| m.to_owned()))
+                            .flatten();
+                        world.spawn_bundle((Rule {
+                            name: label.to_owned(),
+                            stage: stage.index(),
+                            module,
+                            enabled,
+                            replaced_by,
+                        },))
+                    }
+                };
+                entry.rule = Some(entity);
+                order.push((label.to_owned(), entity));
+            }
+        }
+        for entity in old {
+            if !order.iter().any(|(_, e)| *e == entity) && world.is_alive(entity) {
+                world.despawn(entity);
+            }
+        }
+        if let Some(rules) = world.resource_mut::<Rules>() {
+            rules.set_order(order);
+            for name in rules.take_unknown_presets() {
+                ackee_core::log::warn!(
+                    rule = %name,
+                    "no system is called this, so switching it off does nothing; \
+                     MCP's scene.rules lists the rules"
+                );
+            }
+        }
+    }
+
+    /// Every rule the schedule has (ADR 0156), stage by stage, as it would make them: for a
+    /// schedule that is described but not run, such as the editor's while it edits, which makes
+    /// no rule entities. A label in two stages is a rule in the first only.
+    pub fn rule_list(&mut self, world: &mut World) -> Vec<RuleInfo> {
+        self.sync_modules(world);
+        let mut out: Vec<RuleInfo> = Vec::new();
+        for stage in Stage::ALL {
+            let entries = &self.stages[stage.index()].entries;
+            for entry in entries {
+                let Some(label) = entry.label.as_deref() else {
+                    continue;
+                };
+                if out.iter().any(|r| r.name == label) {
+                    continue;
+                }
+                out.push(RuleInfo {
+                    name: label.to_owned(),
+                    stage,
+                    module: entry
+                        .external
+                        .then(|| label.split_once('.').map(|(m, _)| m.to_owned()))
+                        .flatten(),
+                    replaced_by: entries
+                        .iter()
+                        .find(|e| e.replaces.as_deref() == Some(label))
+                        .and_then(|e| e.label.as_deref().map(str::to_owned)),
+                });
+            }
+        }
+        out
+    }
+
     /// Number of systems in a stage.
     pub fn system_count(&self, stage: Stage) -> usize {
         self.stages[stage.index()].entries.len()
@@ -778,7 +978,7 @@ impl Schedule {
     /// Needs the world the stage will run against, because a declaration resolves to component
     /// ids that are that world's.
     pub fn run_order(&mut self, stage: Stage, world: &mut World) -> Vec<Vec<String>> {
-        self.sync_external(world);
+        self.sync_modules(world);
         let systems = &mut self.stages[stage.index()];
         systems.sort(stage, world);
         systems
@@ -796,7 +996,7 @@ impl Schedule {
     /// The serial order of a stage: the order a single thread runs its systems in, which is
     /// also the order their commands are merged in.
     pub fn serial_order(&mut self, stage: Stage, world: &mut World) -> Vec<String> {
-        self.sync_external(world);
+        self.sync_modules(world);
         let systems = &mut self.stages[stage.index()];
         systems.sort(stage, world);
         systems
@@ -809,7 +1009,7 @@ impl Schedule {
     /// The whole schedule as text: every stage, its layers, and what each system declared.
     /// The book's "Threads" chapter is generated from this.
     pub fn describe(&mut self, world: &mut World) -> String {
-        self.sync_external(world);
+        self.sync_modules(world);
         let mut out = String::new();
         for stage in Stage::ALL {
             let _ = writeln!(out, "{stage:?}");
@@ -838,7 +1038,12 @@ impl Schedule {
                         }
                         names.join(", ")
                     };
-                    let _ = writeln!(out, "    {} [{declared}]", entry.display);
+                    let state = match entry.rule.and_then(|e| world.get::<Rule>(e)) {
+                        Some(rule) if rule.replaced_by.is_some() => " (replaced)",
+                        Some(rule) if !rule.enabled => " (off)",
+                        _ => "",
+                    };
+                    let _ = writeln!(out, "    {}{state} [{declared}]", entry.display);
                 }
             }
         }
@@ -848,7 +1053,9 @@ impl Schedule {
     /// Runs one stage once.
     pub fn run_stage(&mut self, stage: Stage, world: &mut World) {
         self.sync_external(world);
-        self.stages[stage.index()].run(stage, world, &self.guarded);
+        let systems = &mut self.stages[stage.index()];
+        systems.read_rules(world);
+        systems.run(stage, world, &self.guarded);
     }
 
     /// Runs a frame: pre-update, as many fixed updates as the frame's time allows,
@@ -956,6 +1163,147 @@ mod tests {
         let text = schedule.describe(&mut world);
         assert!(text.contains("declared [exclusive; "), "{text}");
         assert!(text.contains("asks [exclusive]"), "{text}");
+    }
+
+    /// A module's system as the world's `ExternalSystems` carries it, logging its name.
+    fn external(log: &Log, label: &str, replaces: Option<&str>) -> ackee_ecs::ExternalSystem {
+        let log = log.clone();
+        let name = label.to_owned();
+        ackee_ecs::ExternalSystem {
+            label: label.to_owned(),
+            stage: Stage::Update.index(),
+            before: Vec::new(),
+            after: Vec::new(),
+            default_after: Vec::new(),
+            replaces: replaces.map(str::to_owned),
+            access: Access::exclusive(),
+            names: Vec::new(),
+            body: ExternalBody::Exclusive(Arc::new(move |_: &mut World| {
+                log.lock().unwrap().push(name.clone());
+            })),
+        }
+    }
+
+    fn rules_world() -> World {
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        world.insert_resource(ExternalSystems::default());
+        world
+    }
+
+    #[test]
+    fn a_rule_switched_off_keeps_its_place_and_runs_again_when_on() {
+        let log: Log = Arc::default();
+        let mut schedule = Schedule::new();
+        for name in ["input", "physics", "water"] {
+            schedule.add_system(Stage::Update, log_system(&log, name));
+        }
+        let mut world = rules_world();
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(read(&log), ["input", "physics", "water"]);
+        // Every labelled system is a rule entity.
+        let rules: Vec<String> = world
+            .resource::<Rules>()
+            .unwrap()
+            .iter()
+            .map(|(n, _)| n.to_owned())
+            .collect();
+        assert_eq!(rules, ["input", "physics", "water"]);
+        let entity = world
+            .resource::<Rules>()
+            .unwrap()
+            .entity("physics")
+            .unwrap();
+        assert_eq!(
+            world.get::<Rule>(entity).unwrap().stage,
+            Stage::Update.index()
+        );
+
+        log.lock().unwrap().clear();
+        ackee_ecs::set_rule_enabled(&mut world, "physics", false).unwrap();
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(read(&log), ["input", "water"]);
+        assert!(schedule.describe(&mut world).contains("physics (off)"));
+
+        // Editing the component is the same switch.
+        log.lock().unwrap().clear();
+        world.get_mut::<Rule>(entity).unwrap().enabled = true;
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(read(&log), ["input", "physics", "water"]);
+    }
+
+    #[test]
+    fn a_module_system_replaces_an_engine_rule_in_its_place_until_it_goes() {
+        let log: Log = Arc::default();
+        let mut schedule = Schedule::new();
+        for name in ["input", "physics", "water"] {
+            schedule.add_system(Stage::Update, log_system(&log, name));
+        }
+        let mut world = rules_world();
+        world
+            .resource_mut::<ExternalSystems>()
+            .unwrap()
+            .set(vec![external(&log, "game.physics", Some("physics"))]);
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(read(&log), ["input", "game.physics", "water"]);
+        assert_eq!(
+            ackee_ecs::rule_state(&world, "physics"),
+            Some(ackee_ecs::RuleState::Replaced)
+        );
+        assert!(ackee_ecs::set_rule_enabled(&mut world, "physics", true).is_err());
+        let module = world
+            .resource::<Rules>()
+            .unwrap()
+            .entity("game.physics")
+            .and_then(|e| world.get::<Rule>(e))
+            .and_then(|r| r.module.clone());
+        assert_eq!(module.as_deref(), Some("game"));
+
+        // The module goes: its rule goes and the engine's runs again.
+        log.lock().unwrap().clear();
+        world
+            .resource_mut::<ExternalSystems>()
+            .unwrap()
+            .set(Vec::new());
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(read(&log), ["input", "physics", "water"]);
+        assert_eq!(
+            ackee_ecs::rule_state(&world, "physics"),
+            Some(ackee_ecs::RuleState::On)
+        );
+        assert!(
+            world
+                .resource::<Rules>()
+                .unwrap()
+                .entity("game.physics")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_reloaded_module_system_keeps_its_rule_and_its_switch() {
+        let log: Log = Arc::default();
+        let mut schedule = Schedule::new();
+        let mut world = rules_world();
+        world
+            .resource_mut::<ExternalSystems>()
+            .unwrap()
+            .set(vec![external(&log, "game.steer", None)]);
+        schedule.run_stage(Stage::Update, &mut world);
+        let before = world.resource::<Rules>().unwrap().entity("game.steer");
+        ackee_ecs::set_rule_enabled(&mut world, "game.steer", false).unwrap();
+        // A hot reload hands the schedule the same system again.
+        world
+            .resource_mut::<ExternalSystems>()
+            .unwrap()
+            .set(vec![external(&log, "game.steer", None)]);
+        log.lock().unwrap().clear();
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(
+            world.resource::<Rules>().unwrap().entity("game.steer"),
+            before
+        );
+        assert!(read(&log).is_empty(), "still off");
     }
 
     #[test]

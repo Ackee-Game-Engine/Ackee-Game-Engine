@@ -103,6 +103,7 @@ mod ragdoll;
 mod reactivity;
 mod reflect;
 mod render_extras;
+mod rules;
 mod servers;
 mod sky;
 mod sound;
@@ -186,6 +187,7 @@ pub use reflect::{
     Value,
 };
 pub use render_extras::{CrowdBands, CrowdMember, Impostor};
+pub use rules::RuleState;
 pub use servers::ReplayState;
 pub use sound::{Rolloff, Spatial};
 pub use splines::SplineFrame;
@@ -213,6 +215,7 @@ pub mod ffi {
 
 /// The types most modules need.
 pub mod prelude {
+    pub use crate::RuleState;
     pub use crate::{
         AArray, AString, Align, AnimationParameter, AssetPath, AssetState, Behaviour, Bus,
         CharacterMove, Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font,

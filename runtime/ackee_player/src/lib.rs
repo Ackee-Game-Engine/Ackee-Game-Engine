@@ -214,6 +214,8 @@ struct Args {
     threads: Option<usize>,
     /// From `--project` or `game.toml`.
     physics_layers: ackee_project::PhysicsLayersSection,
+    /// `[rules]` (ADR 0156), from `--project` or `game.toml`.
+    rules: ackee_project::RulesSection,
     /// From `--project` (`[net]` in `ackee.toml`) or `game.toml`.
     net: ackee_engine::net::NetConfig,
     /// Whether `net` came from `--project`.
@@ -473,6 +475,7 @@ fn parse_args() -> Result<Args, String> {
                 let manifest = ackee_project::Manifest::parse(&text)
                     .map_err(|e| format!("invalid `{path}`: {e}"))?;
                 args.physics_layers = manifest.physics.layers;
+                args.rules = manifest.rules;
                 args.net = net_config(&manifest.net);
                 args.net_given = true;
                 args.dlss_project_id = manifest.project.dlss_project_id;
@@ -618,6 +621,9 @@ fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
+    }
+    if args.rules.is_empty() {
+        args.rules = config.rules.clone();
     }
     if !args.net_given {
         args.net = net_config(&config.net);
@@ -1693,6 +1699,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 .insert_resource(ackee_engine::game::SaveSettings {
                     version: args.save_version,
                 });
+            ackee_engine::rules::start_off(app.world_mut(), &args.rules.disabled);
             // The store's services (Phase 44b): Steam for a game with an app id, where the shim
             // and Steam are there, and never in a headless run, whose report must not depend on
             // whose machine it ran on.

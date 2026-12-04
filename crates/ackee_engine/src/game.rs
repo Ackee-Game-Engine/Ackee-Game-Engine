@@ -2514,6 +2514,8 @@ pub fn spawn_scene(
     let resources = crate::data_systems::scene_resources(world, &scene.resources);
     crate::data_systems::apply_resources(world, &resources);
     world.insert_resource(crate::data_systems::PersistentResourcesSet);
+    // The rules it switches (ADR 0156), switched back when it goes.
+    crate::rules::apply_scene(world, &scene.rules);
     // A save lists the scenes added to it; their entities came back with it (Phase 43a).
     if !scene.added_scenes.is_empty() {
         world.insert_resource(ackee_scene::AddedScenes::from_descs(&scene.added_scenes));
@@ -3289,6 +3291,8 @@ pub fn clear_scene(world: &mut World) {
     world.remove_resource::<crate::level_streaming::LevelStreaming>();
     // A scene change is over once its scene is in (Phase 43d).
     world.remove_resource::<crate::scene_change::SceneChange>();
+    // The rules the scene switched go back as they were (ADR 0156).
+    crate::rules::undo_scene(world);
 }
 
 /// The scalability settings the player chose in an earlier run (`scalability.<name>` in
@@ -7850,6 +7854,8 @@ pub fn capture_scene(world: &World) -> SceneFile {
             .map(|origin| origin.offset),
         // Module resources' values (Phase 26).
         resources: crate::data_systems::capture_resources(world),
+        // The rules gameplay switched (ADR 0156).
+        rules: crate::rules::capture(world),
     }
 }
 

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 55
+#define ACKEE_API_VERSION_MINOR 56
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -538,6 +538,24 @@
 
 // Terraforming flags: grass density on the changed ground drops to zero.
 #define ACKEE_TERRAIN_CLEAR_GRASS 2
+
+// The first minor version with rules ([`AckeeApi::rule_count`] to
+// [`AckeeApi::rule_set_enabled`], and [`AckeeSystemInfo::replaces`], ADR 0156): every named
+// system of the schedule, the engine's and the modules', is a rule that gameplay can switch
+// off or replace with a system of its own.
+#define ACKEE_RULES_MINOR 56
+
+// [`AckeeApi::rule_state`] and [`AckeeApi::rule_stage`]: no rule has that name.
+#define ACKEE_RULE_UNKNOWN -1
+
+// [`AckeeApi::rule_state`]: the rule is switched off.
+#define ACKEE_RULE_OFF 0
+
+// [`AckeeApi::rule_state`]: the rule runs.
+#define ACKEE_RULE_ON 1
+
+// [`AckeeApi::rule_state`]: a module system runs in the rule's place.
+#define ACKEE_RULE_REPLACED 2
 
 // [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
 #define ACKEE_STAGE_PRE_UPDATE 0
@@ -1689,6 +1707,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.54 laid it out, which is where the 1.55 entries begin.
 #define ACKEE_API_1_54_SIZE 4776
+
+// The size of [`AckeeApi`] as ABI 1.55 laid it out, which is where the 1.56 entries begin.
+#define ACKEE_API_1_55_SIZE 4800
 
 typedef int32_t AckeeStatus;
 
@@ -5715,6 +5736,20 @@ typedef struct {
                           float radius,
                           float hardness,
                           float amount);
+    // How many rules the schedule has (ABI 1.56).
+    uint32_t (*rule_count)(void *host);
+    // Writes up to `capacity` bytes of the `index`th rule's name to `out`, in the schedule's
+    // order (stage by stage), and returns its full length; 0 past the last (ABI 1.56).
+    size_t (*rule_name)(void *host, uint32_t index, char *out, size_t capacity);
+    // What the rule `name` (UTF-8, not terminated) is doing: `ACKEE_RULE_ON`, `_OFF`,
+    // `_REPLACED`, or `ACKEE_RULE_UNKNOWN` (ABI 1.56).
+    int32_t (*rule_state)(void *host, const char *name, size_t name_len);
+    // The stage the rule `name` runs in (an `ACKEE_STAGE_*` constant), or
+    // `ACKEE_RULE_UNKNOWN` (ABI 1.56).
+    int32_t (*rule_stage)(void *host, const char *name, size_t name_len);
+    // Switches the rule `name` on or off (ABI 1.56). False for an unknown name, and for
+    // switching on a rule a module system replaces.
+    bool (*rule_set_enabled)(void *host, const char *name, size_t name_len, bool enabled);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -6004,6 +6039,12 @@ typedef struct {
     uint32_t resource_size;
     // Called once per run (once per piece for a parallel system). Required.
     AckeeStatus (*run)(const AckeeSystemContext *context);
+    // One of the engine's own systems (a rule, ADR 0156, named as `before` names them:
+    // `physics`, `water`, ...) that this system runs in place of, in the same stage, or empty.
+    // While the module is loaded the engine's system does not run, and this one takes its
+    // place in the order. An unknown name, another stage's system, a module's system and a
+    // system another module already replaces are refused at load.
+    AckeeStr replaces;
 } AckeeSystemInfo;
 
 // Module data added after 1.2. Append-only: the host reads only the fields that fit in

@@ -618,6 +618,13 @@ struct SystemOrder {
 [[nodiscard]] constexpr SystemOrder before(const char* label) noexcept { return {true, label}; }
 [[nodiscard]] constexpr SystemOrder after(const char* label) noexcept { return {false, label}; }
 
+/// One of the engine's systems (a rule: `"physics"`, `"water"`, ...) the system runs in place of,
+/// in the same stage (ABI 1.56).
+struct SystemReplaces {
+    const char* label;
+};
+[[nodiscard]] constexpr SystemReplaces replaces(const char* label) noexcept { return {label}; }
+
 namespace detail {
 
 /// The name a type is addressed by: its last `::` segment.
@@ -631,9 +638,11 @@ struct SystemOptions {
     std::uint32_t flags = 0;
     std::vector<std::string> before;
     std::vector<std::string> after;
+    std::string replaces;
 };
 
 inline void apply_system_option(SystemOptions& o, SystemStage s) { o.stage = s.stage; }
+inline void apply_system_option(SystemOptions& o, SystemReplaces r) { o.replaces = r.label; }
 inline void apply_system_option(SystemOptions& o, SystemFlag f) { o.flags |= f.flag; }
 inline void apply_system_option(SystemOptions& o, SystemOrder order) {
     (order.before ? o.before : o.after).emplace_back(order.label);
@@ -743,6 +752,7 @@ struct SystemRegistrar<F> {
         entry.flags = options.flags;
         entry.before = std::move(options.before);
         entry.after = std::move(options.after);
+        entry.replaces = std::move(options.replaces);
         (declare<Args>(entry), ...);
         entry.run = &run;
         system_registry().push_back(std::move(entry));

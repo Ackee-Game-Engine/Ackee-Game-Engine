@@ -653,6 +653,25 @@ pub struct ModuleSystemRow {
     pub layer: Option<(usize, usize)>,
 }
 
+/// One rule as the editor's Systems panel shows it (ADR 0156): a named system of the game's
+/// schedule, and what switches it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleRow {
+    pub name: String,
+    pub stage: ackee_engine::schedule::Stage,
+    /// The module it came from; none for the engine's own.
+    pub module: Option<String>,
+    /// The module system that replaces it.
+    pub replaced_by: Option<String>,
+    /// Whether the project's `[rules]` starts it off.
+    pub project_off: bool,
+    /// What the scene's `rules` map sets it to, if it names it.
+    pub scene: Option<bool>,
+    /// Whether it runs: while playing, the live rule's switch; otherwise what the project and
+    /// the scene make it.
+    pub on: bool,
+}
+
 /// One module resource as the editor shows it (Phase 26): its fields with the values the world
 /// holds, which the scene's `resources` map set where it names them.
 #[derive(Debug, Clone, PartialEq)]
@@ -1977,6 +1996,8 @@ impl Editor {
                     globals.0.clone_from(after);
                 }
             }
+            // The scene's switches take effect when it is played.
+            Edit::Rules { .. } => {}
             Edit::Resources { after, .. } => {
                 ackee_engine::data_systems::apply_resources(&mut self.world, after);
             }
@@ -2963,6 +2984,61 @@ impl Editor {
             .or_default()
             .insert(field.to_owned(), value);
         self.perform(Edit::Resources { before, after }, "Resources", None)
+    }
+
+    /// The game's rules (ADR 0156), stage by stage: the play schedule's while playing, the
+    /// game's schedule as it would be otherwise.
+    pub fn rules(&mut self) -> Vec<RuleRow> {
+        let playing = self.state != PlayState::Editing;
+        let schedule = match self.state {
+            PlayState::Editing => self
+                .layout_schedule
+                .get_or_insert_with(|| ackee_engine::game::game_schedule(false)),
+            _ => &mut self.play_schedule,
+        };
+        let list = schedule.rule_list(&mut self.world);
+        let project_off: Vec<String> = self
+            .project
+            .as_ref()
+            .map(|p| p.manifest.rules.disabled.clone())
+            .unwrap_or_default();
+        list.into_iter()
+            .map(|rule| {
+                let off = project_off.contains(&rule.name);
+                let scene = self.document.rules.get(&rule.name).copied();
+                let live = playing
+                    .then(|| ackee_engine::ecs::rule(&self.world, &rule.name).map(|r| r.runs()))
+                    .flatten();
+                let on = live.unwrap_or(rule.replaced_by.is_none() && scene.unwrap_or(!off));
+                RuleRow {
+                    name: rule.name,
+                    stage: rule.stage,
+                    module: rule.module,
+                    replaced_by: rule.replaced_by,
+                    project_off: off,
+                    scene,
+                    on,
+                }
+            })
+            .collect()
+    }
+
+    /// Switches a rule (ADR 0156). While editing it is the scene's switch, one undo step: on or
+    /// off, or `None` to leave it as the project starts it. While playing it switches the
+    /// running game's rule only, as gameplay would, and the scene is not changed.
+    pub fn set_rule(&mut self, name: &str, on: Option<bool>) -> Result<(), String> {
+        if self.state != PlayState::Editing {
+            let on = on.unwrap_or(true);
+            return ackee_engine::ecs::set_rule_enabled(&mut self.world, name, on)
+                .map_err(|e| format!("`{name}`: {e}"));
+        }
+        let before = self.document.rules.clone();
+        let mut after = before.clone();
+        match on {
+            Some(on) => after.insert(name.to_owned(), on),
+            None => after.remove(name),
+        };
+        self.perform(Edit::Rules { before, after }, "Rule", None)
     }
 
     pub fn set_globals(&mut self, globals: BTreeMap<String, f64>) -> Result<(), String> {

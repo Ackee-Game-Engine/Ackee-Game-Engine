@@ -71,6 +71,7 @@ mod api_synth;
 pub use api_instruments::{CommandQueue, ModuleCommand, ModuleConsole, push_command};
 pub use api_online::LobbySearchResults;
 pub use api_storefront::TestState;
+mod api_rules;
 mod api_sky;
 mod api_terraform;
 mod api_terrain;

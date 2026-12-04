@@ -532,6 +532,7 @@ pub(crate) fn game_file(project: &Project, parts: GameParts) -> GameFile {
         cvars: project.manifest.cvars.clone(),
         texture_groups: project.manifest.texture_groups.clone(),
         graphics: project.manifest.graphics.clone(),
+        rules: project.manifest.rules.clone(),
     }
 }
 

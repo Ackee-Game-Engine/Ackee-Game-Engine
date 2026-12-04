@@ -1,9 +1,11 @@
 //! The Systems panel (Phase 26): every loaded module's systems, one card each, with the stage
 //! and the layer of it each runs in, what it reads and writes, what orders it, and how long its
 //! last run took. The profiler shows each one too, under its label. Below them, the modules'
-//! resources, whose fields set the value the scene starts each at (its `resources` map).
+//! resources, whose fields set the value the scene starts each at (its `resources` map). Last,
+//! every rule of the game's schedule (ADR 0156), the engine's and the modules', with a switch:
+//! the scene's while editing, the running game's while playing.
 
-use ackee_editor_core::{Editor, ModuleResourceRow, ModuleSystemRow};
+use ackee_editor_core::{Editor, ModuleResourceRow, ModuleSystemRow, RuleRow};
 use ackee_engine::reflect::FieldFlags;
 
 use crate::theme;
@@ -11,20 +13,20 @@ use crate::theme;
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     let rows = editor.module_systems();
     let resources = editor.module_resources();
-    if rows.is_empty() && resources.is_empty() {
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(
-                "No module declares systems. A system is a function a Rust or C++ module \
-                 declares with its queries; see Data and systems in the book.",
-            )
-            .color(theme::TEXT_SECONDARY),
-        );
-        return;
-    }
+    let rules = editor.rules();
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if rows.is_empty() && resources.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(
+                        "No module declares systems. A system is a function a Rust or C++ \
+                         module declares with its queries; see Data and systems in the book.",
+                    )
+                    .color(theme::TEXT_SECONDARY),
+                );
+            }
             let mut stage = "";
             for row in &rows {
                 if row.summary.stage != stage {
@@ -41,7 +43,87 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                     resource_card(ui, editor, resource);
                 }
             }
+            if !rules.is_empty() {
+                rules_section(ui, editor, &rules);
+            }
         });
+}
+
+/// Every rule with its switch (ADR 0156).
+fn rules_section(ui: &mut egui::Ui, editor: &mut Editor, rules: &[RuleRow]) {
+    let playing = editor.state() != ackee_editor_core::PlayState::Editing;
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("Rules ({})", rules.len()))
+            .strong()
+            .color(theme::TEXT),
+    )
+    .id_salt("rules")
+    .default_open(false)
+    .show(ui, |ui| {
+        ui.label(
+            egui::RichText::new(if playing {
+                "Switches the running game's rules; the scene is not changed."
+            } else {
+                "Switches what the scene starts each rule as (its `rules` map). Project-wide \
+                 switches are `[rules]` in ackee.toml."
+            })
+            .small()
+            .color(theme::TEXT_SECONDARY),
+        );
+        let mut stage = None;
+        for rule in rules {
+            if stage != Some(rule.stage) {
+                stage = Some(rule.stage);
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!("{:?}", rule.stage))
+                        .small()
+                        .strong()
+                        .color(theme::TEXT_SECONDARY),
+                );
+            }
+            ui.horizontal(|ui| {
+                let mut on = rule.on;
+                let replaced = rule.replaced_by.is_some();
+                let response = ui.add_enabled(!replaced, egui::Checkbox::new(&mut on, &rule.name));
+                if response.changed() {
+                    // Back to the project's switch when that is what the box now says.
+                    let wanted = (on == rule.project_off || playing).then_some(on);
+                    if let Err(error) = editor.set_rule(&rule.name, wanted) {
+                        ackee_engine::core::log::warn!(%error, "cannot switch the rule");
+                    }
+                }
+                let mut tags = Vec::new();
+                match &rule.module {
+                    Some(module) => tags.push(module.clone()),
+                    None => tags.push("engine".to_owned()),
+                }
+                if let Some(by) = &rule.replaced_by {
+                    tags.push(format!("replaced by {by}"));
+                }
+                if rule.project_off {
+                    tags.push("off in [rules]".to_owned());
+                }
+                if rule.scene.is_some() && !playing {
+                    tags.push("set in the scene".to_owned());
+                }
+                for tag in tags {
+                    ui.label(egui::RichText::new(tag).small().color(theme::TEXT_TERTIARY));
+                }
+                if rule.scene.is_some()
+                    && !playing
+                    && ui
+                        .small_button("reset")
+                        .on_hover_text("Start it as the project does")
+                        .clicked()
+                    && let Err(error) = editor.set_rule(&rule.name, None)
+                {
+                    ackee_engine::core::log::warn!(%error, "cannot switch the rule");
+                }
+            });
+        }
+    });
 }
 
 /// A module resource: each visible field, edited as the value the scene starts it at.

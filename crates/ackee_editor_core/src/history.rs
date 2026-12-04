@@ -48,6 +48,11 @@ pub enum Edit {
         before: BTreeMap<String, f64>,
         after: BTreeMap<String, f64>,
     },
+    /// The rules the scene switches (ADR 0156), by name.
+    Rules {
+        before: BTreeMap<String, bool>,
+        after: BTreeMap<String, bool>,
+    },
     /// The values the scene starts module resources at (Phase 26), by resource and field.
     Resources {
         before: SceneResources,
@@ -177,6 +182,10 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::Rules { before, after } => Self::Rules {
+                before: after,
+                after: before,
+            },
             Self::Resources { before, after } => Self::Resources {
                 before: after,
                 after: before,
@@ -282,6 +291,7 @@ impl Edit {
             }
             Self::Environment { after, .. } => scene.environment = after.clone(),
             Self::Globals { after, .. } => scene.globals.clone_from(after),
+            Self::Rules { after, .. } => scene.rules.clone_from(after),
             Self::Resources { after, .. } => scene.resources.clone_from(after),
             // Files are written by the editor, which knows the asset directory; graph and
             // recipe edits belong to their own documents, and terrain patches to the
@@ -343,6 +353,7 @@ impl Edit {
             Self::Rename { from, to } => from == to,
             Self::Environment { before, after } => before == after,
             Self::Globals { before, after } => before == after,
+            Self::Rules { before, after } => before == after,
             Self::Resources { before, after } => before == after,
             Self::File { before, after, .. } => before == after,
             Self::Graph { before, after, .. } => before == after,

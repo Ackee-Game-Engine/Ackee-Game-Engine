@@ -88,6 +88,8 @@ struct Args {
     /// Worker threads for the engine pool; `None` leaves the pool to size itself.
     threads: Option<usize>,
     physics_layers: ackee_project::PhysicsLayersSection,
+    /// `[rules]` (ADR 0156).
+    rules: ackee_project::RulesSection,
     net: Option<ackee_project::NetSection>,
     /// `--token-key`: backends' keys whose connect tokens the server takes (Phase 69c).
     token_keys: Vec<PathBuf>,
@@ -204,6 +206,7 @@ fn parse_args() -> Result<Args, String> {
                 let manifest = ackee_project::Manifest::parse(&text)
                     .map_err(|e| format!("invalid `{path}`: {e}"))?;
                 args.physics_layers = manifest.physics.layers;
+                args.rules = manifest.rules;
                 args.net = Some(manifest.net);
                 args.cvars_section = Some(manifest.cvars);
                 if args.threads.is_none() {
@@ -290,6 +293,9 @@ fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
     }
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
+    }
+    if args.rules.is_empty() {
+        args.rules = config.rules.clone();
     }
     args.net.get_or_insert(config.net.clone());
     if let Some(server) = &config.server {
@@ -440,6 +446,7 @@ fn run() -> Result<(), String> {
         physics_layers,
         net: net.clone(),
     });
+    ackee_engine::rules::start_off(app.world_mut(), &args.rules.disabled);
     let mut simulation = app.into_simulation().map_err(|e| e.to_string())?;
     simulation.world_mut().insert_resource(security(&args)?);
     let address = host_udp(simulation.world_mut(), listen, NetRole::DedicatedServer)?;

@@ -1,0 +1,14 @@
+[project]
+name = "rules_rust"
+language = "rust"
+
+[game]
+scene = "../rules_assets/level.ron"
+
+[window]
+title = "Ackee Rules (Rust)"
+
+# Engine rules this game starts switched off (ADR 0156). The wind field moves grass and
+# particles; this scene has neither.
+[rules]
+disabled = ["wind field"]

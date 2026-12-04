@@ -46,6 +46,8 @@ pub(crate) struct SystemDef {
     pub(crate) flags: u32,
     pub(crate) before: Vec<String>,
     pub(crate) after: Vec<String>,
+    /// The engine system it runs in place of (ABI 1.56), as the module named it.
+    pub(crate) replaces: Option<String>,
     /// Each query's terms: the component's name and the `ACKEE_TERM_*` access.
     pub(crate) queries: Vec<Vec<(String, u32)>>,
     /// Resources by name, and whether written.
@@ -106,8 +108,21 @@ pub(crate) unsafe fn read_systems(
             .ok_or_else(|| fail("it has no `run` function".into()))?;
         // SAFETY: caller contract.
         let before = unsafe { abi_strs(info.before, info.before_count) }.map_err(fail)?;
-        // SAFETY: caller contract.
-        let after = unsafe { abi_strs(info.after, info.after_count) }.map_err(fail)?;
+        // `replaces` (ABI 1.56) is read as a list of one string, or of none where it is null: a
+        // module built before 1.56 declared a shorter entry, which `table` zero-fills.
+        let replaces_count = u32::from(!info.replaces.data.is_null());
+        // SAFETY: caller contract; `&info.replaces` is one valid `AckeeStr` when counted.
+        let (after, replaces) = unsafe {
+            (
+                abi_strs(info.after, info.after_count),
+                abi_strs(&info.replaces, replaces_count),
+            )
+        };
+        let after = after.map_err(fail)?;
+        let replaces = replaces
+            .map_err(|e| fail(format!("what it replaces: {e}")))?
+            .into_iter()
+            .next();
         // SAFETY: caller contract.
         let query_infos =
             unsafe { table(info.queries, info.query_count, info.query_size as usize) }
@@ -160,6 +175,7 @@ pub(crate) unsafe fn read_systems(
             flags: info.flags,
             before,
             after,
+            replaces,
             queries,
             resources,
             run,
@@ -192,6 +208,8 @@ pub(crate) struct ModuleSystem {
     pub(crate) flags: u32,
     pub(crate) before: Vec<String>,
     pub(crate) after: Vec<String>,
+    /// The engine system it runs in place of (ADR 0156).
+    pub(crate) replaces: Option<String>,
     /// Where it goes when nothing orders it (after the stage's behaviours).
     pub(crate) default_after: Vec<String>,
     pub(crate) access: Access,

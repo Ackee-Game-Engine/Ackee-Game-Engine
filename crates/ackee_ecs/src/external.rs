@@ -46,6 +46,9 @@ pub struct ExternalSystem {
     /// module's systems go by default (after the stage's behaviours), which the host cannot
     /// check when the module loads before the schedule has its systems.
     pub default_after: Vec<String>,
+    /// The schedule's own system it runs in place of (ADR 0156): that rule is switched off while
+    /// this one is loaded, and this one takes its place in the order.
+    pub replaces: Option<String>,
     /// What it touches, resolved against the world it runs in. Ignored for an exclusive body.
     pub access: Access,
     /// The names of what it touches, for the schedule's description.

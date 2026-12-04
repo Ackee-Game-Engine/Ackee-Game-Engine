@@ -144,6 +144,33 @@ pub struct Manifest {
     /// `[graphics]`: the graphics switches the project lays over every scene.
     #[serde(default)]
     pub graphics: graphics::GraphicsSection,
+    /// `[rules]`: the engine's rules the game switches off (ADR 0156).
+    #[serde(default)]
+    pub rules: RulesSection,
+}
+
+/// `[rules]` in `ackee.toml` and `game.toml` (ADR 0156): the schedule's rules (named systems,
+/// the engine's or a module's) that start switched off.
+///
+/// ```toml
+/// [rules]
+/// disabled = ["weather", "wind field"]
+/// ```
+///
+/// A name no rule has is warned about when the game starts, not refused: a module that would
+/// have had it may be missing on this machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RulesSection {
+    /// The rules that start switched off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub disabled: Vec<String>,
+}
+
+impl RulesSection {
+    pub fn is_empty(&self) -> bool {
+        self.disabled.is_empty()
+    }
 }
 
 /// `[source_control]` in `ackee.toml` (Phase 84b).

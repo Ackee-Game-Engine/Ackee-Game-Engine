@@ -291,6 +291,18 @@ overlay_key = "Backquote"
 profile_stream = false
 ```
 
+### `[rules]`
+
+The schedule's rules that start switched off ([ADR 0156](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0156-rules.md)):
+the engine's labels (`physics`, `wind field`, ...) and module systems (`my_game.steer`). MCP's
+`scene.rules` lists them. A name that no rule has is warned about once, not refused. See
+[Data and systems](../data-and-systems.md#rules).
+
+```toml
+[rules]
+disabled = ["weather", "wind field"]
+```
+
 ### `[editor]`
 
 Editor extensions the editor loads with the project, never packaged: libraries relative to the
@@ -354,6 +366,9 @@ fonts = ["fonts/NotoSansJP-Regular.otf"]
 [debug]                               # copied from ackee.toml, when it isn't the defaults
 lines = false
 overlay_key = "none"
+
+[rules]                               # copied from ackee.toml, when it switches rules off
+disabled = ["wind field"]
 
 [[game.graphs]]                       # the project's graph modules, copied beside the pack
 name = "vault"

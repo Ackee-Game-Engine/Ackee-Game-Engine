@@ -866,6 +866,33 @@ Permission: `edit`
 
 Returns: the globals as they now stand.
 
+### `scene.rules`
+
+Lists every rule of the game's schedule (ADR 0156): the engine's named systems and the modules', with what switches each.
+
+A rule switched off does not run and keeps its place in the order. While the editor plays, `on` is the running game's switch; otherwise it is what the project's `[rules]` and the scene's `rules` map make it.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `rules`: an array of `{ name, stage, module, replaced_by, project_off, scene, on }` (`module` null for the engine's own, `scene` null where the scene does not name it).
+
+### `scene.set_rule`
+
+Switches a rule of the game's schedule on or off (ADR 0156).
+
+While editing it sets the scene's `rules` map, as one undo step; leave `on` out to start the rule as the project does. While the editor plays it switches the running game's rule and leaves the scene alone. A rule a module system replaces cannot be switched on.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The rule: `physics`, `my_game.steer` |
+| `on` | bool | optional | On or off; left out, as the project starts it |
+
+Returns: the rule as it now stands, as `scene.rules` gives it.
+
 ## `sky`
 
 ### `sky.create`

@@ -228,7 +228,8 @@ private:
 /// `ackee::SystemCtx&`, `ackee::Query<...>`, `ackee::Res<R>`, `ackee::ResMut<R>` and
 /// `ackee::Commands&`. Options: a stage (`ackee::pre_update`, `fixed_update`, `update`,
 /// `post_update`), `ackee::parallel_system`, `ackee::main_thread`, `ackee::predicted`,
-/// `ackee::before("label")` and `ackee::after("label")`.
+/// `ackee::before("label")`, `ackee::after("label")` and `ackee::replaces("label")` (ABI 1.56:
+/// runs in place of that engine rule of the same stage).
 #define ACKEE_SYSTEM(Function, ...)                                                                    \
     [[maybe_unused]] static const ::ackee::detail::SystemRegistrar<&Function> ACKEE_DETAIL_CONCAT(     \
         ackee_system_, __LINE__){#Function, ::ackee::detail::system_options(__VA_ARGS__)}

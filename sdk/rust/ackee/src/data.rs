@@ -978,6 +978,8 @@ pub struct SystemDecl {
     pub flags: u32,
     pub before: Vec<&'static str>,
     pub after: Vec<&'static str>,
+    /// The engine system it runs in place of (ABI 1.56).
+    pub replaces: Option<&'static str>,
     pub queries: Vec<Vec<TermDecl>>,
     pub resources: Vec<(&'static str, bool)>,
     pub run: Option<unsafe extern "C" fn(*const AckeeSystemContext) -> AckeeStatus>,
@@ -991,6 +993,7 @@ impl SystemDecl {
             flags,
             before: Vec::new(),
             after: Vec::new(),
+            replaces: None,
             queries: Vec::new(),
             resources: Vec::new(),
             run: None,
@@ -1004,6 +1007,11 @@ impl SystemDecl {
 
     pub fn after(mut self, label: &'static str) -> Self {
         self.after.push(label);
+        self
+    }
+
+    pub fn replaces(mut self, label: &'static str) -> Self {
+        self.replaces = Some(label);
         self
     }
 
@@ -1250,6 +1258,13 @@ impl DataTables {
                 resource_count: accesses.len() as u32,
                 resource_size: size_of::<AckeeResourceAccess>() as u32,
                 run: system.run,
+                replaces: system.replaces.map_or(
+                    AckeeStr {
+                        data: std::ptr::null(),
+                        length: 0,
+                    },
+                    str_of,
+                ),
             });
             out.strings.push(before);
             out.strings.push(after);

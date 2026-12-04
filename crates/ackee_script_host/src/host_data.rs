@@ -851,6 +851,54 @@ impl ScriptHost {
             .iter()
             .map(|n| resolve_label(n))
             .collect::<Result<Vec<_>, _>>()?;
+        // Only one of the engine's own systems can be replaced (ADR 0156), in its own stage,
+        // and by one system at a time.
+        let replaces = match &def.replaces {
+            None => None,
+            Some(target) => {
+                let engine_knows = world
+                    .resource::<ExternalSystems>()
+                    .is_some_and(|e| e.knows_labels());
+                if engine_knows && !known.iter().any(|k| k == target) {
+                    let elsewhere = (0..4).filter(|&other| other != stage).find(|&other| {
+                        world
+                            .resource::<ExternalSystems>()
+                            .is_some_and(|e| e.labels(other).iter().any(|k| k == target))
+                    });
+                    return Err(fail(match elsewhere {
+                        Some(other) => format!(
+                            "it replaces `{target}`, which runs in {}, not {}",
+                            stage_name(other),
+                            stage_name(stage)
+                        ),
+                        None => format!(
+                            "it replaces `{target}`, which is none of the engine's systems in {}",
+                            stage_name(stage)
+                        ),
+                    }));
+                }
+                if let Some(twin) = siblings
+                    .iter()
+                    .find(|s| s.name != def.name && s.replaces.as_ref() == Some(target))
+                {
+                    return Err(fail(format!(
+                        "it replaces `{target}`, which `{module_name}.{}` replaces too",
+                        twin.name
+                    )));
+                }
+                if let Some(other) = self
+                    .systems
+                    .iter()
+                    .find(|s| s.replaces.as_deref() == Some(target.as_str()))
+                {
+                    return Err(fail(format!(
+                        "it replaces `{target}`, which `{}` already replaces",
+                        other.label
+                    )));
+                }
+                Some(target.clone())
+            }
+        };
         // Unless ordered otherwise, a stage's module systems run after its behaviours; the
         // schedule applies it, since it knows whether the stage has them.
         let default_after = match def.stage {
@@ -879,6 +927,7 @@ impl ScriptHost {
             flags: def.flags,
             before,
             after,
+            replaces,
             default_after,
             access,
             names,
@@ -916,6 +965,7 @@ impl ScriptHost {
                     before: s.before.clone(),
                     after: s.after.clone(),
                     default_after: s.default_after.clone(),
+                    replaces: s.replaces.clone(),
                     access: s.access.clone(),
                     names: s.names.clone(),
                     body,
@@ -1264,6 +1314,7 @@ mod tests {
             flags: 0,
             before: Vec::new(),
             after,
+            replaces: None,
             queries,
             resources: Vec::new(),
             run: nothing,
@@ -1329,5 +1380,63 @@ mod tests {
             error.contains("`sripts`, which is no system in Update"),
             "{error}"
         );
+    }
+
+    /// A system replaces one engine rule of its own stage (ADR 0156), and only one system
+    /// replaces it; the replacement reaches the schedule.
+    #[test]
+    fn a_replacement_names_an_engine_rule_of_its_stage_once() {
+        let terms = || vec![vec![("Transform".to_owned(), ACKEE_TERM_WRITE)]];
+        let replacing = |name: &str, target: &str| SystemDef {
+            name: name.into(),
+            replaces: Some(target.into()),
+            ..system(terms(), Vec::new())
+        };
+        let mut world = World::new();
+        let mut external = ExternalSystems::default();
+        external.set_labels(ACKEE_STAGE_UPDATE as usize, vec!["water".into()]);
+        external.set_labels(ACKEE_STAGE_FIXED_UPDATE as usize, vec!["physics".into()]);
+        world.insert_resource(external);
+
+        let error = refusal(&mut world, replacing("steer", "physics"));
+        assert!(
+            error.contains("it replaces `physics`, which runs in FixedUpdate, not Update"),
+            "{error}"
+        );
+        let error = refusal(&mut world, replacing("steer", "wind"));
+        assert!(
+            error.contains("`wind`, which is none of the engine's systems in Update"),
+            "{error}"
+        );
+        let mut host = ScriptHost::new();
+        let error = host
+            .register_systems(
+                &mut world,
+                0,
+                "flock",
+                &[replacing("one", "water"), replacing("two", "water")],
+                ACKEE_DATA_SYSTEMS_MINOR,
+            )
+            .expect_err("two replace one");
+        assert!(
+            error.to_string().contains("which `flock.two` replaces too"),
+            "{error}"
+        );
+
+        let mut host = ScriptHost::new();
+        host.register_systems(
+            &mut world,
+            0,
+            "flock",
+            &[replacing("steer", "water")],
+            ACKEE_DATA_SYSTEMS_MINOR,
+        )
+        .expect("an engine rule of its stage");
+        let published = world
+            .resource::<ExternalSystems>()
+            .unwrap()
+            .systems()
+            .to_vec();
+        assert_eq!(published[0].replaces.as_deref(), Some("water"));
     }
 }

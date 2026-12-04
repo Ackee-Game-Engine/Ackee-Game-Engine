@@ -218,8 +218,8 @@ fn accesses(ty: &Type, out: &mut Vec<(String, bool, proc_macro2::Span)>) {
     }
 }
 
-/// `#[system(stage = update, before = "label", after = "label", parallel, main_thread,
-/// predicted)]`.
+/// `#[system(stage = update, before = "label", after = "label", replaces = "label", parallel,
+/// main_thread, predicted)]`.
 pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<TokenStream2> {
     let name = &item.sig.ident;
     if !item.sig.generics.params.is_empty() {
@@ -245,6 +245,7 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
     let mut flags = Vec::new();
     let mut before = Vec::new();
     let mut after = Vec::new();
+    let mut replaces = None;
     let options =
         syn::parse::Parser::parse2(Punctuated::<Meta, Token![,]>::parse_terminated, attr)?;
     for option in options {
@@ -271,7 +272,7 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
                     _ => return Err(syn::Error::new_spanned(&nv.value, STAGE_HELP)),
                 };
             }
-            ("before" | "after", Meta::NameValue(nv)) => {
+            ("before" | "after" | "replaces", Meta::NameValue(nv)) => {
                 let Expr::Lit(ExprLit {
                     lit: Lit::Str(text),
                     ..
@@ -281,7 +282,14 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
                 };
                 match key.as_str() {
                     "before" => before.push(text.value()),
-                    _ => after.push(text.value()),
+                    "after" => after.push(text.value()),
+                    _ if replaces.is_some() => {
+                        return Err(syn::Error::new_spanned(
+                            &option,
+                            "a system replaces one system at most",
+                        ));
+                    }
+                    _ => replaces = Some(text.value()),
                 }
             }
             ("parallel", Meta::Path(_)) => flags.push(quote!(::ackee::ffi::ACKEE_SYSTEM_PARALLEL)),
@@ -295,7 +303,7 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
                 return Err(syn::Error::new_spanned(
                     &option,
                     "unknown system option (expected stage = .., before = \"..\", after = \"..\", \
-                     parallel, main_thread or predicted)",
+                     replaces = \"..\", parallel, main_thread or predicted)",
                 ));
             }
         }
@@ -391,6 +399,7 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
     }
     let before = before.iter().map(|l| quote!(.before(#l)));
     let after = after.iter().map(|l| quote!(.after(#l)));
+    let replaces = replaces.iter().map(|l| quote!(.replaces(#l)));
     let flags = if flags.is_empty() {
         quote!(0)
     } else {
@@ -432,6 +441,7 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
                 ::ackee::__private::SystemDecl::new(#label, #stage, #flags)
                     #(#before)*
                     #(#after)*
+                    #(#replaces)*
                     #(#decl)*
                     .run(Self::#run)
             }

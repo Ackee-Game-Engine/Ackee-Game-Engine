@@ -441,6 +441,43 @@ fn the_scenes_environment_and_globals_are_changed_in_place() {
     assert!(message.contains("not a number"), "{message}");
 }
 
+/// ADR 0156: the game's rules are listed with what switches them, and a switch while editing is
+/// the scene's `rules` map, one undo step.
+#[test]
+fn rules_are_listed_and_switched_in_the_scene() {
+    let (_dir, _session, mut harness) = harness("rules_tools");
+    let result = harness.call("scene.rules", json!({}));
+    let rules = ok(&result)["rules"].as_array().expect("an array").clone();
+    let physics = rules
+        .iter()
+        .find(|r| r["name"] == "physics")
+        .expect("the engine's physics is a rule");
+    assert_eq!(physics["stage"], "FixedUpdate");
+    assert_eq!(physics["module"], Value::Null);
+    assert_eq!(physics["on"], true);
+
+    let result = harness.call("scene.set_rule", json!({ "name": "physics", "on": false }));
+    let rule = ok(&result);
+    assert_eq!(rule["on"], false);
+    assert_eq!(rule["scene"], false);
+    let history = ok(&harness.call("scene.history", json!({}))).clone();
+    assert_eq!(history["undo"], "Rule");
+    harness.call("scene.undo", json!({}));
+    let result = harness.call("scene.rules", json!({}));
+    let physics = ok(&result)["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "physics")
+        .cloned()
+        .unwrap();
+    assert_eq!(physics["on"], true);
+    assert_eq!(physics["scene"], Value::Null);
+
+    let message = failed(&harness.call("scene.set_rule", json!({ "name": "fysics" })));
+    assert!(message.contains("no rule is called `fysics`"), "{message}");
+}
+
 // ----- Saving --------------------------------------------------------------------------------
 
 /// The roadmap's test: a scene edited through the tools saves byte for byte what the editor

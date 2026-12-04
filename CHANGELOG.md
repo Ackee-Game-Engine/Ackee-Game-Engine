@@ -15,6 +15,14 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Rules (ABI 1.56): every labelled system of the schedule, the engine's and the modules', is a
+  rule entity that can be switched off and on again, keeping its place in the order. A module
+  system declared `replaces = "physics"` runs in place of an engine rule. `[rules] disabled` in
+  `ackee.toml` starts rules off, and a scene's `rules` map switches them while it is loaded.
+  The editor's Systems panel has a switch for each rule, MCP has `scene.rules` and
+  `scene.set_rule`, and graphs have **Rule State** and **Set Rule Enabled**.
+  `samples/rules_rust` brings its own physics
+  ([Data and systems](docs/book/src/data-and-systems.md#rules)).
 - Runtime terraforming (ABI 1.55): gameplay changes a terrain's ground while the game runs.
   `terrain_sculpt` raises, lowers, smooths, flattens or roughens a circle; `terrain_flatten_path`
   levels a road's bed along a path, cutting into hills and filling dips, with sloped shoulders;

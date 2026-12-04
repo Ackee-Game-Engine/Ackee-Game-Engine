@@ -375,7 +375,16 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("material_destroy", RUNTIME_MESHES),
     ("mesh_spawn", RUNTIME_MESHES),
     ("mesh_set_of", RUNTIME_MESHES),
+    ("terrain_sculpt", TERRAFORMING),
+    ("terrain_flatten_path", TERRAFORMING),
+    ("terrain_paint", TERRAFORMING),
 ];
+
+/// Why the ABI 1.55 terraforming calls have no node.
+const TERRAFORMING: &str = "terraforming is a city builder's or a landscaping tool's work, \
+     written in Rust and C++: a path to level is an array of points a graph has no list for, \
+     and a sculpt is a versioned settings struct; nodes for sculpting and painting are a \
+     follow-up";
 
 /// Why the ABI 1.54 runtime mesh calls have no node.
 const RUNTIME_MESHES: &str = "a runtime mesh is vertex and index arrays built in a loop, which \

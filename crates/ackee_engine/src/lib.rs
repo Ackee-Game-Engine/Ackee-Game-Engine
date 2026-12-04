@@ -129,6 +129,7 @@ pub mod surface_details;
 pub mod synth_api;
 pub mod synths;
 pub mod take_recorder;
+pub mod terrain_edits;
 pub mod terrain_foliage;
 pub mod terrain_physics;
 pub mod terrain_streaming;

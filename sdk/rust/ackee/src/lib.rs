@@ -112,6 +112,7 @@ mod storefront;
 mod streaming;
 pub mod strings;
 mod synth;
+mod terraform;
 mod terrain;
 mod terrain_gen;
 mod text;
@@ -190,6 +191,7 @@ pub use sound::{Rolloff, Spatial};
 pub use splines::SplineFrame;
 pub use streaming::{AddedScene, SceneHandle};
 pub use synth::SynthHandle;
+pub use terraform::{Sculpt, SculptTool, TerrainClear};
 pub use terrain::TerrainLayer;
 pub use terrain_gen::{Biome, ScatterPoint};
 pub use text::Font;
@@ -227,6 +229,7 @@ pub mod prelude {
         Query, Res, ResMut, Resource, SystemCtx, With, Without, system,
     };
     pub use crate::{MaterialRef, MeshData, MeshFlags, MeshHandle, RuntimeMaterial, Submesh};
+    pub use crate::{Sculpt, SculptTool, TerrainClear};
 }
 
 /// A component type that can be attached to entities. Derive it with `#[derive(Component)]`.

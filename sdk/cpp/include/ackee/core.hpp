@@ -1344,6 +1344,51 @@ enum class MeshFlags : std::uint32_t {
     Collider = ACKEE_MESH_COLLIDER,
 };
 
+/// What a `Sculpt` does to the ground in its circle (ABI 1.55, `Component::terrain_sculpt`).
+enum class SculptTool : std::uint32_t {
+    /// Lifts it by `amount` metres at the centre.
+    Raise = ACKEE_SCULPT_RAISE,
+    /// Sinks it by `amount` metres at the centre.
+    Lower = ACKEE_SCULPT_LOWER,
+    /// Blends it toward its neighbours by `amount` (0 to 1).
+    Smooth = ACKEE_SCULPT_SMOOTH,
+    /// Blends it toward `target_height` by `amount` (0 to 1; 1 sets it).
+    Flatten = ACKEE_SCULPT_FLATTEN,
+    /// Adds value noise of up to `amount` metres, `noise_size` metres across.
+    Noise = ACKEE_SCULPT_NOISE,
+};
+
+/// What a terraforming edit clears from the ground it changes (ABI 1.55); combine with `|`.
+enum class TerrainClear : std::uint32_t {
+    None = 0,
+    Trees = ACKEE_TERRAIN_CLEAR_TREES,
+    Grass = ACKEE_TERRAIN_CLEAR_GRASS,
+    All = ACKEE_TERRAIN_CLEAR_TREES | ACKEE_TERRAIN_CLEAR_GRASS,
+};
+
+constexpr TerrainClear operator|(TerrainClear a, TerrainClear b) {
+    return static_cast<TerrainClear>(static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
+}
+
+/// A circular sculpt of the ground (ABI 1.55, `Component::terrain_sculpt`).
+struct Sculpt {
+    SculptTool tool = SculptTool::Raise;
+    /// The circle's centre in the world; its `y` is not read.
+    Vec3 center{};
+    /// Metres to the circle's edge.
+    float radius = 8.0f;
+    /// The part of the radius (0 to 1) at full strength; beyond it the effect eases out.
+    float hardness = 0.5f;
+    /// Metres for raise, lower and noise; 0 to 1 for smooth and flatten.
+    float amount = 1.0f;
+    /// Flatten's height, in the world.
+    float target_height = 0.0f;
+    /// Noise's feature size in metres.
+    float noise_size = 8.0f;
+    std::uint32_t seed = 0;
+    TerrainClear clear = TerrainClear::None;
+};
+
 /// A material made from numbers (ABI 1.54, `Component::create_material`): lit, and blended
 /// where `base_color`'s alpha is below 1.
 struct RuntimeMaterial {
@@ -7188,6 +7233,48 @@ protected:
         const std::vector<std::uint32_t> ids = material_ids(materials);
         return api().mesh_set_of(context().host, entity.raw(), mesh ? mesh->id : 0, ids.data(), count(ids),
                                  static_cast<std::uint32_t>(flags));
+    }
+
+    // ----- ABI 1.55: runtime terraforming (ADR 0155) -----------------------------------------
+    //
+    // The ground changed while the game runs: at once for `terrain_height_at`, at the end of
+    // the frame for drawing, colliders and grass. Not saved: a game does it again after
+    // loading. The Rust SDK's calls, answer for answer; nothing on a host older than 1.55.
+
+    [[nodiscard]] bool has_terraforming() const { return api().abi_minor >= ACKEE_TERRAFORM_MINOR; }
+    /// Sculpts the ground in a circle; true when ground changed.
+    bool terrain_sculpt(const Sculpt& sculpt) {
+        if (!has_terraforming()) {
+            return false;
+        }
+        const AckeeTerrainSculpt desc{static_cast<std::uint32_t>(sizeof(AckeeTerrainSculpt)),
+            static_cast<std::uint32_t>(sculpt.tool), static_cast<std::uint32_t>(sculpt.clear),
+            AckeeVec3{sculpt.center.x, sculpt.center.y, sculpt.center.z}, sculpt.radius, sculpt.hardness,
+            sculpt.amount, sculpt.target_height, sculpt.noise_size, sculpt.seed};
+        return api().terrain_sculpt(context().host, &desc);
+    }
+    /// Levels the ground along `points` (each one's `y` the height there) across `width`,
+    /// easing back over `falloff` metres either side; true when ground changed.
+    bool terrain_flatten_path(std::span<const Vec3> points, float width, float falloff,
+                              TerrainClear clear = TerrainClear::None) {
+        if (!has_terraforming() || points.empty()) {
+            return false;
+        }
+        std::vector<AckeeVec3> raw;
+        raw.reserve(points.size());
+        for (const Vec3& p : points) {
+            raw.push_back(AckeeVec3{p.x, p.y, p.z});
+        }
+        return api().terrain_flatten_path(context().host, raw.data(), count(raw), width, falloff,
+                                          static_cast<std::uint32_t>(clear));
+    }
+    /// Paints splat layer `layer` (by name) in a circle; true when ground changed.
+    bool terrain_paint(std::string_view layer, Vec3 center, float radius, float hardness, float amount) {
+        if (!has_terraforming()) {
+            return false;
+        }
+        return api().terrain_paint(context().host, layer.data(), layer.size(),
+                                   AckeeVec3{center.x, center.y, center.z}, radius, hardness, amount);
     }
 
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }

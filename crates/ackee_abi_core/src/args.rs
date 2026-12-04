@@ -843,3 +843,9 @@ unsafe impl Versioned for ackee_script_api::AckeeSoundShape {
 unsafe impl Versioned for ackee_script_api::AckeeMaterialDesc {
     const FIRST_SIZE: u32 = size_of::<Self>() as u32;
 }
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size (ABI 1.55).
+unsafe impl Versioned for ackee_script_api::AckeeTerrainSculpt {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}

@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 54;
+pub const ACKEE_API_VERSION_MINOR: u32 = 55;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -442,6 +442,27 @@ pub const ACKEE_MESH_COLLIDER: u32 = 1;
 pub const ACKEE_MATERIAL_DOUBLE_SIDED: u32 = 1;
 /// [`AckeeMaterialDesc::flags`]: the surface casts no shadow (paint on a road, a decal).
 pub const ACKEE_MATERIAL_NO_SHADOWS: u32 = 2;
+/// The first minor version with runtime terraforming ([`AckeeApi::terrain_sculpt`],
+/// [`AckeeApi::terrain_flatten_path`] and [`AckeeApi::terrain_paint`], ADR 0155): gameplay
+/// changes a terrain's ground while the game runs.
+pub const ACKEE_TERRAFORM_MINOR: u32 = 55;
+/// [`AckeeTerrainSculpt::tool`]: lifts the ground by `amount` metres at the centre.
+pub const ACKEE_SCULPT_RAISE: u32 = 0;
+/// [`AckeeTerrainSculpt::tool`]: sinks the ground by `amount` metres at the centre.
+pub const ACKEE_SCULPT_LOWER: u32 = 1;
+/// [`AckeeTerrainSculpt::tool`]: blends the ground toward its neighbours' mean by `amount`
+/// (0 to 1).
+pub const ACKEE_SCULPT_SMOOTH: u32 = 2;
+/// [`AckeeTerrainSculpt::tool`]: blends the ground toward `target_height` by `amount` (0 to 1;
+/// 1 sets it).
+pub const ACKEE_SCULPT_FLATTEN: u32 = 3;
+/// [`AckeeTerrainSculpt::tool`]: adds value noise of up to `amount` metres, `noise_size`
+/// metres across.
+pub const ACKEE_SCULPT_NOISE: u32 = 4;
+/// Terraforming flags: painted trees standing on the changed ground are removed.
+pub const ACKEE_TERRAIN_CLEAR_TREES: u32 = 1;
+/// Terraforming flags: grass density on the changed ground drops to zero.
+pub const ACKEE_TERRAIN_CLEAR_GRASS: u32 = 2;
 /// [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
 pub const ACKEE_STAGE_PRE_UPDATE: u32 = 0;
 /// Once per fixed simulation step, before physics, beside `on_fixed_tick`.
@@ -6042,6 +6063,74 @@ pub struct AckeeApi {
         material_count: u32,
         flags: u32,
     ) -> bool,
+
+    // ----- ABI 1.55: runtime terraforming (ADR 0155). -------------------------------------
+    // `ACKEE_TERRAFORM_MINOR`. The ground under a city builder's roads and buildings, and a
+    // landscaping tool. Every terrain whose ground the edit reaches changes, at once for
+    // `terrain_height_at` and the others, and for drawing, colliders and foliage at the end
+    // of the frame. Changes stay while the game runs (an evicted tile keeps them) and are not
+    // written to the terrain's files or to a save slot: a game that saves keeps what it did
+    // and does it again after loading.
+    /// Sculpts the ground in a circle (ABI 1.55): `desc` says how, where and how much. True
+    /// when ground changed; false for a null `desc`, a value that is not finite, an unknown
+    /// tool and a circle off every terrain.
+    pub terrain_sculpt:
+        unsafe extern "C" fn(host: *mut c_void, desc: *const AckeeTerrainSculpt) -> bool,
+    /// Levels the ground along a path (ABI 1.55): across `width` metres it takes the height of
+    /// the path (each point's `y`, in the world, linear between points), and over `falloff`
+    /// metres either side it eases back to the ground that was there, a road's bed with its
+    /// cut and fill. One point levels a disc. `flags`: `ACKEE_TERRAIN_CLEAR_TREES`,
+    /// `ACKEE_TERRAIN_CLEAR_GRASS`, which clear across the width and the inner half of the
+    /// falloff. True when ground changed; false for no points, more than 4,096, a value that
+    /// is not finite or negative, and a path off every terrain.
+    pub terrain_flatten_path: unsafe extern "C" fn(
+        host: *mut c_void,
+        points: *const AckeeVec3,
+        point_count: u32,
+        width: f32,
+        falloff: f32,
+        flags: u32,
+    ) -> bool,
+    /// Paints splat layer `layer` (its name in the terrain's manifest; UTF-8, not terminated)
+    /// in a circle at `center` (ABI 1.55): `amount` (0 to 1) of it at the centre, full within
+    /// `hardness` (0 to 1) of `radius`, easing out to the edge. True when ground changed;
+    /// false for a layer no terrain there has, a value that is not finite and a circle off
+    /// every terrain.
+    pub terrain_paint: unsafe extern "C" fn(
+        host: *mut c_void,
+        layer: *const c_char,
+        layer_len: usize,
+        center: AckeeVec3,
+        radius: f32,
+        hardness: f32,
+        amount: f32,
+    ) -> bool,
+}
+
+/// A circular sculpt of the ground ([`AckeeApi::terrain_sculpt`], ABI 1.55). A versioned
+/// struct, so set `struct_size` to `sizeof(AckeeTerrainSculpt)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeTerrainSculpt {
+    pub struct_size: u32,
+    /// `ACKEE_SCULPT_RAISE`, `_LOWER`, `_SMOOTH`, `_FLATTEN` or `_NOISE`.
+    pub tool: u32,
+    /// `ACKEE_TERRAIN_CLEAR_TREES`, `ACKEE_TERRAIN_CLEAR_GRASS`: cleared within the radius.
+    pub flags: u32,
+    /// The circle's centre in the world; its `y` is not read.
+    pub center: AckeeVec3,
+    /// Metres to the circle's edge.
+    pub radius: f32,
+    /// The part of the radius (0 to 1) at full strength; beyond it the effect eases out.
+    pub hardness: f32,
+    /// Metres for raise, lower and noise; 0 to 1 for smooth and flatten.
+    pub amount: f32,
+    /// Flatten's height, in the world.
+    pub target_height: f32,
+    /// Noise's feature size in metres.
+    pub noise_size: f32,
+    /// Noise's seed.
+    pub seed: u32,
 }
 
 /// A run of a runtime mesh's indices and the material slot it wears ([`AckeeApi::mesh_create`],
@@ -7340,7 +7429,14 @@ const _: () = {
     // ABI 1.54 (ADR 0154): eight runtime mesh calls, from `mesh_create` to `mesh_set_of`.
     assert!(std::mem::offset_of!(AckeeApi, mesh_create) == ACKEE_API_1_53_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, mesh_set_of) == ACKEE_API_1_53_SIZE + 7 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_53_SIZE + 8 * 8);
+    assert!(ACKEE_API_1_54_SIZE == ACKEE_API_1_53_SIZE + 8 * 8);
+    // ABI 1.55 (ADR 0155): three terraforming calls, from `terrain_sculpt` to `terrain_paint`.
+    assert!(std::mem::offset_of!(AckeeApi, terrain_sculpt) == ACKEE_API_1_54_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, terrain_paint) == ACKEE_API_1_54_SIZE + 2 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_54_SIZE + 3 * 8);
+    assert!(size_of::<AckeeTerrainSculpt>() == 48);
+    assert!(std::mem::offset_of!(AckeeTerrainSculpt, center) == 12);
+    assert!(std::mem::offset_of!(AckeeTerrainSculpt, seed) == 44);
     assert!(size_of::<AckeeSubmesh>() == 12);
     assert!(size_of::<AckeeMaterialDesc>() == 52);
     assert!(std::mem::offset_of!(AckeeMaterialDesc, emissive) == 24);
@@ -7564,6 +7660,10 @@ pub const ACKEE_API_1_52_SIZE: usize = 4688;
 /// The size of [`AckeeApi`] as ABI 1.53 laid it out, which is where the 1.54 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_53_SIZE: usize = 4712;
+
+/// The size of [`AckeeApi`] as ABI 1.54 laid it out, which is where the 1.55 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_54_SIZE: usize = 4776;
 
 #[cfg(test)]
 mod tests {

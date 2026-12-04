@@ -1,0 +1,37 @@
+// ABI 1.55 runtime terraforming sample (samples/terraform_rust): the island of level.ron, its
+// sun and sea, and a `RoadWorks` that levels a road into the hills behind the beach, flattens
+// a building plot beside it and raises a mound across the way, while the game runs.
+(
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-42.0, 24.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.88), intensity: 1.3, ambient: (0.22, 0.27, 0.34))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (-60.0, 230.0, 330.0), look_at: Some((0.0, 50.0, 90.0))),
+            camera: Some((fov_degrees: 60.0, far: 2400.0, clear_color: (0.55, 0.72, 0.9, 1.0))),
+        ),
+        (
+            name: Some("Island"),
+            terrain: Some((
+                asset: "terrain/island.terrain.ron",
+                world_size: 2000.0,
+                height_scale: 140.0,
+                friction: 0.9,
+                load_radius: 700.0,
+                tile_budget: 40,
+            )),
+        ),
+        (
+            name: Some("Sea"),
+            transform: (translation: (0.0, 12.0, 0.0)),
+            water_body: Some((asset: "water/sea.water.ron")),
+        ),
+        (
+            name: Some("Road works"),
+            components: [(type: "RoadWorks")],
+        ),
+    ],
+)

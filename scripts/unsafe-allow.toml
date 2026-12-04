@@ -73,5 +73,5 @@ reason = "macOS (Phase 11): ⌘Q routed to the window's close through applicatio
 
 [[allow]]
 crate = "crates/ackee_abi_core"
-extra = 1
-reason = "runtime meshes (ABI 1.54, ADR 0154): `AckeeMaterialDesc` is a versioned struct, so `Versioned` for it, with its safety comment, beside the others in src/args.rs"
+extra = 2
+reason = "runtime meshes (ABI 1.54, ADR 0154) and runtime terraforming (ABI 1.55, ADR 0155): `AckeeMaterialDesc` and `AckeeTerrainSculpt` are versioned structs, so `Versioned` for each, with its safety comment, beside the others in src/args.rs"

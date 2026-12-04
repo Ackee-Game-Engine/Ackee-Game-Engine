@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 54
+#define ACKEE_API_VERSION_MINOR 55
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -509,6 +509,35 @@
 
 // [`AckeeMaterialDesc::flags`]: the surface casts no shadow (paint on a road, a decal).
 #define ACKEE_MATERIAL_NO_SHADOWS 2
+
+// The first minor version with runtime terraforming ([`AckeeApi::terrain_sculpt`],
+// [`AckeeApi::terrain_flatten_path`] and [`AckeeApi::terrain_paint`], ADR 0155): gameplay
+// changes a terrain's ground while the game runs.
+#define ACKEE_TERRAFORM_MINOR 55
+
+// [`AckeeTerrainSculpt::tool`]: lifts the ground by `amount` metres at the centre.
+#define ACKEE_SCULPT_RAISE 0
+
+// [`AckeeTerrainSculpt::tool`]: sinks the ground by `amount` metres at the centre.
+#define ACKEE_SCULPT_LOWER 1
+
+// [`AckeeTerrainSculpt::tool`]: blends the ground toward its neighbours' mean by `amount`
+// (0 to 1).
+#define ACKEE_SCULPT_SMOOTH 2
+
+// [`AckeeTerrainSculpt::tool`]: blends the ground toward `target_height` by `amount` (0 to 1;
+// 1 sets it).
+#define ACKEE_SCULPT_FLATTEN 3
+
+// [`AckeeTerrainSculpt::tool`]: adds value noise of up to `amount` metres, `noise_size`
+// metres across.
+#define ACKEE_SCULPT_NOISE 4
+
+// Terraforming flags: painted trees standing on the changed ground are removed.
+#define ACKEE_TERRAIN_CLEAR_TREES 1
+
+// Terraforming flags: grass density on the changed ground drops to zero.
+#define ACKEE_TERRAIN_CLEAR_GRASS 2
 
 // [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
 #define ACKEE_STAGE_PRE_UPDATE 0
@@ -1658,6 +1687,9 @@
 // The size of [`AckeeApi`] as ABI 1.53 laid it out, which is where the 1.54 entries begin.
 #define ACKEE_API_1_53_SIZE 4712
 
+// The size of [`AckeeApi`] as ABI 1.54 laid it out, which is where the 1.55 entries begin.
+#define ACKEE_API_1_54_SIZE 4776
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -2573,6 +2605,30 @@ typedef struct {
     // How many times the texture repeats per UV unit, in U and V; 0 is 1.
     AckeeVec2 uv_scale;
 } AckeeMaterialDesc;
+
+// A circular sculpt of the ground ([`AckeeApi::terrain_sculpt`], ABI 1.55). A versioned
+// struct, so set `struct_size` to `sizeof(AckeeTerrainSculpt)`.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_SCULPT_RAISE`, `_LOWER`, `_SMOOTH`, `_FLATTEN` or `_NOISE`.
+    uint32_t tool;
+    // `ACKEE_TERRAIN_CLEAR_TREES`, `ACKEE_TERRAIN_CLEAR_GRASS`: cleared within the radius.
+    uint32_t flags;
+    // The circle's centre in the world; its `y` is not read.
+    AckeeVec3 center;
+    // Metres to the circle's edge.
+    float radius;
+    // The part of the radius (0 to 1) at full strength; beyond it the effect eases out.
+    float hardness;
+    // Metres for raise, lower and noise; 0 to 1 for smooth and flatten.
+    float amount;
+    // Flatten's height, in the world.
+    float target_height;
+    // Noise's feature size in metres.
+    float noise_size;
+    // Noise's seed.
+    uint32_t seed;
+} AckeeTerrainSculpt;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5630,6 +5686,35 @@ typedef struct {
                         const uint32_t *materials,
                         uint32_t material_count,
                         uint32_t flags);
+    // Sculpts the ground in a circle (ABI 1.55): `desc` says how, where and how much. True
+    // when ground changed; false for a null `desc`, a value that is not finite, an unknown
+    // tool and a circle off every terrain.
+    bool (*terrain_sculpt)(void *host, const AckeeTerrainSculpt *desc);
+    // Levels the ground along a path (ABI 1.55): across `width` metres it takes the height of
+    // the path (each point's `y`, in the world, linear between points), and over `falloff`
+    // metres either side it eases back to the ground that was there, a road's bed with its
+    // cut and fill. One point levels a disc. `flags`: `ACKEE_TERRAIN_CLEAR_TREES`,
+    // `ACKEE_TERRAIN_CLEAR_GRASS`, which clear across the width and the inner half of the
+    // falloff. True when ground changed; false for no points, more than 4,096, a value that
+    // is not finite or negative, and a path off every terrain.
+    bool (*terrain_flatten_path)(void *host,
+                                 const AckeeVec3 *points,
+                                 uint32_t point_count,
+                                 float width,
+                                 float falloff,
+                                 uint32_t flags);
+    // Paints splat layer `layer` (its name in the terrain's manifest; UTF-8, not terminated)
+    // in a circle at `center` (ABI 1.55): `amount` (0 to 1) of it at the centre, full within
+    // `hardness` (0 to 1) of `radius`, easing out to the edge. True when ground changed;
+    // false for a layer no terrain there has, a value that is not finite and a circle off
+    // every terrain.
+    bool (*terrain_paint)(void *host,
+                          const char *layer,
+                          size_t layer_len,
+                          AckeeVec3 center,
+                          float radius,
+                          float hardness,
+                          float amount);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

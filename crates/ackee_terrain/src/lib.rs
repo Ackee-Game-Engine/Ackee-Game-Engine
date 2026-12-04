@@ -21,6 +21,7 @@
 
 pub mod asset;
 pub mod biome;
+pub mod edit;
 pub mod foliage;
 pub mod lod;
 pub mod manifest;

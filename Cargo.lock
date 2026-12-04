@@ -6691,6 +6691,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "terraform_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
 name = "terrain_rust"
 version = "0.1.0"
 dependencies = [

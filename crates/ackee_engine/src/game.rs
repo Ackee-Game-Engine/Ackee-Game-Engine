@@ -278,6 +278,8 @@ pub mod labels {
     pub const PROCEDURAL: &str = "procedural";
     /// Update: uploads the runtime meshes gameplay made or changed and dresses their entities.
     pub const RUNTIME_MESHES: &str = "runtime meshes";
+    /// Update: gives the GPU, physics and foliage the terrain tiles gameplay changed.
+    pub const TERRAIN_EDITS: &str = "terrain edits";
     /// Update: skeletal animation, sprite animation and particles.
     pub const ANIMATION: &str = "animation and particles";
     /// Update, after the animation: puts socketed children on their parents' joints.
@@ -1045,6 +1047,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::runtime_meshes::update_runtime_meshes)
                 .label(RUNTIME_MESHES)
                 .after(ENGINE_REQUESTS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
+            // The terrain tiles gameplay changed this frame (ABI 1.55) go to the GPU, lose
+            // their colliders to be built again, and grow their foliage again, once a frame.
+            system(crate::terrain_edits::apply_terrain_edits)
+                .label(TERRAIN_EDITS)
+                .after(RUNTIME_MESHES)
                 .resource_mut::<Renderer>(),
         )
         .add_system(

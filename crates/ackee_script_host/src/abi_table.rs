@@ -1041,4 +1041,10 @@ ackee_abi_core::abi_table! {
         host => crate::api_meshes::mesh_spawn;
     mesh_set_of(entity: AckeeEntity, mesh: u32, materials: StrictSlice<u32, u32>, flags: u32) -> bool = false;
         host => crate::api_meshes::mesh_set_of;
+    terrain_sculpt(desc: SizedIn<AckeeTerrainSculpt>) -> bool = false;
+        host => crate::api_terraform::terrain_sculpt;
+    terrain_flatten_path(points: StrictSlice<AckeeVec3, u32>, width: f32, falloff: f32, flags: u32) -> bool = false;
+        host => crate::api_terraform::terrain_flatten_path;
+    terrain_paint(layer: Str, center: AckeeVec3, radius: f32, hardness: f32, amount: f32) -> bool = false;
+        host => crate::api_terraform::terrain_paint;
 }

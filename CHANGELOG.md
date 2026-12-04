@@ -15,6 +15,13 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Runtime terraforming (ABI 1.55): gameplay changes a terrain's ground while the game runs.
+  `terrain_sculpt` raises, lowers, smooths, flattens or roughens a circle; `terrain_flatten_path`
+  levels a road's bed along a path, cutting into hills and filling dips, with sloped shoulders;
+  `terrain_paint` paints a splat layer. Each can clear the trees and grass it covers. Height
+  queries see the change at once; drawing, colliders and foliage at the end of the frame.
+  `samples/terraform_rust` lays a road over the island's hills
+  ([The gameplay API](docs/book/src/gameplay-api.md#terraforming)).
 - Runtime meshes (ABI 1.54): gameplay builds, updates and removes mesh geometry while the game
   runs (`create_mesh`, `update_mesh`, `destroy_mesh`), with submeshes that each wear a
   material slot, materials from a file or from a few numbers with a tiling texture

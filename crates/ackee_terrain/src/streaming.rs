@@ -174,6 +174,44 @@ impl TerrainStreamer {
         }
     }
 
+    /// Tile `(x, z)` taken out to be changed while the game runs (runtime terraforming): its
+    /// override, the loaded tile, or a read of its file now, without a copy where nothing
+    /// else holds it. Give it back with [`put_edited`](Self::put_edited), which makes it an
+    /// override, so the change outlives the tile's eviction. `None` for a tile the terrain
+    /// lacks and one that will not load.
+    pub fn take_for_edit(&mut self, x: u32, z: u32) -> Option<TileData> {
+        let tile = (x, z);
+        if !self.manifest.has_tile(x, z) {
+            return None;
+        }
+        // The loaded tile shares the override: let go of it so the take need not copy.
+        if let Some(loaded) = self.loaded.get_mut(&tile) {
+            let data = std::mem::replace(&mut loaded.data, placeholder());
+            self.overrides.entry(tile).or_insert(data);
+        }
+        if let Some(data) = self.overrides.remove(&tile) {
+            return Some(Arc::unwrap_or_clone(data));
+        }
+        let (stored, _) = self.manifest.stored_tile_of(x, z);
+        self.reads_started += 1;
+        match crate::load_stored_tile(&self.path, &self.manifest, stored.0, stored.1) {
+            Ok(pages) => pages
+                .into_iter()
+                .find(|(page, _)| *page == tile)
+                .map(|(_, data)| data),
+            Err(error) => {
+                ackee_core::log::warn!(%error, x, z, "cannot read a terrain tile to change it");
+                None
+            }
+        }
+    }
+
+    /// Gives back a tile [`take_for_edit`](Self::take_for_edit) took, changed: it loads from
+    /// memory from now on, and is replaced at once where it is loaded.
+    pub fn put_edited(&mut self, x: u32, z: u32, data: TileData) {
+        self.set_tile_override(x, z, Arc::new(data));
+    }
+
     /// Whether tile `(x, z)` loads from an override.
     pub fn has_tile_override(&self, x: u32, z: u32) -> bool {
         self.overrides.contains_key(&(x, z))
@@ -394,6 +432,15 @@ impl TerrainStreamer {
             update.evicted.push(tile);
         }
     }
+}
+
+/// What a loaded tile holds for the moment its data is out being changed: one shared flat
+/// tile, made once, so taking a tile never allocates one.
+fn placeholder() -> Arc<TileData> {
+    static PLACEHOLDER: std::sync::OnceLock<Arc<TileData>> = std::sync::OnceLock::new();
+    PLACEHOLDER
+        .get_or_init(|| Arc::new(TileData::flat(0)))
+        .clone()
 }
 
 /// Waits for a read. On wasm32 reads finish on the calling thread, so they're already done.

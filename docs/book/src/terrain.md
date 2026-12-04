@@ -57,6 +57,10 @@ one:
 Each brush stroke, and each import, is one undo step. Edits stay in the editor until you save
 the scene, which writes only the tiles that changed; play mode already uses them.
 
+Gameplay can change the ground while the game runs too, for a city builder's roads and plots
+or a landscaping tool: sculpting, levelling along a path, and painting layers, with trees and
+grass cleared from what changes. See [terraforming in the gameplay API](gameplay-api.md#terraforming).
+
 ## Files
 A terrain is a manifest plus one file per tile, in a directory named after it:
 

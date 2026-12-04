@@ -1,0 +1,13 @@
+[project]
+name = "terraform_rust"
+language = "rust"
+
+[game]
+scene = "../terrain_assets/terraform.ron"
+
+# As terrain_rust: the ground textures stay uncompressed in a package.
+[cook]
+compress_textures = false
+
+[window]
+title = "Ackee Terraforming (Rust)"

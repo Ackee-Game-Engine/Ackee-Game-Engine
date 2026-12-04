@@ -109,6 +109,43 @@ When the player drags the road, rebuild that segment's `MeshData` and call `upda
 
 A sample that builds a curved, textured strip, rebuilds it every frame and removes it again is in `samples/runtime_mesh_rust`, with its scene in `samples/runtime_mesh_assets`.
 
+## Terraforming
+
+Changing a terrain's ground while the game runs (ABI 1.55, [ADR 0155](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0155-runtime-terraforming.md)): the bed of a road the player draws, a plot levelled under a building, a landscaping tool, a canal. Every terrain the edit reaches changes. `terrain_height_at` and the other queries answer with the new ground at once. Drawing, colliders and grass catch up at the end of the frame, once however many edits the frame made.
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.has_terraforming()` | `has_terraforming()` | Whether the host has these calls (ABI 1.55) |
+| `ctx.terrain_sculpt(&Sculpt::raise(at, 20.0, 3.0))` | `terrain_sculpt(sculpt)` | Works a circle of ground: `raise`, `lower`, `smooth`, `flatten` to a height, or `noise` |
+| `ctx.terrain_flatten_path(&points, 10.0, 12.0, TerrainClear::ALL)` | `terrain_flatten_path(points, width, falloff, clear)` | Levels the ground along a path to each point's `y` across `width`, easing back over `falloff` metres either side |
+| `ctx.terrain_paint("dirt", at, 8.0, 0.6, 1.0)` | `terrain_paint(layer, at, radius, hardness, amount)` | Paints a splat layer, by its name in the terrain's manifest, in a circle |
+
+A `Sculpt` has a tool, a centre, a radius, a `hardness` (the part of the radius at full strength, beyond which the effect eases out to the edge), an `amount` (metres for raise, lower and noise; 0 to 1 for smooth and flatten), flatten's `target_height` in the world, noise's size and seed, and what to clear. Start from a constructor and change what you need:
+
+```rust
+ctx.terrain_sculpt(&Sculpt {
+    hardness: 0.7,
+    clear: TerrainClear::ALL,
+    ..Sculpt::flatten(plot_centre, 18.0, road_height)
+});
+```
+
+`TerrainClear::TREES` and `TerrainClear::GRASS` (or `ALL`) remove painted trees and grass from the changed ground. A path clears across its width and the inner half of its falloff.
+
+A road over hills is a profile that follows the ground but climbs no steeper than the road may, levelled into it:
+
+```rust
+let ground: Vec<f32> = points.iter().map(|p| ctx.terrain_height_at(p.x, p.z)).collect::<Option<_>>()?;
+let heights = grade_limited(&ground, spacing, 0.08); // smooth, then no more than 8 m a hundred
+let profile: Vec<Vec3> = points.iter().zip(heights).map(|(p, h)| Vec3::new(p.x, h, p.z)).collect();
+ctx.terrain_flatten_path(&profile, road_width + 2.0, 14.0, TerrainClear::ALL);
+// ...then lay the road's runtime mesh along `profile`.
+```
+
+`samples/terraform_rust` does this across the island of the terrain sample, flattens a building plot beside the road and raises a mound over a second.
+
+Changes last while the game runs, through a tile streaming out and back in. They are written neither to the terrain's files nor to a save slot. A game that saves keeps what it did (its roads, its plots, the landscaping steps it took) and does it again after loading. The same edits on the same terrain give the same ground, so a replay or a lockstep game agrees too. Each frame's edits rebuild the colliders of the tiles they touched and regrow those tiles' grass and trees. The sample's whole road (900 metres, 38 wide with its shoulders, on a terrain of 1-metre cells), with its painted verges and plot, took about 40 ms of one frame in a debug build; its mound, sculpted every frame for a second, added about 2 to 3 ms a frame. Navigation baked ahead of time (`ackee nav bake`) does not follow the new ground: bake it again after shaping a level, or keep agents off ground the game changes. In a networked game, every machine must make the same edits: the server's gameplay, or each client's, as with runtime meshes.
+
 ## Game state
 
 | Rust | C++ | |

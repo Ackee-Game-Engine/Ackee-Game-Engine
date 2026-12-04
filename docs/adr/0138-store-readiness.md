@@ -29,9 +29,11 @@ records what was decided for each; whether the samples meet them is measured on 
 2. **App assets come from one image.** `[package] app_icon`, one square PNG of 1024 pixels or
    more, becomes the macOS `.icns` (16 to 1024 pixels at 1x and 2x) and the iOS and iPadOS icon
    set the Xcode project lists. The launch screen is a plain black storyboard written with the
-   project, so the game's first frame follows it without a flash. Store screenshots are to be
-   taken from the editor's device preview (100A18), which already draws the stores' device
-   sizes; the export is still to do. Android's adaptive icons are Part B's.
+   project, so the game's first frame follows it without a flash. Store screenshots are taken
+   from the editor's device preview (100A18): `ackee edit --screenshot shot.png --play N
+   --device N --store` renders the game alone at the device's own pixels, 1320×2868 for the
+   iPhone 6.9-inch class and 2064×2752 for the 13-inch iPad, the sizes App Store Connect asks
+   for. Android's adaptive icons are Part B's.
 3. **Parity is checked on the device as on the desktop.** The same recorded session played in
    deterministic mode gives the same report on the simulator, on the device and on the desktop
    (100A27), as the `.app` smoke run already checks against the desktop package on the Mac.

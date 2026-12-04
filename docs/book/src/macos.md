@@ -70,6 +70,10 @@ Apple account.
 | settings | `~/Library/Application Support/<game>` |
 | caches | `~/Library/Caches/<game>` |
 
+On iPhone and iPad the same three live in the app's container, under `Library/Application
+Support/<game>` and `Library/Caches/<game>`. A mod or DLC pack there may carry only data: one
+with graphs or native libraries is refused, with the App Store's rule 2.5.2 as the reason.
+
 ## iPhone and iPad
 
 `ackee package --target ios` runs on a Mac and makes an Xcode project for one app that installs
@@ -120,6 +124,33 @@ platform; `ackee doctor ios` reports either one missing:
 ```text
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ```
+
+## Building on a Mac from another machine
+
+From Windows or Linux, `--remote` builds on a Mac over SSH and brings the result back:
+
+```text
+ackee package games/blaster --target macos --remote mac-mini          # <Title>.app
+ackee package games/blaster --target ios --simulator --remote mac-mini  # a Simulator .app
+ackee package games/blaster --target ios --remote mac-mini            # an .ipa (needs [ios] team)
+```
+
+The host is anything `ssh` reaches (`user@host`, or a name in `~/.ssh/config`), and it must log
+in with a key or an agent: the build never waits at a password prompt. The engine and the
+project are copied to `~/ackee-remote` on the Mac with `rsync` (or `tar` over SSH where there is
+none), and the build stays there, so a second build compiles only what changed. The Mac's
+memory decides how many compile jobs run at once, two on an 8 GB Mac; `[ios] remote_jobs = 1`
+sets it. The `.app` or `.ipa` comes back to `dist/` with `build.log`, and the command prints the
+build's time and peak memory.
+
+An `.ipa` is signed on the Mac by Xcode with the `[ios] team`'s certificate and profile. They
+stay on the Mac; Ackee never reads them. Run `ackee doctor ios --remote mac-mini` first to see
+what the Mac is missing.
+
+## Store screenshots
+
+The editor's device preview renders them at the sizes App Store Connect asks for: see
+[Phones and tablets](mobile.md#trying-it-in-the-editor).
 
 ## Pipelines warmed before play
 

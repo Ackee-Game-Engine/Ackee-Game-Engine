@@ -36,8 +36,9 @@ window's shape is the orientation.
 ## Trying it in the editor
 
 **Show → Device** in the scene view's header plays the Game view inside a phone's or tablet's
-screen: the iPhone 14 and the iPad Pro, which are the reference devices, a larger iPhone, and
-common Android phone and tablet sizes. The view shrinks to the screen's shape, with the body
+screen: the iPhone 14 and the iPad Pro, which are the reference devices, the 6.9-inch iPhone
+and the 13-inch iPad whose sizes the App Store asks screenshots in, and common Android phone
+and tablet sizes. The view shrinks to the screen's shape, with the body
 around it, the notch drawn and the safe area dashed, and the game is told what a device would
 tell it: the screen's size, its safe area and its orientation.
 
@@ -54,6 +55,17 @@ devices from 0 in the menu's order:
 
 ```bash
 ackee edit samples/blaster_rust --screenshot iphone.png --play 90 --device 0
+```
+
+**Store screenshots.** With `--store`, the picture is the game alone, drawn at the device's
+own pixels with no editor or device body around it, which is what App Store Connect and Google
+Play take. The list holds the two sizes App Store Connect asks for: the 6.9-inch iPhone
+(`--device 2`, the iPhone 16 Pro Max, 1320 × 2868) and the 13-inch iPad (`--device 3`, 2064 ×
+2752). A game locked to landscape is turned, and its screenshot with it:
+
+```bash
+ackee edit samples/blaster_rust --screenshot store-iphone.png --play 300 --device 2 --store
+ackee edit samples/blaster_rust --screenshot store-ipad.png --play 300 --device 3 --store
 ```
 
 ## Motion, haptics and permissions

@@ -856,7 +856,12 @@ pub fn cook(asset: &SkyAsset, source: &SkySource) -> CookedSky {
 }
 
 /// Cooks a sky from its image, its backdrop BC6H when `compress` (what `ackee cook` does).
-pub fn cook_with(asset: &SkyAsset, source: &SkySource, compress: bool) -> CookedSky {
+pub fn cook_with(
+    asset: &SkyAsset,
+    source: &SkySource,
+    compress: impl Into<crate::TextureTarget>,
+) -> CookedSky {
+    let compress = compress.into();
     let settings = asset.settings();
     if asset.is_plain()
         && let SkySource::Equirectangular(image) = source
@@ -984,10 +989,11 @@ fn suns_agree(a: Option<&SkySun>, b: Option<&SkySun>) -> Result<(), String> {
 pub fn cook_with_on(
     asset: &SkyAsset,
     source: &SkySource,
-    compress: bool,
+    compress: impl Into<crate::TextureTarget>,
     device: ToolDevice,
     verify: bool,
 ) -> Result<(CookedSky, Ran), String> {
+    let compress = compress.into();
     let compare = |a: &CookedSky, b: &CookedSky| a.held_to(b);
     let task = Task {
         name: "sky",
@@ -1010,8 +1016,9 @@ pub fn cook_with_gpu(
     jobs: &mut GpuJobs,
     asset: &SkyAsset,
     source: &SkySource,
-    compress: bool,
+    compress: impl Into<crate::TextureTarget>,
 ) -> Result<CookedSky, String> {
+    let compress = compress.into();
     let settings = asset.settings();
     if asset.is_plain()
         && let SkySource::Equirectangular(image) = source

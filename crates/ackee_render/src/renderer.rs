@@ -12723,7 +12723,12 @@ impl Renderer {
         }
         let srgb = color_space == ColorSpace::Srgb;
         let compressed = self.assets.caps.compressed_textures;
+        let astc = self.assets.caps.astc_textures;
         let (format, data): (wgpu::TextureFormat, Vec<u8>) = match texture.encoding {
+            TextureEncoding::Astc4x4 | TextureEncoding::Astc8x8 if astc => (
+                astc_format(texture.encoding, srgb).expect("an ASTC encoding"),
+                texture.levels.concat(),
+            ),
             TextureEncoding::Bc7 if compressed => (
                 if srgb {
                     wgpu::TextureFormat::Bc7RgbaUnormSrgb
@@ -12762,7 +12767,9 @@ impl Renderer {
             TextureEncoding::Bc7
             | TextureEncoding::Bc5
             | TextureEncoding::Bc1
-            | TextureEncoding::Bc4 => (
+            | TextureEncoding::Bc4
+            | TextureEncoding::Astc4x4
+            | TextureEncoding::Astc8x8 => (
                 rgba8_format(color_space),
                 (0..texture.levels.len())
                     .flat_map(|level| texture.decode_level(level).rgba8)
@@ -23074,6 +23081,8 @@ async fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
+        // A phone's cook (Phase 100A11).
+        | wgpu::Features::TEXTURE_COMPRESSION_ASTC
         // Texture streaming's feedback keeps the forward pass's early depth test with it
         // (`RenderCaps::early_depth_test`).
         | wgpu::Features::SHADER_EARLY_DEPTH_TEST
@@ -25629,6 +25638,20 @@ fn rgba8_format(color_space: ColorSpace) -> wgpu::TextureFormat {
         ColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
         ColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
     }
+}
+
+/// The ASTC format of an ASTC encoding (Phase 100A11), in sRGB for a colour slot.
+fn astc_format(encoding: TextureEncoding, srgb: bool) -> Option<wgpu::TextureFormat> {
+    let block = match encoding {
+        TextureEncoding::Astc4x4 => wgpu::AstcBlock::B4x4,
+        TextureEncoding::Astc8x8 => wgpu::AstcBlock::B8x8,
+        _ => return None,
+    };
+    let channel = match srgb {
+        true => wgpu::AstcChannel::UnormSrgb,
+        false => wgpu::AstcChannel::Unorm,
+    };
+    Some(wgpu::TextureFormat::Astc { block, channel })
 }
 
 /// The camera's view matrix, recovered from its projection and view-projection.

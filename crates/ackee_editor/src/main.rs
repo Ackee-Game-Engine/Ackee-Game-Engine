@@ -4,7 +4,7 @@
 //! ```text
 //! ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--extension tools.dll]... [--input input.ron]
 //!              [--no-project] [--mute] [--mcp [--allow list]] [--live-link] [--count-memory] [--frames N]
-//!              [--screenshot out.png [--size 1600x900] [--select Name] [--play N] [--device N]]
+//!              [--screenshot out.png [--size 1600x900] [--select Name] [--play N] [--device N [--store]]]
 //! ```
 //!
 //! With nothing to open (no `--project`, no `--scene`, no `--screenshot`), the editor starts
@@ -21,7 +21,7 @@ use ackee_editor_core::EditorOptions;
 
 const USAGE: &str = "usage: ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--extension tools.dll]... \
                      [--input input.ron] [--no-project] [--mute] [--mcp [--allow list]] [--live-link] [--count-memory] \
-                     [--screenshot out.png [--size WxH] [--frames N] [--select Name] [--play frames] [--device N] [--graph file.graph.ron]...]";
+                     [--screenshot out.png [--size WxH] [--frames N] [--select Name] [--play frames] [--device N [--store]] [--graph file.graph.ron]...]";
 
 #[derive(Debug, Default)]
 struct Args {
@@ -34,6 +34,8 @@ struct Args {
     /// The Game view inside a device's screen (Phase 100A18): an index into the device
     /// preview's list, 0 for the iPhone 14.
     device: Option<usize>,
+    /// A store screenshot (Phase 100A26): the game alone at the device's own pixels.
+    store: bool,
     /// Graph files to open in graph tabs (for screenshots).
     graphs: Vec<PathBuf>,
     /// Serve the Model Context Protocol on a localhost socket.
@@ -109,9 +111,16 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.device = Some(index);
             }
+            "--store" => args.store = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
+    }
+    if args.store && (args.device.is_none() || args.play.is_none()) {
+        return Err(
+            "--store is a store screenshot of the game playing: it needs --device and --play"
+                .into(),
+        );
     }
     Ok(args)
 }
@@ -173,6 +182,7 @@ fn run() -> Result<(), String> {
     let select = args.select.clone();
     let play = args.play;
     let device = args.device;
+    let store = args.store;
     let graphs = args.graphs.clone();
     let image = ackee_editor::screenshot(
         args.options,
@@ -203,6 +213,7 @@ fn run() -> Result<(), String> {
                     screen,
                     ..Default::default()
                 });
+                app.ui.device_pixels = store;
                 app.ui.view = ViewCamera::Game;
             }
             for graph in &graphs {

@@ -310,6 +310,8 @@ pub struct PassContext<'f> {
     label: &'static str,
     /// Command buffers this pass's group has finished so far ([`PassContext::splice`]).
     finished: &'f mut Vec<wgpu::CommandBuffer>,
+    /// The pass being recorded, open as a debug group on the encoder (Phase 100A22).
+    pass: &'static str,
 }
 
 impl std::fmt::Debug for PassContext<'_> {
@@ -335,9 +337,13 @@ impl<'f> PassContext<'f> {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
+        // A debug group cannot span command buffers: the pass's closes with the old encoder
+        // and opens again on the fresh one.
+        self.encoder.pop_debug_group();
         let before = std::mem::replace(self.encoder, fresh);
         self.finished.push(before.finish());
         self.finished.push(commands);
+        self.encoder.push_debug_group(self.pass);
     }
 }
 
@@ -1099,9 +1105,14 @@ impl Recorder<'_> {
             device: self.device,
             label: segment.group.name,
             finished,
+            pass: "",
         };
         for (slot, pass) in segment.passes {
             let _scope = ackee_core::profile::scope(pass.name);
+            // Each pass is a debug group named as the graph names it, so a GPU capture
+            // (Xcode's Metal debugger, PIX, RenderDoc) shows the frame pass by pass.
+            context.pass = pass.name;
+            context.encoder.push_debug_group(pass.name);
             if let Some(timer) = self.timer {
                 timer.begin(context.encoder, slot);
             }
@@ -1110,6 +1121,7 @@ impl Recorder<'_> {
             if let Some(timer) = self.timer {
                 timer.end(context.encoder, slot);
             }
+            context.encoder.pop_debug_group();
             match self.capture.filter(|(after, ..)| *after == name) {
                 Some((_, CaptureSource::Texture(source), CaptureSource::Texture(copy))) => {
                     context.encoder.copy_texture_to_texture(

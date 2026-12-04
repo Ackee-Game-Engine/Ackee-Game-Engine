@@ -635,7 +635,16 @@ fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
     if args.pack.is_none() {
         // In layers (Phase 44a): the game's packs, its DLC and the player's mods.
         let mods = ackee_project::layers::user_mods_dir(&config.game.name);
-        let layers = ackee_project::layers::content_layers(base, &config.game, mods.as_deref())?;
+        let mut layers =
+            ackee_project::layers::content_layers(base, &config.game, mods.as_deref())?;
+        if ackee_project::layers::added_packs_are_data_only() {
+            // App Store rule 2.5.2 (Phase 100A7): DLC and mods on iOS bring no code.
+            ackee_project::layers::refuse_added_code(&mut layers, |path| {
+                vfs::Pack::open(path)
+                    .map(|pack| pack.entries().map(|entry| entry.name.clone()).collect())
+                    .map_err(|e| e.to_string())
+            });
+        }
         for warning in &layers.warnings {
             eprintln!("warning: {warning}");
         }

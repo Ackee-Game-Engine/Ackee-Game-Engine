@@ -142,6 +142,20 @@ pub struct CookOptions {
     /// `[cook] small_textures` (Phase 75a): material textures left to `Auto` are cooked as
     /// `Small` -- BC4, BC1 or what `Auto` gives -- instead. Off by default.
     pub small_textures: bool,
+    /// Compressed textures in ASTC, for phones and tablets, rather than the desktop's BC
+    /// (Phase 100A11): `ackee package --target ios` sets it. Only with `compress_textures`.
+    pub textures_for_phones: bool,
+}
+
+impl CookOptions {
+    /// What material textures compress to.
+    pub fn texture_target(&self) -> ackee_asset::TextureTarget {
+        match (self.compress_textures, self.textures_for_phones) {
+            (false, _) => ackee_asset::TextureTarget::Uncompressed,
+            (true, false) => ackee_asset::TextureTarget::Bc,
+            (true, true) => ackee_asset::TextureTarget::Astc,
+        }
+    }
 }
 
 impl Default for CookOptions {
@@ -153,6 +167,7 @@ impl Default for CookOptions {
             scene: None,
             input: None,
             compress_textures: true,
+            textures_for_phones: false,
             quantize_meshes: true,
             compress_animations: false,
             cache: None,
@@ -864,7 +879,7 @@ fn cook_udim(
         &atlas,
         usage,
         &crate::texture_settings::processing(&settings),
-        options.compress_textures,
+        options.texture_target(),
     );
     let layout_name = udim::layout_name(pattern);
     Ok(vec![
@@ -910,6 +925,10 @@ fn settings_key(options: &CookOptions) -> Vec<u8> {
     // Only where it is on, so a cache from before Phase 75 still hits.
     if options.small_textures {
         key.text("small textures");
+    }
+    // The same way: a desktop cook's keys are what they were before ASTC.
+    if options.textures_for_phones {
+        key.text("textures for phones");
     }
     if let Some(encode) = &options.audio_encode {
         key.text(&format!("audio encode {encode:?}"));
@@ -1174,7 +1193,7 @@ fn cook_one(
             }
             ackee_asset::cooked::cook_model_textures_on(
                 &mut model,
-                context.options.compress_textures,
+                context.options.texture_target(),
                 context.options.tool_device,
                 context.options.verify_gpu,
             )
@@ -1251,7 +1270,7 @@ fn cook_one(
                         &source,
                         usage,
                         &processing,
-                        context.options.compress_textures,
+                        context.options.texture_target(),
                         context.options.tool_device,
                         context.options.verify_gpu,
                     )
@@ -1310,7 +1329,7 @@ fn cook_one(
             let (sky, _) = ackee_asset::sky::cook_with_on(
                 &asset,
                 &source,
-                context.options.compress_textures,
+                context.options.texture_target(),
                 context.options.tool_device,
                 context.options.verify_gpu,
             )
@@ -2207,7 +2226,7 @@ fn cook_generated_model(
         ackee_asset::load_gltf_slice(name, bytes).map_err(|e| format!("`{name}`: {e}"))?;
     ackee_asset::cooked::cook_model_textures_on(
         &mut model,
-        context.options.compress_textures,
+        context.options.texture_target(),
         context.options.tool_device,
         context.options.verify_gpu,
     )

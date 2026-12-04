@@ -19,8 +19,8 @@ use ackee_asset::{ColorSpace, StreamedTexture, TextureEncoding};
 use ackee_core::Handle;
 
 use super::{
-    GpuTexture, Material, MaterialDesc, RenderFrame, Renderer, TextureOptions, fits_texture_limit,
-    levels_over_limit, mip_size, rgba8_format,
+    GpuTexture, Material, MaterialDesc, RenderFrame, Renderer, TextureOptions, astc_format,
+    fits_texture_limit, levels_over_limit, mip_size, rgba8_format,
 };
 use crate::caps::Tier;
 use crate::renderer::FrameCommand;
@@ -163,14 +163,19 @@ impl TextureStreaming {
 
 /// The format a streamed texture of `encoding` is made in: what a whole one would be
 /// ([`Renderer::upload_cooked_texture`]), or `None` where its levels would have to be decoded
-/// on the CPU first -- a GPU without BC textures, which does not stream.
+/// on the CPU first -- a GPU without BC (or, for a phone's cook, ASTC) textures, which does
+/// not stream.
 fn streamed_format(
     encoding: TextureEncoding,
     color_space: ColorSpace,
     compressed: bool,
+    astc: bool,
 ) -> Option<wgpu::TextureFormat> {
     let srgb = color_space == ColorSpace::Srgb;
     Some(match encoding {
+        TextureEncoding::Astc4x4 | TextureEncoding::Astc8x8 if astc => {
+            return astc_format(encoding, srgb);
+        }
         TextureEncoding::Bc7 if compressed => match srgb {
             true => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
             false => wgpu::TextureFormat::Bc7RgbaUnorm,
@@ -188,7 +193,9 @@ fn streamed_format(
         | TextureEncoding::Bc5
         | TextureEncoding::Bc6h
         | TextureEncoding::Bc1
-        | TextureEncoding::Bc4 => return None,
+        | TextureEncoding::Bc4
+        | TextureEncoding::Astc4x4
+        | TextureEncoding::Astc8x8 => return None,
     })
 }
 
@@ -347,6 +354,7 @@ impl Renderer {
             source.encoding,
             color_space,
             self.assets.caps.compressed_textures,
+            self.assets.caps.astc_textures,
         )?;
         let (width, height) = (source.width, source.height);
         let levels = source.level_count();

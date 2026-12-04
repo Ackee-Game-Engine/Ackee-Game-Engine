@@ -819,10 +819,15 @@ fn scene_pane(
         .map(|preview| preview.layout([rect.left(), rect.top(), rect.width(), rect.height()]));
     let screen = device.map_or(rect, |layout| rect_of(layout.screen));
     if main {
-        state.viewport_pixels = Some([
+        // A store screenshot is the screen's own pixels, not the view's.
+        let device_pixels = state
+            .device_preview
+            .filter(|_| state.device_pixels && device.is_some())
+            .map(|preview| preview.profile().pixels(preview.orientation));
+        state.viewport_pixels = Some(device_pixels.unwrap_or([
             (screen.width() * pixels_per_point).round().max(1.0) as u32,
             (screen.height() * pixels_per_point).round().max(1.0) as u32,
-        ]);
+        ]));
         state.viewport_rect = Some([
             screen.left() * pixels_per_point,
             screen.top() * pixels_per_point,

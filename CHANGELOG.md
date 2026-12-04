@@ -28,6 +28,22 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - `ackee doctor macos` and `ackee doctor ios [--remote <mac>]` (Phase 100A6) check a Mac, this
   one or one over SSH, for a build: the macOS and Xcode versions, the iOS SDKs, the Rust
   targets, free disk and memory (and how many compile jobs that memory allows).
+- `ackee package --target macos|ios --remote <mac>` (Phase 100A6) builds on a Mac over SSH:
+  the engine and project are copied up (rsync, or tar where there is none), the build runs
+  with as many jobs as the Mac's memory allows, products stay on the Mac for the next build, and
+  the `.app` or `.ipa` comes back with the log, the build time and its peak memory.
+- iOS saves in the app container (Phase 100A7): a `SaveStore` per platform says where
+  settings, saves and caches go. On iOS a mod or DLC pack that carries code (graphs or native
+  libraries) is refused with the App Store's rule 2.5.2 as the reason; data packs load.
+- GPU debug markers (Phase 100A22): each render graph pass is a debug group, so Xcode's Metal
+  capture, RenderDoc and PIX show the frame by pass.
+- Store screenshots (Phase 100A26): `ackee edit --screenshot ... --play N --device N --store`
+  renders the game alone at the device's own pixels. The device list has the 13-inch iPad Pro,
+  so both sizes App Store Connect asks for are there.
+- ASTC in the cook (Phase 100A11, ADR 0134): `ackee package --target ios` cooks textures to
+  ASTC 4×4, or 8×8 where a texture asked to be small keeps BC1's quality, with a pure-Rust
+  encoder; a desktop cook is unchanged. The renderer reads ASTC where the GPU has it and
+  decodes it where not.
 - `[package] app_icon` (Phase 100A26): one square PNG of 1024 pixels or more, from which the
   macOS `.icns` (16 to 1024 pixels, 1x and 2x) and the iOS and iPadOS icon set are made.
 - Mobile presets (Phase 100A9): Mobile Low, Mid and High in `ackee_render::mobile`, and

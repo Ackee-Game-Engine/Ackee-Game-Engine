@@ -1370,6 +1370,22 @@ impl LayerArray {
             (TextureEncoding::Bc1, TextureKind::Albedo) => F::Bc1RgbaUnormSrgb,
             (TextureEncoding::Bc1, _) => F::Bc1RgbaUnorm,
             (TextureEncoding::Bc4, _) => F::Bc4RUnorm,
+            (TextureEncoding::Astc4x4, TextureKind::Albedo) => F::Astc {
+                block: wgpu::AstcBlock::B4x4,
+                channel: wgpu::AstcChannel::UnormSrgb,
+            },
+            (TextureEncoding::Astc4x4, _) => F::Astc {
+                block: wgpu::AstcBlock::B4x4,
+                channel: wgpu::AstcChannel::Unorm,
+            },
+            (TextureEncoding::Astc8x8, TextureKind::Albedo) => F::Astc {
+                block: wgpu::AstcBlock::B8x8,
+                channel: wgpu::AstcChannel::UnormSrgb,
+            },
+            (TextureEncoding::Astc8x8, _) => F::Astc {
+                block: wgpu::AstcBlock::B8x8,
+                channel: wgpu::AstcChannel::Unorm,
+            },
         }
     }
 

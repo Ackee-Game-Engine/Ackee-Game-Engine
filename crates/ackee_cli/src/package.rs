@@ -149,6 +149,7 @@ fn cook_options(project: &Project, files: &GameFiles) -> CookOptions {
         input: files.input.clone(),
         compress_textures: project.manifest.cook.compress_textures,
         small_textures: project.manifest.cook.small_textures,
+        textures_for_phones: false,
         quantize_meshes: project.manifest.cook.quantize_meshes,
         compress_animations: project.manifest.cook.compress_animations,
         cache: Some(cook_cache(project)),
@@ -418,7 +419,12 @@ pub(crate) fn package_ios_game(
         .transpose()?;
     prepare_output(out)?;
     let pack = out.join(pack_file_name(project));
-    let report = summary(&cook_to_file(&cook_options(project, &files), &pack)?, &pack);
+    // iPhones and iPads read ASTC, not the desktop's BC (Phase 100A11).
+    let options = CookOptions {
+        textures_for_phones: true,
+        ..cook_options(project, &files)
+    };
+    let report = summary(&cook_to_file(&options, &pack)?, &pack);
     write_notices(out)?;
     let config = game_file(
         project,

@@ -512,6 +512,9 @@ pub struct UiState {
     pub weather_shown: Option<Instant>,
     /// The viewport's size in physical pixels, measured while drawing the UI.
     pub viewport_pixels: Option<[u32; 2]>,
+    /// The device preview draws the game at the device's own pixel size, whatever the view's,
+    /// for a store screenshot (`--store`, Phase 100A26).
+    pub device_pixels: bool,
     /// The viewport's rectangle in window pixels: left, top, width, height.
     pub viewport_rect: Option<[f32; 4]>,
     pub viewport_texture: Option<egui::TextureId>,
@@ -822,6 +825,7 @@ impl EditorApp {
                 weather_transition: crate::settings::DEFAULT_TRANSITION,
                 weather_shown: None,
                 viewport_pixels: None,
+                device_pixels: false,
                 viewport_rect: None,
                 viewport_texture: None,
                 client_views: Vec::new(),

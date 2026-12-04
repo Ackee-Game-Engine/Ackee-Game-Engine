@@ -13,7 +13,8 @@ use crate::animation::{
     AnimationClip, Channel, Joint, JointPose, Keyframes, MorphChannel, Skeleton,
 };
 use crate::cooked_texture::{
-    CookedTexture, MipSource, StreamedTexture, TextureData, TextureEncoding, TextureUsage,
+    CookedTexture, MipSource, StreamedTexture, TextureData, TextureEncoding, TextureTarget,
+    TextureUsage,
 };
 use crate::mesh::{
     AlphaMode, ImageData, MaterialData, MeshData, ModelData, MorphTarget, Primitive, TextureRef,
@@ -439,18 +440,19 @@ pub fn is_cooked_texture(bytes: &[u8]) -> bool {
 
 /// Replaces the images the model's materials use with cooked textures (see
 /// [`CookedTexture::cook`]). Images no material uses stay as they are.
-pub fn cook_model_textures(model: &mut ModelData, compress: bool) {
-    cook_model_textures_on(model, compress, ackee_gpu_jobs::ToolDevice::Cpu, false)
+pub fn cook_model_textures(model: &mut ModelData, target: impl Into<TextureTarget>) {
+    cook_model_textures_on(model, target, ackee_gpu_jobs::ToolDevice::Cpu, false)
         .expect("the CPU's cook cannot fail");
 }
 
 /// [`cook_model_textures`] on the device asked for, as [`CookedTexture::cook_source_on`].
 pub fn cook_model_textures_on(
     model: &mut ModelData,
-    compress: bool,
+    target: impl Into<TextureTarget>,
     device: ackee_gpu_jobs::ToolDevice,
     verify: bool,
 ) -> Result<(), String> {
+    let target = target.into();
     let mut usages = vec![TextureUsage::default(); model.images.len()];
     for material in &model.materials {
         let color = TextureUsage {
@@ -481,7 +483,7 @@ pub fn cook_model_textures_on(
         if let (TextureData::Image(source), true) = (&*image, usage.is_material()) {
             let cooked = match device {
                 ackee_gpu_jobs::ToolDevice::Cpu if !verify => {
-                    CookedTexture::cook(source, usage, compress)
+                    CookedTexture::cook(source, usage, target)
                 }
                 // With the default processing an eight-bit source cooks as `cook` does.
                 _ => {
@@ -489,7 +491,7 @@ pub fn cook_model_textures_on(
                         &crate::SourceImage::from(source.clone()),
                         usage,
                         &crate::TextureProcessing::default(),
-                        compress,
+                        target,
                         device,
                         verify,
                     )?
@@ -1392,6 +1394,9 @@ fn encoding_code(encoding: TextureEncoding) -> u8 {
         // Phase 75a, the same way.
         TextureEncoding::Bc1 => 5,
         TextureEncoding::Bc4 => 6,
+        // Phase 100A11, the same way.
+        TextureEncoding::Astc4x4 => 7,
+        TextureEncoding::Astc8x8 => 8,
     }
 }
 
@@ -1559,6 +1564,8 @@ impl<'a> Reader<'a> {
             4 => TextureEncoding::Rgba16f,
             5 => TextureEncoding::Bc1,
             6 => TextureEncoding::Bc4,
+            7 => TextureEncoding::Astc4x4,
+            8 => TextureEncoding::Astc8x8,
             other => return Err(format!("unknown texture encoding {other}")),
         })
     }

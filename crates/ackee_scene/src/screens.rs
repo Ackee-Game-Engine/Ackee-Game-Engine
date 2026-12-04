@@ -114,8 +114,10 @@ impl ScreenProfile {
 }
 
 /// The screens the editor's device preview offers and the tests check: the reference devices
-/// in hand first (the iPhone 14 and the iPad Pro), then common Android sizes.
-pub const SCREENS: [ScreenProfile; 6] = [
+/// in hand first (the iPhone 14 and the iPad Pro), then the two whose pixels are the sizes App
+/// Store Connect asks screenshots in (the 6.9-inch iPhone's 1320 x 2868 and the 13-inch iPad's
+/// 2064 x 2752), then common Android sizes.
+pub const SCREENS: [ScreenProfile; 7] = [
     ScreenProfile {
         name: "iPhone 14",
         points: [390.0, 844.0],
@@ -139,6 +141,14 @@ pub const SCREENS: [ScreenProfile; 6] = [
         refresh_hz: 120,
         portrait_insets: [0.0, 62.0, 0.0, 34.0],
         landscape_insets: [62.0, 0.0, 62.0, 21.0],
+    },
+    ScreenProfile {
+        name: "iPad Pro 13-inch (M4)",
+        points: [1032.0, 1376.0],
+        scale: 2.0,
+        refresh_hz: 120,
+        portrait_insets: [0.0, 24.0, 0.0, 20.0],
+        landscape_insets: [0.0, 24.0, 0.0, 20.0],
     },
     ScreenProfile {
         name: "Android phone 20:9 (Pixel 8)",
@@ -180,11 +190,24 @@ mod tests {
             iphone.insets(Orientation::LandscapeLeft),
             [47.0, 0.0, 47.0, 21.0]
         );
-        let pixel = &SCREENS[3];
+        let pixel = &SCREENS[4];
         // The camera hole is on the left turned one way, on the right turned the other.
         assert_eq!(pixel.insets(Orientation::LandscapeLeft)[0], 40.0);
         assert_eq!(pixel.insets(Orientation::LandscapeRight)[2], 40.0);
         assert_eq!(pixel.insets(Orientation::PortraitUpsideDown)[3], 40.0);
+    }
+
+    #[test]
+    fn the_store_sizes_are_there() {
+        let sizes: Vec<[u32; 2]> = SCREENS
+            .iter()
+            .map(|screen| screen.pixels(Orientation::Portrait))
+            .collect();
+        assert!(
+            sizes.contains(&[1320, 2868]),
+            "the 6.9-inch iPhone: {sizes:?}"
+        );
+        assert!(sizes.contains(&[2064, 2752]), "the 13-inch iPad: {sizes:?}");
     }
 
     #[test]

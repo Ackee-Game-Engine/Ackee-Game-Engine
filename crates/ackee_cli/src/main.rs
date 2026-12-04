@@ -23,6 +23,7 @@
 //! ackee package [project-dir] --target macos [--sign identity [--entitlements file]]
 //!               [--chunk] [--out dir] [--build-id ID]
 //! ackee package [project-dir] --target ios [--simulator] [--out dir] [--build-id ID]
+//! ackee package [project-dir] --target macos|ios --remote <mac> [...]
 //! ackee token new-key <file>
 //! ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -59,6 +60,7 @@ mod paths;
 mod pcg;
 mod perf;
 mod registry;
+mod remote_build;
 mod server_package;
 mod shaders;
 mod static_player;
@@ -108,7 +110,8 @@ USAGE:
         project's [net] port unless --listen says otherwise.
     ackee edit [project-dir] [--scene level.ron] [--mute] [--mcp [--allow list]]
                [--live-link]
-               [--screenshot out.png [--size WxH] [--select Name] [--play frames] [--device N]]
+               [--screenshot out.png [--size WxH] [--select Name] [--play frames]
+                [--device N [--store]]]
         Build, then open the project in the Ackee Editor. The editor's Build button
         rebuilds and hot-reloads the gameplay module. With --mcp the editor also listens
         on a localhost socket (written to <project>/.ackee/mcp.json) that
@@ -254,6 +257,12 @@ USAGE:
         Simulator), around which <name>.xcodeproj builds one universal app. Info.plist comes
         from [ios] and [permissions] in ackee.toml, the icons from [package] app_icon. Xcode
         signs it with [ios] team. Default output: <project>/dist/<name>-ios/
+    ackee package [project-dir] --target macos|ios --remote <mac> [--simulator] [--out dir]
+        The same, built on a Mac over SSH from any machine (Phase 100A6): the sources are
+        copied to ~/ackee-remote on the Mac, built there with [ios] remote_jobs compile jobs (or
+        one per 3 GB of the Mac's memory), and the .app, or for iOS the Simulator's .app or a
+        device's .ipa, comes back with the build log. A device build needs [ios] team. `ssh
+        <mac>` must log in with a key; `ackee doctor ios --remote <mac>` checks the Mac first.
     ackee token new-key <file>
     ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
         Connect tokens (Phase 69c): a backend's key a server takes with --token-key, and a token
@@ -1713,8 +1722,14 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             "--server-module",
             "--sign",
             "--entitlements",
+            "--remote",
         ],
     )?;
+    if parsed.value("--remote").is_some()
+        && !matches!(parsed.value("--target"), Some("macos" | "ios"))
+    {
+        return Err("--remote is for --target macos or --target ios".into());
+    }
     if parsed.value("--target") != Some("macos")
         && (parsed.value("--sign").is_some() || parsed.value("--entitlements").is_some())
     {
@@ -1907,6 +1922,9 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
 /// `ackee package --server --target linux` (Phase 88b): the dedicated server alone, for Linux
 /// hosts and containers.
 fn package_for_target(parsed: &Parsed, target: &str) -> Result<(), String> {
+    if let Some(host) = parsed.value("--remote") {
+        return package_remotely(parsed, target, host);
+    }
     if target == "macos" {
         return package_for_macos(parsed);
     }
@@ -2136,13 +2154,59 @@ fn cmd_test(args: &[String]) -> Result<(), String> {
 }
 
 /// Fails unless `player` was built with deterministic physics.
+/// `ackee package --target macos|ios --remote <mac>` (Phase 100A6): the same package, built on
+/// a Mac over SSH and brought back.
+fn package_remotely(parsed: &Parsed, target: &str, host: &str) -> Result<(), String> {
+    let project = Project::load(&parsed.project_dir()?)?;
+    let target = match target {
+        "macos" => remote_build::AppleTarget::Macos,
+        _ => remote_build::AppleTarget::Ios {
+            simulator: parsed.has("--simulator"),
+        },
+    };
+    let name = project.manifest.project.name.clone();
+    let suffix = match target {
+        remote_build::AppleTarget::Macos => "macos",
+        remote_build::AppleTarget::Ios { .. } => "ios",
+    };
+    let out = match parsed.value("--out") {
+        Some(out) => PathBuf::from(out),
+        None => package::default_dist(&project).join(format!("{name}-{suffix}")),
+    };
+    let mut forward = Vec::new();
+    for flag in remote_build::FORWARDED_SWITCHES {
+        if parsed.has(flag) {
+            forward.push(flag.to_owned());
+        }
+    }
+    for flag in remote_build::FORWARDED_VALUES {
+        if let Some(value) = parsed.value(flag) {
+            forward.extend([flag.to_owned(), value.to_owned()]);
+        }
+    }
+    let engine = paths::engine_root()?;
+    let dir =
+        paths::normalize(&project.dir).map_err(|e| format!("`{}`: {e}", project.dir.display()))?;
+    remote_build::build(&remote_build::RemoteBuild {
+        host: host.to_owned(),
+        target,
+        engine,
+        project: dir,
+        name,
+        out,
+        jobs: project.manifest.ios.remote_jobs,
+        team: project.manifest.ios.team.clone(),
+        forward,
+    })
+}
+
 /// `ackee package --target macos` (Phase 100A3): the game built with its modules linked in,
 /// packaged as on every desktop, and wrapped in a signed `.app`.
 fn package_for_macos(parsed: &Parsed) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Err(
             "--target macos builds on a Mac: Apple's linker and codesign run only there \
-             (building from Windows through a Mac over SSH is Phase 100A6's --remote)"
+             (from another machine, build through a Mac over SSH with --remote <mac>)"
                 .into(),
         );
     }
@@ -2210,7 +2274,7 @@ fn package_for_ios(parsed: &Parsed) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Err(
             "--target ios builds on a Mac: Xcode and Apple's linker run only there \
-             (building from another machine through a Mac over SSH is Phase 100A6's --remote)"
+             (from another machine, build through a Mac over SSH with --remote <mac>)"
                 .into(),
         );
     }
@@ -2354,7 +2418,7 @@ fn cmd_parity(args: &[String]) -> Result<(), String> {
 fn cmd_edit(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--mute", "--mcp", "--live-link"],
+        &["--mute", "--mcp", "--live-link", "--store"],
         &[
             "--scene",
             "--screenshot",
@@ -2418,6 +2482,9 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
     }
     if parsed.has("--live-link") {
         command.arg("--live-link");
+    }
+    if parsed.has("--store") {
+        command.arg("--store");
     }
     if parsed.has("--mute") {
         command.arg("--mute");

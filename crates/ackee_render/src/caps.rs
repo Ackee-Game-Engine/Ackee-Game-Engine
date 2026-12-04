@@ -75,6 +75,9 @@ pub struct RenderCaps {
     /// BC1-7 textures upload as they are (`TEXTURE_COMPRESSION_BC`); without it, cooked
     /// textures are decoded to RGBA8 on the CPU. Independent of the tier.
     pub compressed_textures: bool,
+    /// ASTC LDR textures upload as they are (`TEXTURE_COMPRESSION_ASTC`): every Apple GPU, and
+    /// the phones'. Without it, a phone's cook decodes on the CPU (Phase 100A11).
+    pub astc_textures: bool,
     /// 32-bit float color targets (`R32Float`) can be rendered to. Without them (some WebGL2
     /// devices, llvmpipe's GLES context), the screen-space passes pack depth into 8-bit
     /// channels instead. Independent of the tier.
@@ -568,6 +571,7 @@ impl RenderCaps {
             indirect_draws: full && indirect_draws,
             max_texture_size: limits.max_texture_dimension_2d,
             compressed_textures: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            astc_textures: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
             float_render_targets: true,
             // The adapter's answer, not a backend list. wgpu 30 traces on Vulkan and on D3D12
             // (DXR 1.1, raytracing tier 1.1 and Shader Model 6.5), and its D3D12 backend only

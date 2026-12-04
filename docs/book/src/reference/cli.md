@@ -103,14 +103,15 @@ scene).
 ```text
 ackee edit [project-dir] [--scene level.ron] [--mute] [--frames N]
            [--mcp [--allow list]] [--live-link]
-           [--screenshot out.png [--size WxH] [--select Name] [--play frames] [--device N]
-                                 [--graph file.graph.ron]]
+           [--screenshot out.png [--size WxH] [--select Name] [--play frames]
+                                 [--device N [--store]] [--graph file.graph.ron]]
 ```
 
 Builds, then opens the project in the editor. With `--screenshot`, it renders the editor
 headless and exits (`--graph` opens a graph file in a graph tab first; `--device` shows the
-Game view inside the Nth device of Show → Device, 0 for the iPhone 14); `--frames` quits after
-N frames.
+Game view inside the Nth device of Show → Device, 0 for the iPhone 14, and with `--store` saves
+the game alone at that device's own pixels, a store screenshot); `--frames` quits after N
+frames.
 
 A project that is already open in an editor is not opened a second time: `ackee edit` asks
 that editor to bring its window forward, and returns. Opening a project adds it to the
@@ -358,6 +359,7 @@ ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch
               [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
 ackee package [project-dir] --server --target linux [--server-exe path]
               [--server-module lib.so] [--out dir] [--build-id ID]
+ackee package [project-dir] --target macos|ios [--simulator] [--remote <mac>] [--out dir]
 ```
 
 Cooks the assets, builds the module in release mode, and assembles the player, module, pack
@@ -375,6 +377,9 @@ Every package's `game.toml` is stamped with a build id (`<name>-<time>`, or `--b
 crash reports carry. `--steam` writes SteamPipe's app and depot build scripts into
 `dist/<name>_steampipe/` for a game with `[platform] steam_app_id` (`--steam-preview` makes a
 preview build, which uploads nothing; see [Shipping to Steam](../packaging.md#shipping-to-steam)).
+`--target macos` makes a `.app` and `--target ios` an Xcode project (see [macOS, iPhone and
+iPad](../macos.md)); with `--remote <mac>` either is built on a Mac over SSH and the `.app` or
+`.ipa` brought back, with the build's log, time and peak memory.
 `--upload-symbols` sends the build's PDBs to the project's Sentry or GlitchTip (`[crash]
 symbols_url`, `symbols_org`, `symbols_project`, with the token in `SENTRY_AUTH_TOKEN`).
 

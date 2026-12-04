@@ -4050,6 +4050,8 @@ This phase reopens one item of *Reviewed against Bevy and not planned* in the fo
 
 **Phase 118, linking Rust gameplay directly, was added on 2026-11-15 at the owner's request.** It is one more addition with a track of its own, listed with them and bound by the same rules. Its design record is ADR 0152, the next free number after Phase 26's 0151.
 
+**Phase 119, assets from Fab, was added on 2026-12-04 at the owner's request.** It is another addition with a track of its own, bound by the same rules. Its design record is ADR 0154, the next free number after ADR 0153.
+
 Each phase keeps the rules for Phase 6 onward, and the rules below are added to them.
 
 The five requests:
@@ -4086,7 +4088,7 @@ The five requests:
 | Motion | Unreal's Pose Search, Choosers, trajectory component and Game Animation Sample (over 500 clips, and paired-character interactions since 5.8); Ubisoft's motion matching (*For Honor*) and learned motion matching; Gears of War's inertialization. Unity 6 and Godot 4 have no built-in motion matching, only community plugins |
 
 ### Order and dependencies
-**Phase 100 comes first** (the owner, 2026-12-03): it is the next phase worked on, and the other tracks start after it. After it come three tracks after a shared start: the 2D track (96–99), the platform track (100, done first) and the motion track (106). They are built in parallel, as Phases 68–92 were (decided 2026-11-11). Phases 107–118 are separate additions, each a small track of its own, built in whatever order their dependencies allow.
+**Phase 100 comes first** (the owner, 2026-12-03): it is the next phase worked on, and the other tracks start after it. After it come three tracks after a shared start: the 2D track (96–99), the platform track (100, done first) and the motion track (106). They are built in parallel, as Phases 68–92 were (decided 2026-11-11). Phases 107–119 are separate additions, each a small track of its own, built in whatever order their dependencies allow.
 
 Phase 93, the launcher, is a tools track of its own. It touches the CLI, the editor's look and a new program, and no other track waits for it. Its one point of contact is 93c, which moves the editor's theme into a shared crate: that step lands before the 2D editor (96) starts adding panels, or is rebased over it.
 
@@ -4116,6 +4118,7 @@ Phase 93, the launcher, is a tools track of its own. It touches the CLI, the edi
 | 116 | Common Surface: MaterialX and OpenPBR | additions | — |
 | 117 | Upscaled Again: DLSS 4.5 | additions | — (multi-frame modes are built now and tested when an RTX 50 card is available) |
 | 118 | Direct Line: linking Rust gameplay directly | additions | 93 (the engine's path from its registry); builds on 26 and ADR 0016's static linking, which are done |
+| 119 | Off the Shelf: assets from Fab | additions | — (builds on 24 and 73, which are done; 97 for Unity sprite atlases and 116 for MaterialX in USD are nice to have; 119a needs the owner's Fab account and 119e their Unreal Editor) |
 
 ### Rules for Phases 93–117
 In addition to every rule already in force:
@@ -5877,7 +5880,7 @@ MaterialX is the open format for describing a material, and OpenPBR is the open 
 
 - [ ] **116d — Tiers, and what comes next.**
   - Downlevel and the mobile presets drop layers in a stated order, in a table in the book.
-  - USD import stays on the stretch list, and is designed so that it can reuse this phase's material import.
+  - USD import moved to Phase 119 (119h) on 2026-12-04, and reuses this phase's material import for MaterialX inside USD.
   - A book page, and **ADR 0148**.
 
 **2D.** Not applicable: sprite materials are Phase 99's.
@@ -6081,6 +6084,204 @@ This phase adds an **opt-in** way for a Rust project to link the engine directly
 - engine upgrades breaking native games, accepted and stated (the native API follows the engine's version);
 - the soundness of hot patching, which is why 118e is measured first and has a fallback.
 
+## Phase 119: Assets from Fab. Milestone: "Off the Shelf"
+Fab is Epic's marketplace. Since 2024 it holds what used to be the Unreal Engine Marketplace, Quixel Megascans, Sketchfab's store and ArtStation's. It is where most developers look first for models, materials, animation packs and whole environments, so the engine has to take what Fab hands out.
+
+Phase 24 already reads much of it: FBX, OBJ, compressed glTF, texture folders named the Quixel way, DirectX normals and packed maps. What is missing is everything specific to Fab:
+- **Megascans arrive as a set of files, not one model.** There is a mesh per LOD, a high-detail variant, a map per channel at a chosen quality tier, and plants with billboards and atlases. Phase 24 imports each file on its own, and a developer puts the asset back together by hand.
+- **Many listings come only in Unreal Engine format** (`.uasset`, `.uproject`, `.uplugin`). Others come only as a Unity package. The engine reads neither.
+- **Fab's own export route is not connected.** Fab in Launcher can send a download to a folder, or to a TCP socket as JSON. The engine listens to neither.
+- **Fab's licences are not recorded or checked.** Fab Standard (Personal and Professional tiers) allows use in any engine. CC BY needs credit in the game. Content under the legacy UE Marketplace licence may be marked *UE-Only*, which Epic's Content License Agreement allows only in products that need Unreal's Engine Code. *Reference Only* (UEFN) content has no source to import at all. Today a developer can import any of it and ship it without being told.
+
+**Requested by the owner (2026-12-04):** a phase that makes the engine compatible with assets imported from Fab. It is one more addition with a track of its own, under the rules for Phases 93–118. Phase 100 stays next. The "signing in to marketplaces (Sketchfab, Fab)" and "USD and USDZ import" items on the stretch list move here.
+
+**Three rules hold throughout:**
+- **Through Fab's own exports and the tools the developer already has, never around them.** Fab has no public API. The engine does not sign in to Fab, call its web service or scrape its pages. Content arrives as a manual download, through Fab in Launcher's custom-folder or custom-socket export, or through the developer's own Unreal Editor.
+- **No Fab content in the repository.** Fab's licence forbids redistributing an asset on its own, and this repository is public. Tests run on fixtures that copy each layout with CC0 or engine-made content. A local-only suite runs against the developer's own downloads (`ACKEE_FAB_DIR`) and is never committed.
+- **Ackee does not read `.uasset`.** The format is undocumented, changes with every engine version and holds editor data that only Unreal can interpret. Unreal-format listings go out through Unreal's own exporters, driven by a script the engine ships (119e).
+
+**Reference points:**
+- Quixel Bridge's export to Blender, Maya and Unity, and the Fab plugins for them;
+- Unity's own import of FBX and `.unitypackage` files;
+- Unreal's glTF exporter, including its material baking;
+- Godot's community importers for Unity packages, which show how far a `.unitypackage` can be read without Unity.
+
+**Builds on:**
+- Phase 24: the import pipeline, the side-cars, presets, the library panel, the Blender live link's socket and token, and the licence fields;
+- Phase 73: the asset database and its `require_licence` validation;
+- Phase 19: mesh LODs, decals, and parallax occlusion from a height slot;
+- Phase 18: virtual geometry, for high-detail meshes;
+- Phase 12: foliage layers, and Phase 51's impostors;
+- `ackee_anim`'s humanoid map and retargeting;
+- the notices generator from the proprietary-technology audit, for credits.
+
+Nothing in this phase changes the runtime ABI, the renderer or the cook's formats. Everything runs at import, as Phase 24 does.
+
+- [ ] **119a — What Fab hands out (measured first).**
+  - From the owner's account, download a sample of free listings in every format they offer:
+    - a Megascans 3D asset, surface, decal and 3D plant, each at every quality tier;
+    - a Sketchfab-origin glTF under CC BY;
+    - a Standard-licence FBX pack;
+    - a Unity-format listing;
+    - an Unreal-only listing;
+    - an animation pack built on the UE5 mannequin.
+  - Record, for each:
+    - the folder layout and file names;
+    - any metadata files that come with the download;
+    - texture conventions: normal-map green channel, channel packing, colour spaces and resolutions per tier;
+    - how LODs and high-detail variants are delivered;
+    - the JSON Fab in Launcher sends to a custom socket, and what it writes to a custom folder.
+  - **Output:**
+    - a table in the book, "What Fab sends and what Ackee does with it";
+    - fixtures that copy each layout with CC0 or engine-made content;
+    - recorded socket payloads with names and paths replaced;
+    - the local-only suite that runs on `ACKEE_FAB_DIR`.
+  - Anything below that says "checked in 119a" is a convention this step confirms or corrects before it is built.
+
+- [ ] **119b — Licences recorded and enforced.**
+  - The import dialog's licence fields gain a **Fab** source, with:
+    - the listing URL;
+    - the licence: Fab Standard (Personal or Professional tier), CC BY, the legacy UE Marketplace licence, UE-Only or Reference Only;
+    - the seller;
+    - whether the listing carries the NoAI tag.
+  - These go into the asset's meta and its `LICENSES.md` row, as Phase 73 keeps them. Imports through 119c to 119f fill in whatever the source tells them, and ask for the rest.
+  - Phase 73's validation gains these rules, checked in the editor's Problems panel and by `ackee package`:
+    - **UE-Only** content is an error in any packaged game. The message quotes the rule and points to the listing.
+    - **Reference Only** content cannot be imported, because Fab gives no source format for it.
+    - **Legacy licence** with no UE-Only mark is a warning, until the developer confirms the listing allows other engines.
+    - **CC BY** needs an author. Its attribution is written into the game's credits and notices by the notices generator at package time.
+    - **NoAI** assets are listed by `ackee assets licences --noai`, so a project can keep them out of any training set it builds.
+  - Phase 111's mod kit carries a Fab-sourced asset only in cooked form, never its source files.
+  - The engine helps a developer follow a licence; it does not certify them. The book page says so and links Fab's licence pages.
+  - **Tests:**
+    - each licence kind validates as above;
+    - a UE-Only asset fails `ackee package` and names itself;
+    - a CC BY asset's line appears in the packaged game's notices;
+    - a mod kit holds no Fab source file.
+
+- [ ] **119c — Megascans in one step.**
+  - A Megascans download, by any route, is recognised by its metadata file or, without one, by its names (checked in 119a). It imports as one asset:
+    - **3D assets:** the LOD files become one model's `LodDesc` levels. Phase 24 only joins `_LOD` meshes inside a single file.
+    - **High-detail variants:** the high-detail (Nanite) mesh becomes a virtual-geometry model (Phase 18), with the LODs kept for Downlevel.
+    - **Materials:** made from the maps: albedo, normal, roughness (or gloss, inverted), ambient occlusion, cavity, opacity, translucency and displacement. Maps are packed as the cook expects, the normal convention is set from the metadata, and displacement goes into the height slot for parallax occlusion (Phase 19).
+    - **Surfaces:** a material with a preview. A tiling surface also becomes a terrain layer when imported onto a terrain.
+    - **Decals:** a decal material and a decal prefab (Phase 19's projector).
+    - **3D plants:** a foliage layer (`*.foliage.ron`) from the variants, the billboard LOD and the atlas. It has opacity masks, two-sided leaves and wind. Translucency maps to the foliage material's transmission where it has one, and the report says what is dropped.
+    - **Imperfections and atlases:** texture sets.
+  - The quality tier sets the side-cars' size per tier. An 8K source keeps the size Full allows. Downlevel, and the 4 GB and 6 GB card presets, get smaller mips cooked from it, never the 8K map.
+  - **Tests:**
+    - a fixture of each Megascans type imports to the expected model, material, decal or foliage layer;
+    - LOD files become ordered levels;
+    - a high-detail variant becomes a virtual model with LOD fallbacks;
+    - a gloss map imports as inverted roughness;
+    - imports are byte-identical across two runs and at `ACKEE_THREADS=1`.
+
+- [ ] **119d — The Fab in Launcher link.**
+  - An editor setting, off by default, listens on localhost for **Fab in Launcher's custom-socket export**. Each payload (asset folder, name, textures, mesh information) becomes an import through 119c or Phase 24 into a chosen folder, with the licence fields prefilled where the payload carries them.
+  - A **watched folder** does the same for Fab's custom disk location.
+  - The parser is versioned against the payloads recorded in 119a, and an unknown shape is reported, not guessed at.
+  - The engine ships no Fab plugin and changes none of Epic's plugin files. Fab in Launcher's own socket option is the whole interface.
+  - **Tests:**
+    - a scripted client replays each recorded payload, and the asset arrives in a running editor;
+    - a connection from another machine is refused;
+    - a malformed payload names itself and imports nothing;
+    - the watched folder imports a dropped download once.
+
+- [ ] **119e — Unreal-format listings, through the developer's own Unreal Editor.**
+  - `tools/unreal/ackee_export.py` is an editor Python script, MIT, containing no Epic code. Like `tools/blender/`, it talks to the engine only through files.
+  - It runs inside the developer's Unreal Editor (5.3 and later; tested on the owner's 5.4 and the newest 5.x) on a project the listing was added to. It exports a selection, a folder or a level:
+    - static meshes with their LODs, sockets and simple collision (written with `UCX_` names);
+    - Nanite meshes at full detail;
+    - skeletal meshes, skeletons and animation sequences, through Unreal's FBX exporter;
+    - textures from their source data, with their sRGB flag, compression setting and normal-map convention;
+    - each material instance's parent chain, scalar, vector and texture parameters and static switches, written to `ackee_export.json`;
+    - for a level: static mesh actors, instanced foliage, lights and decals as a scene.
+  - Blueprints, Niagara systems and landscapes are **listed in the manifest, not converted.**
+  - `ackee import --unreal <dir>` and the import dialog read the export:
+    - **Material instances of a known parent** map onto Ackee templates through a table: Megascans' master materials, plus the common masters found in 119a's listings.
+    - **Any other material** is baked to textures by Unreal's glTF exporter (its material-baking option) and arrives as a plain PBR material, with a Problems entry saying so.
+    - Unreal's centimetres and Z-up are converted as Phase 24 converts FBX.
+  - **Tests:**
+    - the script's mapping logic is pure Python, unit-tested without the `unreal` module, as the Blender add-on's arithmetic is;
+    - a recorded export of a project built from CC0 and engine-made content imports to the expected scene;
+    - the book gives the manual run against Unreal 5.4, step by step.
+
+- [ ] **119f — Unity-format listings.**
+  - A `.unitypackage` (a gzip tar of folders named by GUID, each with `asset`, `asset.meta` and `pathname`) is read directly. The engine needs no Unity install.
+  - **Meshes:** FBX, through Phase 24, with the `.meta`'s scale factor and import settings.
+  - **Textures:** with the `.meta`'s sRGB flag and normal-map type.
+  - **Materials:** `.mat` files for the Built-in Standard, URP Lit and HDRP Lit shaders.
+    - roughness is `1 − smoothness`;
+    - HDRP's mask map is read as R metallic, G occlusion, B detail mask and A smoothness;
+    - the specular workflow is approximated, with a warning.
+  - **Prefabs:** transforms, mesh filters and renderers, colliders and LOD groups become Ackee prefabs, with GUID references resolved.
+  - **2D:** sprite sheets with their `.meta` slicing become sprite atlases (Phase 97 when it is built; plain textures with their rectangles before).
+  - C# scripts, shaders, Shader Graphs, VFX graphs and animator controllers are listed in the report, not converted.
+  - **Tests:** packages written by the tests themselves import to the expected prefabs, materials and atlases; an unknown shader falls back to a lit material and names itself.
+
+- [ ] **119g — Epic's skeletons and animation packs.**
+  - `ackee_anim`'s humanoid map gains profiles for the bone names of the UE4 mannequin and the UE5 Manny and Quinn, including the root bone and the `ik_` helper bones. Fab's animation packs, which are mostly made on these skeletons, then retarget onto any Ackee humanoid, whether they arrive as FBX or through 119e.
+  - Root motion is taken from Unreal's root bone.
+  - **Tests:**
+    - a clip on a synthetic skeleton with Manny's bone names retargets onto the engine's mannequin within tolerance and keeps its root-motion distance;
+    - no Epic mesh or animation is used in any test.
+
+- [ ] **119h — USD and USDZ.**
+  - Fab lists USD and USDZ among its exchange formats, so the import tool reads them. The scope is set by what 119a finds in Fab's files:
+    - meshes and transforms;
+    - `UsdPreviewSurface` materials;
+    - `UsdSkel` skinning and animation where present;
+    - the default variant only.
+  - The reader is chosen by measurement: a pure-Rust reader if one handles USDC and USDZ well enough, otherwise OpenUSD's C++ library behind `ackee_import`, as Phase 24 allows, with its licence checked under the audit's rules.
+  - Phase 116 reuses the material import for MaterialX inside USD.
+  - **Tests:** OpenUSD's own test assets, or files the tests write, import to the same geometry and materials as their glTF twins.
+
+- [ ] **119i — Sketchfab-origin glTF.**
+  - Phase 24 covers most of it. This step closes the gaps 119a finds, such as `KHR_texture_transform`, any `KHR_materials_*` extensions not yet read, and the root node that turns a Z-up model upright.
+  - A scale check warns when a model is implausibly large or small for its kind.
+  - **Tests:** a fixture of each case.
+
+- [ ] **119j — Editor, tools, docs and a sample.**
+  - **Editor:**
+    - **File > Import > From Fab…** explains the three routes and shows the link's status;
+    - the Library tab gains a Fab section with the same guide, and does not browse Fab;
+    - imported Fab assets show their licence in the asset inspector.
+  - **MCP tools:** `assets.fab_link_status`, `assets.import_unreal_export`, `assets.import_unitypackage` and `assets.licence_report`, each with a scripted-session test.
+  - **Docs:**
+    - a book chapter, "Assets from Fab";
+    - updates to `importing.md`, `reference/cli.md` and `reference/project-files.md`;
+    - **ADR 0154**;
+    - `docs/ARCHITECTURE.md` and the README.
+  - **Sample:** `import_gallery` gains CC0 assets laid out the way Megascans, a Unity package and an Unreal export arrive. They are imported in both languages and listed in `samples/parity.toml`.
+
+**2D.** Fab's 2D listings (sprites, tilesets, UI kits) arrive as image files, which Phase 24 already imports, or as Unity packages, whose sprite slicing 119f reads. Megascans have no 2D content. The editor's Fab entry and the licence checks are the same in a 2D project.
+
+**Mobile.** Imported assets follow the cook's tiers and the mobile presets (Phase 100). The texture side-cars from 119c make sure an 8K Megascans map never reaches a phone, and a high-detail variant falls back to its LODs where virtual geometry is off.
+
+**Done when:**
+- [ ] Every fixture layout (each Megascans type, a Fab in Launcher payload and folder, an Unreal export, a Unity package, USD, and Sketchfab-style glTF) imports byte-identically across runs and thread counts, and renders on both tiers.
+- [ ] The local-only suite imports the owner's downloads from 119a with no hand edits, or lists each one that needs any, with the reason.
+- [ ] A UE-Only asset blocks `ackee package`, and a CC BY asset's credit appears in the packaged game.
+- [ ] `import_gallery` passes parity in C++ and Rust, dynamic and packaged. Every other sample's screenshots and the determinism hash are unchanged.
+
+**Not in this phase:**
+- reading `.uasset`, `.umap` or `.uproject` directly;
+- converting Blueprints, C# scripts, Niagara or VFX graphs, animation blueprints or animator controllers;
+- translating Unreal or Unity material graphs node by node (Phase 74's material graphs, and Phase 116's MaterialX, are where that could start);
+- Unreal landscapes;
+- MetaHumans, which have their own licence and their own path (Phase 20);
+- Substance `.sbsar` materials, which need Adobe's proprietary engine;
+- signing in to Fab, browsing it inside the editor, or downloading from it without the developer;
+- UEFN Reference Only content.
+
+**Risks:**
+- **Licence wording that varies between listings**, and Epic's legacy terms. The engine records what the developer states and checks it against the rules, but cannot read a listing for them.
+- **Fab in Launcher's socket payload**, which is not a documented interface and may change. It is versioned, recorded and reported rather than guessed at.
+- **Unreal's Python API and exporters changing between versions**, answered by testing the script on two versions and keeping its mapping logic outside Unreal.
+- **Unity's YAML**, whose shader properties differ between render pipelines and Unity versions.
+- **Size:** 8K Megascans sets and Nanite meshes fill disks quickly, so the local suite cleans up after itself and is never run in CI.
+- **Testing:** CI can only test layouts, never real Fab content, so 119a's fixtures must copy the real files closely, and the local suite is run before the phase is called done.
+
 ## Deferred: Phase 11, Web. Milestone: "Everywhere"
 **Split (2026-12-03):** the macOS half of this phase (the runtime, packaging and CI) moved into Phase 100, Apple and Android, as 100A1–100A4, and is the next work done. The web half below stays deferred.
 
@@ -6255,6 +6456,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 116 | MaterialX and OpenPBR (ADR 0148, planned) | OpenPBR as a surface, MaterialX import and export, what is baked. |
 | 117 | DLSS 4.5 (ADR 0149, planned) | DLSS 4.5: the model choice, multi-frame generation, the Streamline decision, the frame start. |
 | 118 | Linking Rust gameplay directly (ADR 0152, planned) | The `abi`, `builds` and `native` modes; direct calls with the same source; the native API and its version rule; the project's own editor; whether hot patching is adopted; the ABI staying the contract. |
+| 119 | Assets from Fab (ADR 0154, planned) | Fab's routes in (downloads, Fab in Launcher's folder and socket, the developer's Unreal Editor) and no `.uasset` reader; no Fab content in the repository; the licence kinds and what each blocks or requires; Megascans as one asset; Unity packages read directly. |
 | all | Parity and golden-image policy | Byte-identical C++ vs Rust (and graphs) on the same machine; SSIM tolerance across platforms and tiers; performance budgets measured by hand. |
 
 ## Before a public release: what the engine redistributes
@@ -6406,4 +6608,4 @@ A lawyer should read this section before the first public release. None of it is
 it is a list of clauses that were read in the licence files and the obligations they create.
 
 ## Future and stretch
-Exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, an MCP transport over streamable HTTP for assistants on other machines, full-body motion capture, USD and USDZ import, and signing in to marketplaces (Sketchfab, Fab) to import what a developer has bought there. Water surfaces and crowd simulation, once listed here, became Phases 52 and 67, and mobile targets became Phases 100–105.
+Exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, an MCP transport over streamable HTTP for assistants on other machines, and full-body motion capture. USD and USDZ import and importing from Fab, once listed here, became Phase 119 (2026-12-04), which reaches Fab through its own exports rather than by signing in; signing in to Sketchfab stays out. Water surfaces and crowd simulation, once listed here, became Phases 52 and 67, and mobile targets became Phases 100–105.

@@ -2,8 +2,10 @@
 //! `samples/platformer_cpp` implements the same components in C++20; both play the shared
 //! scene in `samples/platformer_assets` identically.
 //!
-//! The hero is a 2D character with a skeleton: arrows or A/D to run, Space to jump. Coins are
-//! tiles of the level's `pickups` layer, taken by emptying their cell.
+//! The hero is a 2D character with a skeleton: arrows or A/D to run, Space to jump; a pad's
+//! left stick or d-pad and its bottom face button; or, on a phone, the on-screen stick and
+//! jump button its input map declares. Coins are tiles of the level's `pickups` layer, taken
+//! by emptying their cell.
 
 use ackee::prelude::*;
 
@@ -104,8 +106,10 @@ pub struct CoinCounter {}
 impl Behaviour for CoinCounter {
     fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
         let coins = ctx.global("coins") as i32;
+        // Inside the safe area: clear of a phone's notch and rounded corners.
+        let safe = ctx.safe_area();
         ctx.ui_text(
-            Vec2::new(28.0, 20.0),
+            Vec2::new(28.0 + safe.left, 20.0 + safe.top),
             32.0,
             &format!("COINS {coins:02}"),
             Color::rgba(1.0, 0.85, 0.3, 1.0),

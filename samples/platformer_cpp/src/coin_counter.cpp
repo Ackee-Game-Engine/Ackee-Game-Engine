@@ -9,7 +9,9 @@ class CoinCounter : public ackee::Component {
 public:
     void on_tick(float) override {
         const int coins = static_cast<int>(global("coins"));
-        ui_text({28.0f, 20.0f}, 32.0f, std::format("COINS {:02}", coins), ackee::Color::rgba(1.0f, 0.85f, 0.3f, 1.0f),
+        // Inside the safe area: clear of a phone's notch and rounded corners.
+        const ackee::Insets safe = safe_area();
+        ui_text({28.0f + safe.left, 20.0f + safe.top}, 32.0f, std::format("COINS {:02}", coins), ackee::Color::rgba(1.0f, 0.85f, 0.3f, 1.0f),
                 ackee::Align::Left);
     }
 };

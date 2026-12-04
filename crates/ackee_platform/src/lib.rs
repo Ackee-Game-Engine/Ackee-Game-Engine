@@ -238,6 +238,20 @@ impl Input {
         }
     }
 
+    /// Places the on-screen controls an input map declared on a window `window` pixels across
+    /// and down, inside `safe_area` (insets in pixels), at `pixels_per_unit` pixels a UI unit
+    /// ([`onscreen::TouchControls::lay_out`]).
+    pub fn lay_out_touch_controls(
+        &mut self,
+        window: Vec2,
+        safe_area: [f32; 4],
+        pixels_per_unit: f32,
+    ) {
+        if let Some(controls) = &mut self.touch_controls {
+            controls.lay_out(window, safe_area, pixels_per_unit);
+        }
+    }
+
     /// The on-screen controls in force, to draw them.
     pub fn touch_controls(&self) -> Option<&onscreen::TouchControls> {
         self.touch_controls.as_ref()

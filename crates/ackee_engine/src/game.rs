@@ -314,6 +314,9 @@ pub mod labels {
     pub const OPACITY_MICROMAPS: &str = "opacity micromaps";
     /// Post-update: the engine's consent prompt, over whatever the game drew (Phase 29e).
     pub const PRIVACY_PROMPT: &str = "privacy prompt";
+    /// Post-update: the input map's on-screen controls (Phase 100A15), over what gameplay drew
+    /// and under the engine's prompts.
+    pub const TOUCH_CONTROLS: &str = "touch controls";
     /// Post-update, after [`NAVIGATION`]: queues the navigation mesh's debug lines.
     pub const NAVIGATION_DEBUG: &str = "navigation debug";
     /// Post-update, after transforms: blends the render volumes the camera is inside.
@@ -396,6 +399,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         })
         .label(OPACITY_MICROMAPS)
         .resource_mut::<Renderer>(),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::touch_controls::touch_controls_system)
+            .label(TOUCH_CONTROLS)
+            .before(PRIVACY_PROMPT),
     );
     schedule.add_system(
         Stage::PostUpdate,
@@ -1522,6 +1531,8 @@ impl GamePlugin {
             }
         }
         world.insert_resource(map);
+        // Its on-screen controls, for a touch device (Phase 100A15).
+        crate::touch_controls::install(world);
         crate::character_api::ensure_script_host(world);
     }
 }

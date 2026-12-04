@@ -45,6 +45,15 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   iPad Simulator (Downlevel tier) and on an iPhone 14 (Full tier, A15), signed with Xcode's
   automatic signing. The generated Xcode project gives the app the UIScene the iOS
   27 SDK requires, and the game's window fills the screen without the status bar.
+- On-screen controls declared in the input map (Phase 100A15): `touch_controls` places virtual
+  sticks and buttons, standing for a pad's, inside the device's safe area, and the engine draws
+  them over the game while the player plays by touch. On iOS the engine now reads the safe area
+  (the notch or Dynamic Island, rounded corners and home indicator) from the window each frame,
+  for these and for `safe_area()`; the generated Xcode project sets the window's controller
+  again once it is on its scene, without which UIKit gave a landscape game the portrait
+  insets. The platformer has an on-screen stick and jump button, takes a pad's left stick,
+  d-pad and bottom face button, keeps its coin count inside the safe area, and is held
+  sideways on iOS (`[ios] orientation = "landscape"`).
 - The clipboard on iOS and iPadOS is UIKit's pasteboard, so gameplay's copies and pastes reach
   other apps; before, the player logged that it had no system clipboard and kept copies inside
   the game.

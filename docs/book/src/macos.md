@@ -146,6 +146,16 @@ The app has one scene, as UIKit requires of an app built with the iOS 27 SDK; th
 project's `main.m` puts the game's window on it. A game fills the screen, without the status
 bar, and the home indicator fades until the player touches the bottom edge.
 
+The engine reads the screen's safe area (what the notch or Dynamic Island, the rounded corners
+and the home indicator leave) from the window each frame, so `safe_area()` and the input map's
+on-screen controls follow the phone when it turns. A side-scroller that only makes sense held
+sideways says so in `ackee.toml`, as the platformer does:
+
+```toml
+[ios]
+orientation = "landscape"
+```
+
 Gameplay's clipboard is UIKit's pasteboard on iOS and iPadOS, so text the game copies pastes
 into other apps and the other way round. The first paste of text another app copied makes iOS
 ask the player whether the game may paste it, as it asks of every app; where the player says

@@ -8,3 +8,7 @@ input = "../platformer_assets/input.ron"
 
 [window]
 title = "Ackee Platformer (Rust)"
+
+# A side-scroller: the phone is held sideways (Phase 100A16).
+[ios]
+orientation = "landscape"

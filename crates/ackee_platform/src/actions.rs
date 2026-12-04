@@ -237,6 +237,11 @@ pub struct InputMap {
     /// are none and the map reads as it always has.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub contexts: BTreeMap<String, crate::contexts::ContextDesc>,
+    /// The on-screen controls a touch device plays the game with (Phase 100A15): sticks and
+    /// buttons standing for a pad's, which the pad bindings above read. Left out, there are
+    /// none.
+    #[serde(skip_serializing_if = "crate::onscreen::TouchLayout::is_empty")]
+    pub touch_controls: crate::onscreen::TouchLayout,
     /// Which contexts are active, what their triggers remember and the player's rebindings.
     #[serde(skip)]
     pub(crate) runtime: crate::contexts::ContextRuntime,
@@ -1004,6 +1009,7 @@ mod tests {
                 PadButton::South,
             )],
             swipes: Vec::new(),
+            layout: None,
         };
         // (frame, id, phase, x, y) in the 1280x720 window's pixels.
         let script: &[(u64, u64, TouchPhase, f32, f32)] = &[

@@ -549,7 +549,9 @@ impl App {
         }
         let frame = time.frame();
         let delta = time.delta();
-        // Long presses come due on the frame's clock, before gameplay reads them.
+        // The on-screen controls follow the screen's size and safe area before the fingers are
+        // read; long presses come due on the frame's clock, before gameplay reads them.
+        crate::touch_controls::lay_out(&mut self.world);
         if let Some(input) = self.world.resource_mut::<Input>() {
             input.advance_touch(delta.as_secs_f64());
         }

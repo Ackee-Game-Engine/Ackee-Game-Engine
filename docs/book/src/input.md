@@ -213,12 +213,43 @@ A game written for a pad plays by touch through its own input map, two ways:
   "Dodge": [PadButton(East), Gesture(SwipeLeft), Gesture(SwipeRight)],
   ```
 
-- **On-screen controls.** `Input::set_touch_controls` puts virtual sticks, buttons and swipe
-  areas on the screen (`ackee_platform::onscreen`), each standing for a pad stick or button.
-  The map's pad bindings read them beside the player's pad, so `PadButton(South)` is pressed by
-  the on-screen button and `analog: [(axis: LeftStickX)]` moves with the on-screen stick. Each
-  control keeps the finger that touched it until it lifts, so a thumb drifting off the stick
-  keeps steering.
+- **On-screen controls.** The map's `touch_controls` declares virtual sticks and buttons, each
+  standing for a pad stick or button. The map's pad bindings read them beside the player's pad,
+  so `PadButton(South)` is pressed by the on-screen button and `analog: [(axis: LeftStickX)]`
+  moves with the on-screen stick. Each control keeps the finger that touched it until it lifts,
+  so a thumb drifting off the stick keeps steering.
+
+  ```ron
+  touch_controls: (
+      sticks: [(
+          stick: Left,
+          place: (anchor: BottomLeft, offset: (20.0, 20.0), size: (520.0, 420.0)),
+          radius: 90.0,
+      )],
+      buttons: [(
+          button: South,
+          place: (anchor: BottomRight, offset: (70.0, 60.0), size: (180.0, 180.0)),
+          label: "JUMP",
+      )],
+  ),
+  ```
+
+  A control's `place` is in UI units (the screen is 720 tall): `size` across and down, `offset`
+  in from the edges its `anchor` names (`TopLeft`, `Top`, `TopRight`, `Left`, `Center`,
+  `Right`, `BottomLeft`, `Bottom`, `BottomRight`), measured from the safe area, so a control
+  stays clear of a phone's notch, rounded corners and home indicator and follows the screen when
+  it turns. A stick is `Floating` (the default: it centres where the thumb lands in its place) or
+  `Fixed`; its `radius` is how far the thumb moves for a full push, a third of its place's
+  smaller side where left out.
+
+  The engine draws them over the game, a ring and a knob for each stick and a disc with its
+  label for each button, at the layout's `opacity` (0.6 where left out). With `show: Auto`, the
+  default, they show on a phone or tablet until a pad is used, and on any other machine once a
+  finger touches the screen, until a key or a pad is used; `Always` and `Never` override it.
+  `samples/platformer_assets/input.ron` declares a stick and a jump button.
+
+  A game can also build its own with `Input::set_touch_controls` (`ackee_platform::onscreen`),
+  with swipe areas for looking or aiming; those it places and draws itself.
 
 The player's device (`Input::last_device`) is `Touch` from the moment a finger touches down,
 so prompts can show touch rather than pad glyphs.

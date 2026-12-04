@@ -258,6 +258,7 @@ impl Runner {
         }
         self.app.pacer = Some(FramePacer::default());
         ackee_render::insert_renderer(&mut self.app.world, renderer);
+        publish_safe_area(&window, &mut self.app.world);
         self.app.run_startup();
         window.request_redraw();
         self.window = Some(window);
@@ -267,6 +268,12 @@ impl Runner {
     /// window that is not on the screen, which is sent no redraws, has run for it
     /// ([`Showing::Hidden`]).
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        // iOS settles a window's safe area only once it is on its scene and laid out, and
+        // again after a turn, with no event of its own, so it is read each frame there.
+        #[cfg(target_os = "ios")]
+        if let Some(window) = self.window.clone() {
+            publish_safe_area(&window, &mut self.app.world);
+        }
         let replaying = replaying(&self.app.world);
         // Pads are read at the start of the frame, as the window's own events arrive
         // before it. A replay plays its own recorded pads; the ones on the desk are
@@ -578,6 +585,9 @@ impl ApplicationHandler for Runner {
                 if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
                     renderer.resize(size.width, size.height);
                 }
+                if let Some(window) = &self.window {
+                    publish_safe_area(window, &mut self.app.world);
+                }
                 self.note_refresh_rate();
                 // A captured mouse is confined to the window's old rectangle until it is
                 // captured again.
@@ -620,6 +630,48 @@ impl ApplicationHandler for Runner {
             (Some(_), true) => {}
             (None, _) => {}
         }
+    }
+}
+
+/// The device's safe area, as insets in pixels, for the UI anchored to it and the on-screen
+/// controls (Phase 100A15/16), published when the window is made, when it is resized and on
+/// iOS each frame. On iOS winit gives the window's safe area as its inner rectangle and the
+/// screen as its outer one; a desktop window's is all of it.
+fn publish_safe_area(window: &Window, world: &mut ackee_ecs::World) {
+    #[cfg(target_os = "ios")]
+    let insets = match (window.inner_position(), window.outer_position()) {
+        (Ok(inner), Ok(outer)) => {
+            let (inner_size, outer_size) = (window.inner_size(), window.outer_size());
+            let left = (inner.x - outer.x).max(0) as f32;
+            let top = (inner.y - outer.y).max(0) as f32;
+            [
+                left,
+                top,
+                (outer_size.width as f32 - inner_size.width as f32 - left).max(0.0),
+                (outer_size.height as f32 - inner_size.height as f32 - top).max(0.0),
+            ]
+        }
+        _ => [0.0; 4],
+    };
+    #[cfg(not(target_os = "ios"))]
+    let insets = {
+        let _ = window;
+        [0.0; 4]
+    };
+    if world.resource::<ackee_platform::device::Device>().is_none() {
+        world.insert_resource(ackee_platform::device::Device::default());
+    }
+    if let Some(device) = world.resource_mut::<ackee_platform::device::Device>()
+        && device.safe_area != insets
+    {
+        ackee_core::log::info!(
+            left = insets[0],
+            top = insets[1],
+            right = insets[2],
+            bottom = insets[3],
+            "the screen's safe area, in pixels"
+        );
+        device.safe_area = insets;
     }
 }
 

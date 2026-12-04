@@ -239,6 +239,12 @@ static void (*AckeeShowWindow)(id, SEL);
 static void AckeeAttach(UIWindow *window) {
     window.windowScene = AckeeScene;
     window.frame = AckeeScene.coordinateSpace.bounds;
+    // A window made before its scene keeps the safe area of the way up it was made (portrait)
+    // until its controller is set again on the scene; then the notch and the home indicator
+    // are where the scene is turned.
+    UIViewController *controller = window.rootViewController;
+    window.rootViewController = nil;
+    window.rootViewController = controller;
     UIView *view = window.rootViewController.view;
     view.frame = window.bounds;
     [view setNeedsLayout];

@@ -20,6 +20,13 @@ pub mod device;
 pub mod display;
 mod gamepad;
 pub mod onscreen;
+#[cfg(target_os = "ios")]
+#[expect(
+    unsafe_code,
+    reason = "UIKit's pasteboard is reached by Objective-C messages, which objc2 cannot \
+              check (scripts/unsafe-allow.toml)"
+)]
+mod pasteboard;
 pub mod permissions;
 pub mod players;
 pub mod text_input;

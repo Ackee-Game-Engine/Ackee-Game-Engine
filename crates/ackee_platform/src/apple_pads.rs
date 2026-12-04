@@ -623,7 +623,7 @@ fn motion(controller: &AnyObject) -> Option<PadMotion> {
 }
 
 /// A UTF-8 copy of an NSString.
-fn string(object: &AnyObject) -> String {
+pub(crate) fn string(object: &AnyObject) -> String {
     // SAFETY: `UTF8String` on an NSString returns a C string, or null, that lives as long as
     // the string; it is copied before that ends.
     unsafe {

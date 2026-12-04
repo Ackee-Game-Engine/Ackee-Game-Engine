@@ -45,6 +45,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   iPad Simulator (Downlevel tier) and on an iPhone 14 (Full tier, A15), signed with Xcode's
   automatic signing. The generated Xcode project gives the app the UIScene the iOS
   27 SDK requires, and the game's window fills the screen without the status bar.
+- The clipboard on iOS and iPadOS is UIKit's pasteboard, so gameplay's copies and pastes reach
+  other apps; before, the player logged that it had no system clipboard and kept copies inside
+  the game.
 - Gamepads through Apple's GameController framework on macOS and iOS (Phase 100A17): DualSense,
   DualShock 4, Xbox, Switch Pro and MFi pads, with rumble and haptic pulses through the pad's own
   haptics, a DualSense's adaptive triggers and every pad's motion sensors. On a Mac, gilrs keeps

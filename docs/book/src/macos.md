@@ -146,6 +146,11 @@ The app has one scene, as UIKit requires of an app built with the iOS 27 SDK; th
 project's `main.m` puts the game's window on it. A game fills the screen, without the status
 bar, and the home indicator fades until the player touches the bottom edge.
 
+Gameplay's clipboard is UIKit's pasteboard on iOS and iPadOS, so text the game copies pastes
+into other apps and the other way round. The first paste of text another app copied makes iOS
+ask the player whether the game may paste it, as it asks of every app; where the player says
+no, a paste reads what the game itself last copied.
+
 ## Building on a Mac from another machine
 
 From Windows or Linux, `--remote` builds on a Mac over SSH and brings the result back:

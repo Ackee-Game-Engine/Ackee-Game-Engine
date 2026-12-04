@@ -75,3 +75,8 @@ reason = "the macOS application menu (Phase 100A1): AppKit's NSMenuItem takes it
 crate = "crates/ackee_platform"
 extra = 14
 reason = "gamepads through Apple's GameController framework (Phase 100A17): its controllers, profiles, adaptive triggers and motion, and Core Haptics for rumble, are reached by Objective-C messages, which objc2 cannot type without its framework crates; each block has its safety comment, in src/apple_pads.rs (13) and examples/pads.rs (1)"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 2
+reason = "the iOS clipboard (Phase 100A17): arboard has no iOS backend, so copy and paste reach UIKit's UIPasteboard by Objective-C messages, which objc2 cannot type without its framework crates; one block to read and one to write, each with its safety comment, in src/pasteboard.rs"

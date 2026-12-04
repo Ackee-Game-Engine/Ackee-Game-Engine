@@ -178,6 +178,10 @@ struct Runner {
     displays: Displays,
     /// Whether the window is kept off the screen ([`Showing::Hidden`]).
     hidden: bool,
+    /// The size the window last said it was while its renderer was being made, for the
+    /// renderer once it is: the pipelines build on a thread of their own, and a phone that
+    /// turns meanwhile (or a window that is resized) says so before there is a renderer.
+    resized_meanwhile: Option<winit::dpi::PhysicalSize<u32>>,
     /// The UI's text and captions for a screen reader (Phase 59e).
     #[cfg(not(target_arch = "wasm32"))]
     screen_reader: Option<crate::screen_reader::ScreenReader>,
@@ -194,6 +198,7 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         pads: GamepadBackend::new(),
         displays: Displays::default(),
         hidden: false,
+        resized_meanwhile: None,
         #[cfg(not(target_arch = "wasm32"))]
         screen_reader: None,
     };
@@ -285,8 +290,12 @@ impl Runner {
             Ok(renderer) => renderer,
             Err(e) => return self.fail(event_loop, e.into()),
         };
-        // The window may have been resized while the renderer was being created.
-        let size = window.inner_size();
+        // The window may have been resized while the renderer was being created. The size a
+        // resize gave is the surface's; `inner_size` is not, on iOS, where it is the safe area.
+        let size = self
+            .resized_meanwhile
+            .take()
+            .unwrap_or_else(|| window.inner_size());
         renderer.resize(size.width, size.height);
         // Frame generation takes effect here, in the window, and nowhere else (Phase 22).
         renderer.set_frame_generation(self.app.window.frame_generation);
@@ -666,8 +675,9 @@ impl ApplicationHandler for Runner {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
-                    renderer.resize(size.width, size.height);
+                match self.app.world.resource_mut::<Renderer>() {
+                    Some(renderer) => renderer.resize(size.width, size.height),
+                    None => self.resized_meanwhile = Some(size),
                 }
                 if let Some(window) = &self.window {
                     publish_safe_area(window, &mut self.app.world);

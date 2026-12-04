@@ -42,8 +42,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   so both sizes App Store Connect asks for are there.
 - The game runs on iOS (Phase 100A7): the player built as a static library starts, finds its
   pack in the app, keeps its saves and logs in the app's container and draws on the iPhone and
-  iPad Simulator; the same project builds and signs for a device with Xcode's automatic
-  signing. The generated Xcode project gives the app the UIScene the iOS
+  iPad Simulator (Downlevel tier) and on an iPhone 14 (Full tier, A15), signed with Xcode's
+  automatic signing. The generated Xcode project gives the app the UIScene the iOS
   27 SDK requires, and the game's window fills the screen without the status bar.
 - Gamepads through Apple's GameController framework on macOS and iOS (Phase 100A17): DualSense,
   DualShock 4, Xbox, Switch Pro and MFi pads, with rumble and haptic pulses through the pad's own

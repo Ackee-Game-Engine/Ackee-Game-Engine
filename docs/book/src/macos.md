@@ -137,6 +137,42 @@ xcrun devicectl device install app --device <device> dist/blaster-ios/build/Rele
 The first install asks the phone to turn on Developer Mode (Settings → Privacy & Security) and
 to trust the Mac.
 
+### Running on a device while you work
+
+`ackee run --device` does all of that in one step for a development build, and stays attached:
+it packages the game for the device's SDK, builds it with Xcode (the build's log goes to
+`dist/<name>-ios/build/`, and only its errors to the terminal), installs it, launches it and
+streams the game's log into the terminal until the game ends or you press Ctrl+C, which ends
+the game too.
+
+```text
+ackee devices                                   # what this Mac can reach
+ackee run games/blaster --device                # the connected iPhone or iPad, else the booted simulator
+ackee run games/blaster --device="iPhone 17"    # a simulator by name (booted if it is not)
+ackee run games/blaster --device=00008110-00194D403AB8401E --team ABCDE12345
+ackee run games/blaster --device --frames 600   # ends the game after 600 frames
+```
+
+`--device` alone takes the one connected iPhone or iPad, or else the one booted simulator, and
+asks you to name one when there are more. A device is named by its UDID or its name, as
+`ackee devices` lists them (`--json` for tools). It has to be paired with the Mac, unlocked and
+in Developer Mode; a phone on the same network as the Mac is reached without a cable once it
+has been paired. A run waits for a locked phone to be unlocked. Keep its screen on until the
+game is up: the first launch of a new build compiles the game's shaders (about nine seconds on
+an iPhone 14, under a second after that), and iOS ends a game still starting behind the lock
+screen after ten.
+
+A build for a device is signed by Xcode for a team: `--team`, then `[ios] team`, then the
+`ACKEE_IOS_TEAM` environment variable, with the Apple account signed in to Xcode. A game whose
+bundle id is still `com.example.<name>` runs as `dev.ackee.<name>.<team>`, an id the team can
+register; set `[ios] bundle_id` to run as the game itself. The run says when the game's first
+frame is up. iOS lets no app quit itself, so a run given `--frames` ends the game's process
+when the frames are done, which only development builds are asked to do.
+
+In the editor, **Project → Play on Device** lists the same devices: pick one, or Play on the
+Connected Device, and the build, the install and the game's log follow in the console as
+`[device]` lines. Stop on Device ends the run and the game.
+
 **On the Simulator** the game runs on the Downlevel tier: the Simulator's GPU offers 23
 sampled textures a shader stage and no cube map arrays, comparison samplers or indirect draws,
 which the Full tier needs. An iPhone or iPad from the A13 on runs Full. A pad connected to the

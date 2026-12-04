@@ -54,6 +54,12 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   insets. The platformer has an on-screen stick and jump button, takes a pad's left stick,
   d-pad and bottom face button, keeps its coin count inside the safe area, and is held
   sideways on iOS (`[ios] orientation = "landscape"`).
+- `ackee run --device` and the editor's Play on Device (Phase 100A8): a development build on
+  a connected iPhone or iPad or a simulator, packaged, built with Xcode, installed and launched
+  from the Mac, with the game's log streaming back into the terminal or the editor's console
+  until the game ends or the run is stopped. `ackee devices [--json]` lists what the Mac can
+  reach. A device build is signed by Xcode for `--team`, `[ios] team` or `ACKEE_IOS_TEAM`, and
+  a game with the placeholder bundle id runs as `dev.ackee.<name>.<team>`.
 - The clipboard on iOS and iPadOS is UIKit's pasteboard, so gameplay's copies and pastes reach
   other apps; before, the player logged that it had no system clipboard and kept copies inside
   the game.

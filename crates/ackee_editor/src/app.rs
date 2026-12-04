@@ -613,6 +613,12 @@ pub struct UiState {
     pub build: Option<BuildJob>,
     /// The running (or last) job is `ackee package` rather than `ackee build`.
     pub packaging: bool,
+    /// Play on Device (Phase 100A8): `ackee run --device` building, installing and running
+    /// the game on an iPhone, an iPad or the Simulator, its log streaming into the console.
+    pub device_run: Option<BuildJob>,
+    /// `ackee devices` listing what Play on Device can reach, and what it last found.
+    pub device_scan: Option<ackee_editor_core::build::DeviceScan>,
+    pub devices: Option<Result<Vec<ackee_editor_core::build::DeviceEntry>, String>>,
     /// Light baking in progress.
     pub bake: Option<BakeJob>,
     /// Bake Lighting traces on the GPU rather than the CPU (off by default: the CPU's bakes
@@ -875,6 +881,9 @@ impl EditorApp {
                 log,
                 build: None,
                 packaging: false,
+                device_run: None,
+                device_scan: None,
+                devices: None,
                 bake: None,
                 bake_on_gpu: false,
                 dialog: None,
@@ -1408,6 +1417,7 @@ impl EditorApp {
             self.ui.content_listing = None;
         }
         self.poll_bake();
+        self.poll_device_run();
         // Live point-graph volumes regenerate when their graph or box changes (Phase 79c).
         crate::procedural::tick(&mut self.editor, &mut self.ui);
         if let Some(job) = &mut self.ui.build {
@@ -2158,6 +2168,163 @@ impl EditorApp {
         self.start_job(true);
     }
 
+    /// Play on Device: `ackee run --device` on the device with this UDID, or on the one
+    /// connected device (else the one booted simulator) for `None`.
+    pub fn play_on_device(&mut self, device: Option<&str>) {
+        let Some(project) = self.editor.project() else {
+            self.ui.error("open a project to play it on a device");
+            return;
+        };
+        let Some(ackee) = ackee_editor_core::build::ackee_executable() else {
+            self.ui.error("the `ackee` tool was not found next to the editor; build it with `cargo build -p ackee_cli`");
+            return;
+        };
+        if let Some(run) = &self.ui.device_run {
+            run.stop();
+        }
+        let dir = project.dir.clone();
+        match BuildJob::run_on_device(&ackee, &dir, device) {
+            Ok(job) => {
+                self.ui.log.push(format!(
+                    "[device] ackee run {} --device{}",
+                    dir.display(),
+                    device.map(|udid| format!("={udid}")).unwrap_or_default()
+                ));
+                self.ui.device_run = Some(job);
+                self.ui
+                    .notify("Building for the device; the console follows the run");
+            }
+            Err(error) => self
+                .ui
+                .error(format!("cannot start `ackee run --device`: {error}")),
+        }
+    }
+
+    /// Stops the run on the device: the launch ends, and the game with it.
+    pub fn stop_on_device(&mut self) {
+        if let Some(run) = &self.ui.device_run {
+            run.stop();
+            self.ui.log.push("[device] stopped".to_owned());
+        }
+    }
+
+    fn device_running(&self) -> bool {
+        self.ui
+            .device_run
+            .as_ref()
+            .is_some_and(|run| run.result().is_none())
+    }
+
+    /// Lists the devices again, in the background.
+    fn scan_devices(&mut self) {
+        if let Some(ackee) = ackee_editor_core::build::ackee_executable() {
+            self.ui.device_scan = Some(ackee_editor_core::build::DeviceScan::start(&ackee));
+        } else {
+            self.ui.devices = Some(Err(
+                "the `ackee` tool was not found next to the editor".into()
+            ));
+        }
+    }
+
+    fn poll_device_run(&mut self) {
+        if let Some(scan) = &self.ui.device_scan
+            && let Some(found) = scan.poll()
+        {
+            self.ui.devices = Some(found);
+            self.ui.device_scan = None;
+        }
+        let Some(run) = &mut self.ui.device_run else {
+            return;
+        };
+        for event in run.poll() {
+            match event {
+                BuildEvent::Line(line) => {
+                    if line.starts_with("ackee: the game is up") {
+                        self.ui
+                            .push_notice("The game is running on the device".into(), false);
+                    }
+                    self.ui.log.push(format!("[device] {line}"));
+                }
+                BuildEvent::Finished(true) => {
+                    self.ui
+                        .push_notice("The run on the device ended".into(), false);
+                }
+                BuildEvent::Finished(false) => {
+                    self.ui.push_notice(
+                        "The run on the device stopped; see the console".into(),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The Project menu's Play on Device: the devices `ackee devices` found, each a run.
+    fn device_menu(&mut self, ui: &mut egui::Ui) {
+        if self.ui.devices.is_none() && self.ui.device_scan.is_none() {
+            self.scan_devices();
+        }
+        let running = self.device_running();
+        let has_project = self.editor.project().is_some();
+        if running && ui.button("Stop on Device").clicked() {
+            self.stop_on_device();
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                has_project,
+                egui::Button::new("Play on the Connected Device"),
+            )
+            .on_hover_text("The one connected iPhone or iPad, or else the one booted simulator")
+            .clicked()
+        {
+            self.play_on_device(None);
+            ui.close();
+        }
+        ui.separator();
+        let mut chosen = None;
+        match &self.ui.devices {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Looking for devices...");
+                });
+            }
+            Some(Err(error)) => {
+                ui.label(RichText::new(error).color(theme::TEXT_TERTIARY));
+            }
+            Some(Ok(devices)) if devices.is_empty() => {
+                ui.label("No iPhone, iPad or simulator was found");
+            }
+            Some(Ok(devices)) => {
+                for device in devices {
+                    let button = egui::Button::new(device.label());
+                    if ui
+                        .add_enabled(has_project && device.can_run(), button)
+                        .on_hover_text(format!("{} ({})", device.model, device.udid))
+                        .clicked()
+                    {
+                        chosen = Some(device.udid.clone());
+                    }
+                }
+            }
+        }
+        if let Some(udid) = chosen {
+            self.play_on_device(Some(&udid));
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(
+                self.ui.device_scan.is_none(),
+                egui::Button::new("Look Again"),
+            )
+            .clicked()
+        {
+            self.scan_devices();
+        }
+    }
+
     fn start_job(&mut self, package: bool) {
         let Some(project) = self.editor.project() else {
             self.ui
@@ -2636,6 +2803,10 @@ impl EditorApp {
             {
                 self.package_game();
             }
+            // The Mac reaches iPhones, iPads and the Simulator; Android comes with 100B5.
+            if cfg!(target_os = "macos") {
+                ui.menu_button("Play on Device", |ui| self.device_menu(ui));
+            }
             let baking = self.ui.bake.is_some();
             if ui
                 .add_enabled(
@@ -2987,6 +3158,7 @@ impl EditorApp {
                 Command::TogglePhysicsOverlay => self.ui.physics_debug = !self.ui.physics_debug,
                 Command::BuildModule => self.build_module(),
                 Command::PackageGame => self.package_game(),
+                Command::PlayOnDevice => self.play_on_device(None),
                 Command::BakeLighting => self.bake_lighting(),
                 Command::BakeNavigation => self.bake_navigation(),
                 Command::ToggleNavigationOverlay => self.ui.nav_overlay = !self.ui.nav_overlay,

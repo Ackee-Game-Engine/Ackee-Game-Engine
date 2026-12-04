@@ -45,6 +45,7 @@ mod about;
 mod app_icons;
 mod assets;
 mod builder;
+mod device_run;
 mod doctor;
 mod doctor_apple;
 mod face;
@@ -108,6 +109,16 @@ USAGE:
     ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
         Build, then run the project's scene in the dedicated server (no window), on the
         project's [net] port unless --listen says otherwise.
+    ackee run [project-dir] --device[=<name or UDID>] [--team ID] [--frames N]
+        Run a development build on an iPhone, an iPad or the Simulator, through this Mac:
+        package it, build it with Xcode, install it, launch it and stream its log here
+        until the game ends or you stop the run. --device alone picks the one connected
+        device, else the one booted simulator. A device build is signed by Xcode for
+        --team, `[ios] team` or ACKEE_IOS_TEAM, with the account signed in to Xcode; a game
+        with the `com.example.` bundle id gets a development one. --frames N ends it after
+        N frames.
+    ackee devices [--json]
+        The iPhones, iPads and simulators `ackee run --device` can reach from this Mac.
     ackee edit [project-dir] [--scene level.ron] [--mute] [--mcp [--allow list]]
                [--live-link]
                [--screenshot out.png [--size WxH] [--select Name] [--play frames]
@@ -391,6 +402,10 @@ fn run(args: &[String]) -> Result<(), String> {
         "new" => cmd_new(rest),
         "build" => cmd_build(rest),
         "run" => cmd_run(rest),
+        "devices" => {
+            let parsed = parse(rest, &["--json"], &[])?;
+            device_run::cmd_devices(parsed.has("--json"))
+        }
         "edit" => cmd_edit(rest),
         "render" => cmd_render(rest),
         "import" => cmd_import(rest),
@@ -668,6 +683,28 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_run(args: &[String]) -> Result<(), String> {
+    // `--device` alone, or `--device=<name or UDID>` (Phase 100A8): a run on an iPhone, an
+    // iPad or the Simulator. The `=` keeps a device's name from being taken for the project.
+    let mut device = None;
+    let args: Vec<String> = args
+        .iter()
+        .filter(|arg| match arg.strip_prefix("--device") {
+            Some("") => {
+                device = Some(None);
+                false
+            }
+            Some(named) if named.starts_with('=') => {
+                device = Some(Some(named[1..].to_owned()));
+                false
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    if let Some(device) = device {
+        return run_on_device(&args, device);
+    }
+    let args = args.as_slice();
     let parsed = parse(
         args,
         &[
@@ -2300,7 +2337,7 @@ fn package_for_ios(parsed: &Parsed) -> Result<(), String> {
                 .into(),
         );
     }
-    let mut app = ios_project::IosApp::of(&project)?;
+    let app = ios_project::IosApp::of(&project)?;
     let name = project.manifest.project.name.clone();
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
@@ -2314,28 +2351,7 @@ fn package_for_ios(parsed: &Parsed) -> Result<(), String> {
     } else {
         static_player::IosSdk::Device
     };
-
-    // The game first: broken assets fail before the long build.
-    let game = out.join("Game");
-    let cooked = package::package_ios_game(&project, &game, &build_id)?;
-
-    let (library, link) = static_player::build_ios(&project, sdk, &app.minimum)?;
-    let lib_dir = out.join("lib").join(sdk.xcode_name());
-    std::fs::create_dir_all(&lib_dir)
-        .map_err(|e| format!("cannot create `{}`: {e}", lib_dir.display()))?;
-    std::fs::copy(&library, lib_dir.join(format!("lib{name}_player.a")))
-        .map_err(|e| format!("cannot copy `{}`: {e}", library.display()))?;
-    std::fs::write(lib_dir.join("link.txt"), link.join(" "))
-        .map_err(|e| format!("cannot write link.txt: {e}"))?;
-    // The other SDK's flags, from its last build, so building it later changes nothing here.
-    let saved = |sdk: static_player::IosSdk| -> Vec<String> {
-        std::fs::read_to_string(out.join("lib").join(sdk.xcode_name()).join("link.txt"))
-            .map(|text| text.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or_default()
-    };
-    app.device_link = saved(static_player::IosSdk::Device);
-    app.simulator_link = saved(static_player::IosSdk::Simulator);
-    ios_project::write(&project, &app, &out)?;
+    let cooked = write_ios_package(&project, app.clone(), sdk, &out, &build_id)?;
 
     let project_file = out.join(format!("{name}.xcodeproj"));
     println!("packaged {} (build {build_id})", project_file.display());
@@ -2368,6 +2384,63 @@ fn package_for_ios(parsed: &Parsed) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The cooked game, the player for `sdk` as a static library and the Xcode project around
+/// them, written to `out`: `ackee package --target ios`, and the build `ackee run --device`
+/// installs (Phase 100A8). Returns what the cook says it wrote.
+pub(crate) fn write_ios_package(
+    project: &Project,
+    mut app: ios_project::IosApp,
+    sdk: static_player::IosSdk,
+    out: &std::path::Path,
+    build_id: &str,
+) -> Result<String, String> {
+    let name = &project.manifest.project.name;
+    // The game first: broken assets fail before the long build.
+    let game = out.join("Game");
+    let cooked = package::package_ios_game(project, &game, build_id)?;
+
+    let (library, link) = static_player::build_ios(project, sdk, &app.minimum)?;
+    let lib_dir = out.join("lib").join(sdk.xcode_name());
+    std::fs::create_dir_all(&lib_dir)
+        .map_err(|e| format!("cannot create `{}`: {e}", lib_dir.display()))?;
+    std::fs::copy(&library, lib_dir.join(format!("lib{name}_player.a")))
+        .map_err(|e| format!("cannot copy `{}`: {e}", library.display()))?;
+    std::fs::write(lib_dir.join("link.txt"), link.join(" "))
+        .map_err(|e| format!("cannot write link.txt: {e}"))?;
+    // The other SDK's flags, from its last build, so building it later changes nothing here.
+    let saved = |sdk: static_player::IosSdk| -> Vec<String> {
+        std::fs::read_to_string(out.join("lib").join(sdk.xcode_name()).join("link.txt"))
+            .map(|text| text.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default()
+    };
+    app.device_link = saved(static_player::IosSdk::Device);
+    app.simulator_link = saved(static_player::IosSdk::Simulator);
+    ios_project::write(project, &app, out)?;
+    Ok(cooked)
+}
+
+/// `ackee run --device`: what a desktop run takes that a device run does too, `--frames`, and
+/// the team that signs a device build.
+fn run_on_device(args: &[String], device: Option<String>) -> Result<(), String> {
+    let parsed = parse(args, &[], &["--frames", "--team"])?;
+    let project = Project::load(&parsed.project_dir()?)?;
+    let mut game_args = Vec::new();
+    if let Some(frames) = parsed.value("--frames") {
+        frames
+            .parse::<u64>()
+            .map_err(|_| format!("--frames takes a number of frames, not `{frames}`"))?;
+        game_args.extend(["--frames".to_owned(), frames.to_owned()]);
+    }
+    device_run::run(
+        &project,
+        &device_run::RunOptions {
+            device: device.filter(|name| !name.is_empty()),
+            team: parsed.value("--team").map(str::to_owned),
+            game_args,
+        },
+    )
 }
 
 fn require_deterministic_player(player: &std::path::Path) -> Result<(), String> {

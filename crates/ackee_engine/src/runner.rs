@@ -172,24 +172,43 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
     event_loop
         .run_app(&mut runner)
         .map_err(EngineError::EventLoop)?;
-    // The render thread stops before the shutdown systems run: they read what only the frame
-    // half knows (the presents, dynamic resolution's timings), which stopping it gives back,
-    // with the last frame drawn and presented.
-    if let Some(renderer) = runner.app.world.resource_mut::<Renderer>()
-        && let Err(error) = renderer.set_pipelined(false)
-    {
-        ackee_core::log::error!(%error, "the last frame failed");
-        runner.error.get_or_insert(error.into());
-    }
-    runner.app.run_shutdown();
+    runner.shut_down();
     runner.error.map_or(Ok(()), Err)
 }
 
 impl Runner {
+    /// Runs the shutdown systems once the event loop is done.
+    fn shut_down(&mut self) {
+        // The render thread stops before the shutdown systems run: they read what only the
+        // frame half knows (the presents, dynamic resolution's timings), which stopping it
+        // gives back, with the last frame drawn and presented.
+        if let Some(renderer) = self.app.world.resource_mut::<Renderer>()
+            && let Err(error) = renderer.set_pipelined(false)
+        {
+            ackee_core::log::error!(%error, "the last frame failed");
+            self.error.get_or_insert(error.into());
+        }
+        self.app.run_shutdown();
+    }
+
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: EngineError) {
         ackee_core::log::error!(%error, "stopping");
         self.error = Some(error);
         event_loop.exit();
+        #[cfg(target_os = "ios")]
+        self.end_ios_process(false);
+    }
+
+    /// Ends the process where the event loop cannot stop. iOS ignores a loop's exit (an app
+    /// there never quits itself), so a run that failed, or one given a frame limit (which only
+    /// development tools ask for: `ackee run --device --frames N`), shuts the app down and ends
+    /// the process itself, or it would keep running with nothing to do.
+    #[cfg(target_os = "ios")]
+    fn end_ios_process(&mut self, success: bool) -> ! {
+        self.shut_down();
+        let success = success && self.error.is_none();
+        ackee_core::log::info!(success, "the run is over; the process ends");
+        std::process::exit(if success { 0 } else { 1 });
     }
 
     /// Tells the renderer the refresh rate of the display the window is on now.
@@ -315,6 +334,10 @@ impl Runner {
         if let Err(e) = self.app.frame() {
             return self.fail(event_loop, e);
         }
+        // What `ackee run --device` waits for (Phase 100A8): the game is up and drawing.
+        if self.app.frame_count() == 1 {
+            ackee_core::log::info!("the first frame is drawn");
+        }
         // What the frame shows as text, for a screen reader if one is listening.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(reader) = &mut self.screen_reader {
@@ -415,6 +438,10 @@ impl Runner {
                 .is_some()
         {
             event_loop.exit();
+            #[cfg(target_os = "ios")]
+            if limit_reached {
+                self.end_ios_process(true);
+            }
             return;
         }
         // The frame rate limit, last of all: after the present and before the next

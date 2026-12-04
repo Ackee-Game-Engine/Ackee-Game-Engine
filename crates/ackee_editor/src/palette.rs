@@ -64,6 +64,7 @@ pub enum Command {
     TogglePhysicsOverlay,
     BuildModule,
     PackageGame,
+    PlayOnDevice,
     BakeLighting,
     BakeNavigation,
     ToggleNavigationOverlay,
@@ -105,7 +106,7 @@ fn names_on(command: Command, mac: bool) -> Option<(&'static str, &'static str)>
 }
 
 /// Every command: its name as typed, its default shortcut, and its icon.
-const COMMANDS: [(Command, &str, &str, Icon); 64] = [
+const COMMANDS: [(Command, &str, &str, Icon); 65] = [
     (Command::Save, "Save Scene", "Ctrl+S", Icon::File),
     (
         Command::SaveAs,
@@ -253,6 +254,12 @@ const COMMANDS: [(Command, &str, &str, Icon); 64] = [
     ),
     (Command::BuildModule, "Build Gameplay Module", "", Icon::Box),
     (Command::PackageGame, "Package Game", "", Icon::Box),
+    (
+        Command::PlayOnDevice,
+        "Play on Device (the connected iPhone or iPad, or the Simulator)",
+        "",
+        Icon::Play,
+    ),
     (Command::BakeLighting, "Bake Lighting", "", Icon::Sun),
     (
         Command::BakeNavigation,

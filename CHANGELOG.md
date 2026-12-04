@@ -40,6 +40,16 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - Store screenshots (Phase 100A26): `ackee edit --screenshot ... --play N --device N --store`
   renders the game alone at the device's own pixels. The device list has the 13-inch iPad Pro,
   so both sizes App Store Connect asks for are there.
+- The game runs on iOS (Phase 100A7): the player built as a static library starts, finds its
+  pack in the app, keeps its saves and logs in the app's container and draws on the iPhone and
+  iPad Simulator; the same project builds and signs for a device with Xcode's automatic
+  signing. The generated Xcode project gives the app the UIScene the iOS
+  27 SDK requires, and the game's window fills the screen without the status bar.
+- Gamepads through Apple's GameController framework on macOS and iOS (Phase 100A17): DualSense,
+  DualShock 4, Xbox, Switch Pro and MFi pads, with rumble and haptic pulses through the pad's own
+  haptics, a DualSense's adaptive triggers and every pad's motion sensors. On a Mac, gilrs keeps
+  the pads GameController does not read. `cargo run -p ackee_platform --example pads` prints
+  what the engine sees of the machine's pads.
 - ASTC in the cook (Phase 100A11, ADR 0134): `ackee package --target ios` cooks textures to
   ASTC 4×4, or 8×8 where a texture asked to be small keeps BC1's quality, with a pure-Rust
   encoder; a desktop cook is unchanged. The renderer reads ASTC where the GPU has it and
@@ -133,6 +143,11 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   pack is mounted, where every spawn parsed them again; hot reload still sees every edit.
 
 ### Fixed
+
+- A GPU with too few sampled textures a shader stage for the Full tier (32), or without cube
+  map arrays or comparison samplers, runs the Downlevel tier instead of failing to build the
+  forward pass; the iOS Simulator's GPU is one.
+- A Downlevel device without indirect draws no longer refuses the forward pass's draw buffer.
 
 - C++ SDK: `ackee/data.hpp` includes `<iterator>`, so modules build with Apple clang's libc++.
 - C++ SDK: `ackee::strings::parse_float` builds with libc++ before 20 (Homebrew's LLVM 18),

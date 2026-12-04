@@ -125,6 +125,27 @@ platform; `ackee doctor ios` reports either one missing:
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ```
 
+To build and run on a connected iPhone or iPad from a terminal, name your team and a bundle id
+your team can register, and let Xcode make the profile:
+
+```text
+xcodebuild -project dist/blaster-ios/blaster.xcodeproj -target blaster -sdk iphoneos \
+  DEVELOPMENT_TEAM=ABCDE12345 PRODUCT_BUNDLE_IDENTIFIER=com.studio.blaster -allowProvisioningUpdates
+xcrun devicectl device install app --device <device> dist/blaster-ios/build/Release-iphoneos/blaster.app
+```
+
+The first install asks the phone to turn on Developer Mode (Settings → Privacy & Security) and
+to trust the Mac.
+
+**On the Simulator** the game runs on the Downlevel tier: the Simulator's GPU offers 23
+sampled textures a shader stage and no cube map arrays, comparison samplers or indirect draws,
+which the Full tier needs. An iPhone or iPad from the A13 on runs Full. A pad connected to the
+Mac reaches a game in the Simulator as a plain gamepad.
+
+The app has one scene, as UIKit requires of an app built with the iOS 27 SDK; the Xcode
+project's `main.m` puts the game's window on it. A game fills the screen, without the status
+bar, and the home indicator fades until the player touches the bottom edge.
+
 ## Building on a Mac from another machine
 
 From Windows or Linux, `--remote` builds on a Mac over SSH and brings the result back:

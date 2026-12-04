@@ -6,6 +6,13 @@
 mod actions;
 pub mod app_menu;
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_vendor = "apple")]
+#[expect(
+    unsafe_code,
+    reason = "GameController and Core Haptics are reached by Objective-C messages, which objc2 \
+              cannot check (scripts/unsafe-allow.toml)"
+)]
+mod apple_pads;
 mod backend;
 pub mod clipboard;
 pub mod contexts;

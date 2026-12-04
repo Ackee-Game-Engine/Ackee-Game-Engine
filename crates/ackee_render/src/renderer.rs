@@ -5787,7 +5787,8 @@ impl Renderer {
 
         let objects = ObjectBuffers::new(&device, object_layout, caps.tier == Tier::Full, 64);
         let indirect_capacity = 64;
-        let indirect_buffer = create_indirect_buffer(&device, indirect_capacity);
+        let indirect_buffer =
+            create_indirect_buffer(&device, indirect_capacity, caps.indirect_draws);
         let skin_alignment = palette_alignment(&device);
         let skin_storage = caps.tier == Tier::Full;
         let skin_window = PaletteLayout::new(skin_storage, skin_alignment, 0, []).window;
@@ -18262,7 +18263,8 @@ impl RenderFrame {
         if indirect && !forward_batches.is_empty() {
             if forward_batches.len() > self.indirect_capacity {
                 self.indirect_capacity = forward_batches.len().next_power_of_two();
-                self.indirect_buffer = create_indirect_buffer(&self.device, self.indirect_capacity);
+                self.indirect_buffer =
+                    create_indirect_buffer(&self.device, self.indirect_capacity, true);
             }
             let mut args = Vec::with_capacity(forward_batches.len() * 20);
             let meshes = crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes);
@@ -23607,11 +23609,19 @@ const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     3 => Uint16x4, 4 => Float32x4, 7 => Uint16x4, 8 => Float32x4, 10 => Uint16x4, 11 => Float32x4
 ];
 
-fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer {
+/// The forward pass's indirect draw arguments. A device without indirect draws (the iOS
+/// Simulator's GPU, Phase 100A7) refuses a buffer that says it holds them, and never draws from
+/// this one, so it gets a plain buffer.
+fn create_indirect_buffer(device: &wgpu::Device, batches: usize, indirect: bool) -> wgpu::Buffer {
+    let usage = if indirect {
+        wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST
+    } else {
+        wgpu::BufferUsages::COPY_DST
+    };
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ackee indirect draws"),
         size: batches as u64 * 20,
-        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+        usage,
         mapped_at_creation: false,
     })
 }
@@ -25939,7 +25949,7 @@ mod tests {
     fn a_device_with_micromaps_builds_its_ray_shaders_apart() {
         let mut caps = RenderCaps::from_parts(
             &wgpu::DownlevelCapabilities::default(),
-            &wgpu::Limits::default(),
+            &RenderCaps::full_test_limits(),
             RenderCaps::RAY_QUERY_FEATURES | RenderCaps::BINDLESS_FEATURES,
             wgpu::Backend::Vulkan,
             Some("full"),

@@ -158,6 +158,28 @@ impl RenderCaps {
     /// Storage buffers per shader stage the Full tier relies on (WebGPU guarantees 8).
     pub(crate) const FULL_STORAGE_BUFFERS: u32 = 8;
 
+    /// Sampled textures per shader stage the Full tier's forward pass binds (WebGPU guarantees
+    /// 16, which the Downlevel tier keeps to; `tests/binding_budget.rs` counts both). Desktop
+    /// GPUs and Apple's from the A13 on offer 96 or more; the iOS Simulator's GPU offers 23
+    /// (Phase 100A7), and runs Downlevel.
+    pub const FULL_SAMPLED_TEXTURES: u32 = 32;
+
+    /// What the Full tier's shaders use beyond WebGPU's floor: cube map arrays (the
+    /// reflection probes) and comparison samplers (shadows). The iOS Simulator's GPU has
+    /// neither.
+    pub const FULL_DOWNLEVEL_FLAGS: wgpu::DownlevelFlags =
+        wgpu::DownlevelFlags::CUBE_ARRAY_TEXTURES.union(wgpu::DownlevelFlags::COMPARISON_SAMPLERS);
+
+    /// Limits a test device has: wgpu's defaults with an Apple-class 96 sampled textures a
+    /// stage, so that the Full tier is there to choose.
+    #[cfg(test)]
+    pub(crate) fn full_test_limits() -> wgpu::Limits {
+        wgpu::Limits {
+            max_sampled_textures_per_shader_stage: 96,
+            ..Default::default()
+        }
+    }
+
     /// What an adapter must have for [`RenderCaps::ray_query`]. The geometry arena keeps
     /// positions as `Float32x3`, which every ray-tracing adapter accepts as BLAS input, so
     /// `EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS` is asked for where it exists but is
@@ -538,7 +560,10 @@ impl RenderCaps {
             >= Self::FULL_STORAGE_BUFFERS
             && flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE);
         let indirect_draws = flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        let capable = compute_shaders && storage_buffers && backend != wgpu::Backend::Gl;
+        let textures = limits.max_sampled_textures_per_shader_stage >= Self::FULL_SAMPLED_TEXTURES
+            && flags.contains(Self::FULL_DOWNLEVEL_FLAGS);
+        let capable =
+            compute_shaders && storage_buffers && textures && backend != wgpu::Backend::Gl;
         let tier = match requested.map(str::to_ascii_lowercase).as_deref() {
             Some("downlevel") => Tier::Downlevel,
             Some("full") if !capable => {
@@ -631,7 +656,7 @@ mod tests {
     #[test]
     fn tiers_follow_capabilities_and_the_override() {
         let full = wgpu::DownlevelCapabilities::default();
-        let limits = wgpu::Limits::default();
+        let limits = RenderCaps::full_test_limits();
         let webgl = wgpu::DownlevelCapabilities {
             flags: wgpu::DownlevelFlags::empty(),
             ..Default::default()
@@ -677,10 +702,40 @@ mod tests {
         assert_eq!(Tier::Downlevel.define(), "TIER_DOWNLEVEL");
     }
 
+    /// The iOS Simulator's GPU (Phase 100A7): compute and storage buffers, but 23 sampled
+    /// textures a stage and no cube map arrays or comparison samplers. Full's pipelines fail
+    /// validation there, so it runs Downlevel; an iPhone's GPU runs Full.
+    #[test]
+    fn a_gpu_short_of_fulls_textures_runs_downlevel() {
+        let caps = |flags, textures| {
+            let downlevel = wgpu::DownlevelCapabilities {
+                flags,
+                ..Default::default()
+            };
+            let limits = wgpu::Limits {
+                max_sampled_textures_per_shader_stage: textures,
+                ..Default::default()
+            };
+            let bc = wgpu::Features::empty();
+            RenderCaps::from_parts(&downlevel, &limits, bc, wgpu::Backend::Metal, None).tier
+        };
+        let all = wgpu::DownlevelFlags::all();
+        let simulator = all
+            - wgpu::DownlevelFlags::INDIRECT_EXECUTION
+            - wgpu::DownlevelFlags::BASE_VERTEX
+            - wgpu::DownlevelFlags::CUBE_ARRAY_TEXTURES
+            - wgpu::DownlevelFlags::COMPARISON_SAMPLERS;
+        assert_eq!(caps(simulator, 23), Tier::Downlevel, "the Simulator");
+        assert_eq!(caps(all, 23), Tier::Downlevel, "too few textures");
+        assert_eq!(caps(simulator, 96), Tier::Downlevel, "no cube map arrays");
+        assert_eq!(caps(all, 96), Tier::Full, "an iPhone 14");
+        assert_eq!(caps(all, RenderCaps::FULL_SAMPLED_TEXTURES), Tier::Full);
+    }
+
     #[test]
     fn ray_queries_are_an_axis_on_top_of_full() {
         let downlevel = wgpu::DownlevelCapabilities::default();
-        let limits = wgpu::Limits::default();
+        let limits = RenderCaps::full_test_limits();
         let ray = RenderCaps::RAY_QUERY_FEATURES | RenderCaps::BINDLESS_FEATURES;
         let caps = |features, requested| {
             RenderCaps::from_parts(
@@ -718,8 +773,8 @@ mod tests {
             flags: wgpu::DownlevelFlags::empty(),
             ..Default::default()
         };
-        let big = wgpu::Limits::default().using_recommended_minimum_mesh_shader_values();
-        let plain = wgpu::Limits::default();
+        let big = RenderCaps::full_test_limits().using_recommended_minimum_mesh_shader_values();
+        let plain = RenderCaps::full_test_limits();
         let mesh = RenderCaps::MESH_SHADER_FEATURES;
         let caps = |downlevel, limits, features, requested| {
             RenderCaps::from_parts(
@@ -788,8 +843,8 @@ mod tests {
     /// Mesh shaders on D3D12 hang on DXC exactly as ray queries do, and say so.
     #[test]
     fn a_dx12_adapter_without_mesh_shaders_is_told_about_dxc() {
-        let big = wgpu::Limits::default().using_recommended_minimum_mesh_shader_values();
-        let plain = wgpu::Limits::default();
+        let big = RenderCaps::full_test_limits().using_recommended_minimum_mesh_shader_values();
+        let plain = RenderCaps::full_test_limits();
         let mesh = RenderCaps::MESH_SHADER_FEATURES;
         let none = wgpu::Features::empty();
         let why = |features, limits, backend, forced| {
@@ -905,7 +960,7 @@ mod tests {
         // The parts alone know nothing of the vendor or the shim.
         let parts = RenderCaps::from_parts(
             &wgpu::DownlevelCapabilities::default(),
-            &wgpu::Limits::default(),
+            &RenderCaps::full_test_limits(),
             wgpu::Features::empty(),
             wgpu::Backend::Vulkan,
             None,
@@ -958,7 +1013,7 @@ mod tests {
         );
         let parts = RenderCaps::from_parts(
             &wgpu::DownlevelCapabilities::default(),
-            &wgpu::Limits::default(),
+            &RenderCaps::full_test_limits(),
             wgpu::Features::empty(),
             wgpu::Backend::Vulkan,
             None,

@@ -69,7 +69,13 @@ scrolls by `mouse_wheel().y * line_height` feels right with either.
 
 Pads are read through [gilrs](https://gitlab.com/gilrs-project/gilrs): on Windows through
 Windows.Gaming.Input, which sees Xbox pads, anything XInput and most other USB and Bluetooth pads;
-on Linux through evdev. Pads can come and go while the game runs; up to eight are tracked.
+on Linux through evdev. On a Mac, an iPhone and an iPad, Apple's GameController framework reads
+the pads Apple supports (DualSense and DualShock 4, Xbox, Switch Pro and MFi pads), with their
+rumble, adaptive triggers, haptics and motion; on a Mac, gilrs reads any other pad through IOKit.
+Pads can come and go while the game runs; up to eight are tracked.
+
+`cargo run -p ackee_platform --example pads` reads this machine's pads for a few seconds and
+prints what the engine sees of them, a quick check that a pad is recognised.
 
 Every pad has one layout, named by **position**:
 
@@ -316,8 +322,9 @@ haptics. `pad_capabilities(pad)` says which a pad has. `pad_motion(pad)` reads i
 (radians a second) and accelerometer (metres a second squared, gravity included).
 `set_trigger_effect(pad, right, effect)` sets a feedback, weapon or vibration effect, and
 `haptic_pulse(pad, right, strength, seconds)` plays a short pulse. A pad without the hardware
-says so, and asking it changes nothing. The extras come through Steam Input: gilrs reports
-none of them.
+says so, and asking it changes nothing. The extras come through Steam Input, and on macOS and
+iOS through GameController, which plays rumble and pulses through the pad's own haptics and
+trigger effects through a DualSense's adaptive triggers; gilrs reports none of them.
 
 ## Typed text
 

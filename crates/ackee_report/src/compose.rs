@@ -94,7 +94,9 @@ pub(crate) fn write_into(dir: &Path, report: &Report) -> std::io::Result<()> {
     std::fs::write(dir.join(REPORT_FILE), json)
 }
 
-/// The last `lines` lines of a log file, or none if it cannot be read.
+/// The last `lines` lines of a log file, or none if it cannot be read. Only the crash monitor
+/// reads one, and iOS has no monitor.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 pub(crate) fn log_file_tail(path: &Path, lines: usize) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();

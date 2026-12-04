@@ -13,6 +13,7 @@ use std::task::{Context, Poll, Waker};
 use ackee_platform::{GamepadBackend, Input};
 use ackee_render::{RenderError, Renderer};
 use winit::application::ApplicationHandler;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -429,12 +430,24 @@ impl ApplicationHandler for Runner {
         );
         let attributes = Window::default_attributes()
             .with_title(config.title.clone())
-            .with_inner_size(LogicalSize::new(config.width, config.height))
             .with_resizable(config.resizable)
             // A window shown in the background leaves the keyboard where it is.
             .with_active(showing == Showing::Shown)
             // Shown once the screen reader's adapter is on it, as AccessKit asks.
             .with_visible(false);
+        // On a phone or tablet the window is the screen (Phase 100A7): `[window]`'s size is
+        // a desktop window's, and winit would make the view that size.
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        let attributes = attributes.with_inner_size(LogicalSize::new(config.width, config.height));
+        // The status bar and the home indicator stay out of a game's way; the indicator comes
+        // back when the player touches the bottom edge.
+        #[cfg(target_os = "ios")]
+        let attributes = {
+            use winit::platform::ios::WindowAttributesExtIOS;
+            attributes
+                .with_prefers_status_bar_hidden(true)
+                .with_prefers_home_indicator_hidden(true)
+        };
         // The mode and monitor `[window]` asks for (ABI 1.20).
         let attributes = self.displays.attributes(event_loop, config, attributes);
         let window = match event_loop.create_window(attributes) {

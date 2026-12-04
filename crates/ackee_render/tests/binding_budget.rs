@@ -103,6 +103,20 @@ fn the_vertex_stage_spends_one_texture_on_blendshapes_and_the_fragment_stage_non
     );
 }
 
+/// The Full tier's forward pass fits what the tier asks of a GPU (Phase 100A7): a GPU that
+/// offers fewer runs Downlevel instead of failing to build the pass.
+#[test]
+fn the_full_forward_pass_fits_what_full_asks_of_a_gpu() {
+    let total = sampled_textures(ackee_render::testing::FULL_FRAME_GROUP)
+        + sampled_textures(ackee_render::testing::FULL_MATERIAL_GROUP);
+    assert!(
+        total <= ackee_render::RenderCaps::FULL_SAMPLED_TEXTURES,
+        "the Full forward pass binds {total} sampled textures, more than the {} the Full tier \
+         asks a GPU for",
+        ackee_render::RenderCaps::FULL_SAMPLED_TEXTURES
+    );
+}
+
 /// The Full tier has room, and uses it. Worth an assertion of its own so that a change which
 /// accidentally makes the two tiers the same is visible as one.
 #[test]

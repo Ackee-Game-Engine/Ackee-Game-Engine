@@ -4785,6 +4785,25 @@ impl Renderer {
         vsync: bool,
         hdr: bool,
     ) -> Result<Self, RenderError> {
+        Ok(
+            Self::start_with_surface_hdr(target, width, height, vsync, hdr)
+                .await?
+                .finish(),
+        )
+    }
+
+    /// The quick half of [`Renderer::with_surface_hdr`]: the device up and the window's surface
+    /// configured. [`WindowStart::finish`] builds the pipelines, which is most of a cold start
+    /// (seconds where the shader cache is empty), and may run on another thread, so the thread
+    /// that owns the window keeps answering it meanwhile: iOS ends an app whose main thread
+    /// does not answer for long enough (Phase 100A8).
+    pub async fn start_with_surface_hdr(
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        hdr: bool,
+    ) -> Result<WindowStart, RenderError> {
         let choice = crate::backend::preferred_backend();
         let attempts = crate::backend::window_attempts(choice);
         let ((surface, adapter, device, queue), fell_back) =
@@ -4843,29 +4862,19 @@ impl Renderer {
         // The driver's low latency mode, where it was asked for and the window has one
         // (NVIDIA Reflex, ADR 0126); it takes the swapchain just configured.
         let low_latency = crate::low_latency::LowLatency::for_window(&adapter, &device, &surface);
-        // Shown from now until the game's first frame: the build below is most of a cold start.
-        crate::splash::begin(&surface, &device, &queue, &config);
-
-        let color_format = config.format;
-        let health = crate::device_health::DeviceHealth::watch(&device);
-        let mut renderer = Self::build(
+        Ok(WindowStart {
             adapter,
             device,
             queue,
-            health,
-            Target::Surface { surface, config },
-            color_format,
-            width.max(1),
-            height.max(1),
-        );
-        renderer.frame.sync_mut().vsync_mode = vsync_mode;
-        renderer.assets.settings.vsync = vsync_mode;
-        renderer.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
-        renderer.assets.low_latency = low_latency;
-        renderer.frame.sync_mut().present_modes = caps.present_modes;
-        renderer.assets.backend_outcome = backend_outcome;
-        crate::splash::end();
-        Ok(renderer)
+            surface,
+            config,
+            present_modes: caps.present_modes,
+            vsync_mode,
+            low_latency,
+            backend_outcome,
+            width: width.max(1),
+            height: height.max(1),
+        })
     }
 
     /// Creates a renderer that draws into an offscreen texture (tests, screenshots, CI).
@@ -23056,6 +23065,75 @@ pub(crate) const CLASSIC_STORAGE_BINDING: u64 = 128 << 20;
 
 /// How long a blocking readback waits for the GPU before giving up on that copy.
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A window's renderer with its device up and its surface configured, its pipelines not built
+/// yet: [`Renderer::start_with_surface_hdr`], then [`WindowStart::finish`].
+pub struct WindowStart {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: std::sync::Arc<wgpu::Surface<'static>>,
+    config: wgpu::SurfaceConfiguration,
+    present_modes: Vec<wgpu::PresentMode>,
+    vsync_mode: crate::VsyncMode,
+    low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
+    backend_outcome: crate::backend::BackendOutcome,
+    width: u32,
+    height: u32,
+}
+
+impl std::fmt::Debug for WindowStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowStart")
+            .field("adapter", &self.adapter.get_info().name)
+            .field("format", &self.config.format)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WindowStart {
+    /// Builds the pipelines and the rest of the renderer, with the startup splash on the
+    /// window meanwhile. Any thread will do; the splash presents from the one this runs on.
+    pub fn finish(self) -> Renderer {
+        let Self {
+            adapter,
+            device,
+            queue,
+            surface,
+            config,
+            present_modes,
+            vsync_mode,
+            low_latency,
+            backend_outcome,
+            width,
+            height,
+        } = self;
+        // Shown from now until the game's first frame: the build below is most of a cold start.
+        crate::splash::begin(&surface, &device, &queue, &config);
+        let color_format = config.format;
+        let health = crate::device_health::DeviceHealth::watch(&device);
+        let mut renderer = Renderer::build(
+            adapter,
+            device,
+            queue,
+            health,
+            Target::Surface { surface, config },
+            color_format,
+            width,
+            height,
+        );
+        renderer.frame.sync_mut().vsync_mode = vsync_mode;
+        renderer.assets.settings.vsync = vsync_mode;
+        renderer.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
+        renderer.assets.low_latency = low_latency;
+        renderer.frame.sync_mut().present_modes = present_modes;
+        renderer.assets.backend_outcome = backend_outcome;
+        crate::splash::end();
+        renderer
+    }
+}
 
 async fn request_adapter(
     instance: &wgpu::Instance,

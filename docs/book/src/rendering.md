@@ -2787,6 +2787,11 @@ pipelines is built, and the picture stays on screen until the game's first frame
 through the startup scene's spawn and the first `on_begin_play` too. Creating the device comes
 before that and is not covered: from a fraction of a second to about two on a desktop GPU.
 
+The pipelines build on a thread of their own, and the splash is presented from it, so the
+window's own thread goes on answering the system meanwhile, with or without a splash. A
+window that stops answering is one a desktop offers to close, and iOS ends a game whose main
+thread stops answering for long enough.
+
 The splash is drawn on the CPU and copied into the swapchain image, so it needs no pipeline of
 its own, and it costs a few milliseconds a step. A surface that takes no copies, or an HDR one,
 shows the background colour alone. Only the windowed player shows it. Headless runs, replays,

@@ -143,6 +143,10 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Changed
 
+- A game's window builds its renderer's pipelines on a thread of its own, with the startup
+  splash showing, so the window keeps answering through a cold start: iOS no longer ends a
+  game whose first launch compiles its shaders for longer than it allows, and a desktop no
+  longer calls the window hung.
 - macOS: a game's saves, settings and caches live under `~/Library/Application Support/<game>`
   and `~/Library/Caches/<game>`, where macOS applications keep them.
 - The engine is open source under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`),

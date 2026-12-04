@@ -120,6 +120,34 @@ fn low_latency_mode(setting: ackee_platform::LowLatency) -> ackee_render::LowLat
     }
 }
 
+/// Runs `job` on a thread of its own and resolves to what it returns; a panic in it carries on
+/// here. Polled without a waker, as the runner polls the renderer being made.
+#[cfg(not(target_arch = "wasm32"))]
+async fn on_own_thread<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
+    let mut handle = Some(
+        std::thread::Builder::new()
+            .name("ackee-renderer-build".into())
+            // The build is deep; a spawned thread's default stack is smaller than the main one's.
+            .stack_size(16 << 20)
+            .spawn(job)
+            .expect("the renderer's build thread starts"),
+    );
+    std::future::poll_fn(move |_| {
+        if !handle
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
+            return Poll::Pending;
+        }
+        match handle.take().map(std::thread::JoinHandle::join) {
+            Some(Ok(value)) => Poll::Ready(value),
+            Some(Err(panic)) => std::panic::resume_unwind(panic),
+            None => Poll::Pending,
+        }
+    })
+    .await
+}
+
 /// Captures the mouse for the window, or releases it (ABI 1.12). Locked is the better mode where
 /// the platform has it; Windows only confines, which raw motion makes just as good.
 fn grab_mouse(window: &Window, captured: bool) {
@@ -237,8 +265,15 @@ impl Runner {
         let mut context = Context::from_waker(Waker::noop());
         let result = match future.as_mut().poll(&mut context) {
             Poll::Pending => {
-                // Nothing wakes the loop when the GPU answers, so keep it spinning.
+                // Nothing wakes the loop when the GPU answers, so keep it spinning. Natively
+                // the wait is the pipeline build on its own thread, so the loop looks again
+                // every few milliseconds rather than spinning a core the build could use.
+                #[cfg(target_arch = "wasm32")]
                 event_loop.set_control_flow(ControlFlow::Poll);
+                #[cfg(not(target_arch = "wasm32"))]
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    std::time::Instant::now() + std::time::Duration::from_millis(4),
+                ));
                 return;
             }
             Poll::Ready(result) => result,
@@ -287,6 +322,12 @@ impl Runner {
     /// window that is not on the screen, which is sent no redraws, has run for it
     /// ([`Showing::Hidden`]).
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        // No frame runs until the renderer is made and startup has run. The pipelines build
+        // on a thread of their own meanwhile, and the system may ask the window to redraw
+        // before they are done (iOS does); the splash is on the window until then.
+        if self.window.is_none() {
+            return;
+        }
         // iOS settles a window's safe area only once it is on its scene and laid out, and
         // again after a turn, with no event of its own, so it is read each frame there.
         #[cfg(target_os = "ios")]
@@ -526,13 +567,29 @@ impl ApplicationHandler for Runner {
         let size = window.inner_size();
         let vsync = self.app.window.vsync;
         let hdr = self.app.window.hdr;
-        let future = Box::pin(Renderer::with_surface_hdr(
+        // The web has one thread, which the whole build runs on.
+        #[cfg(target_arch = "wasm32")]
+        let future: RendererFuture = Box::pin(Renderer::with_surface_hdr(
             window.clone(),
             size.width,
             size.height,
             vsync,
             hdr,
         ));
+        // Elsewhere the pipelines build on a thread of their own, with the splash on the
+        // window, while this one goes back to the window's events: iOS ends an app whose main
+        // thread stops answering (ten seconds where the game opened behind the lock screen),
+        // and a desktop calls a window that stops answering hung (Phase 100A8).
+        #[cfg(not(target_arch = "wasm32"))]
+        let future: RendererFuture = {
+            let target = window.clone();
+            Box::pin(async move {
+                let start =
+                    Renderer::start_with_surface_hdr(target, size.width, size.height, vsync, hdr)
+                        .await?;
+                Ok(on_own_thread(move || start.finish()).await)
+            })
+        };
         self.pending = Some((window, future));
         self.poll_renderer(event_loop);
     }
@@ -704,6 +761,53 @@ fn publish_safe_area(window: &Window, world: &mut ackee_ecs::World) {
 
 #[cfg(test)]
 mod tests {
+    /// Polls `future` as the runner does, with no waker, until it is ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_until_ready<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the job never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_job_on_its_own_thread_leaves_this_one_free_and_returns_its_value() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let mut job = std::pin::pin!(super::on_own_thread(move || {
+            wait.recv().unwrap();
+            std::thread::current().name().map(str::to_owned)
+        }));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        // The job is waiting, and the poll comes straight back rather than waiting with it.
+        assert!(job.as_mut().poll(&mut context).is_pending());
+        release.send(()).unwrap();
+        assert_eq!(
+            poll_until_ready(job).as_deref(),
+            Some("ackee-renderer-build")
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_panic_on_the_job_s_thread_carries_on_here() {
+        let caught = std::panic::catch_unwind(|| {
+            poll_until_ready(super::on_own_thread(|| -> u32 {
+                panic!("the build failed")
+            }))
+        });
+        let panic = caught.unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"the build failed"));
+    }
     use super::*;
 
     /// A window is shown and focused unless a test hides it or `ACKEE_WINDOW` says otherwise.

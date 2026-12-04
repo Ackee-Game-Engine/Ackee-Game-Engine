@@ -201,7 +201,7 @@ pub use renderer::set_parallel_pipelines;
 pub use renderer::{
     ALLOCATION_KINDS, AllocatorReport, GeometryMemoryReport, GpuMemoryReport, GpuMesh, GpuTexture,
     KindUsage, Material, MaterialDesc, MaterialTexture, PassBuffer, PassImage, PassTexels,
-    PassView, Readback, Renderer, RendererInfo, TextureOptions, TextureStreamingStats,
+    PassView, Readback, Renderer, RendererInfo, TextureOptions, TextureStreamingStats, WindowStart,
     allocation_kind, file_allocations, read_texture, read_texture_async,
 };
 pub use renderer::{CapturePassSet, CapturePasses};

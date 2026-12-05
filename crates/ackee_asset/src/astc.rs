@@ -902,9 +902,9 @@ fn pack(
         }
     }
     let mut color_values = Vec::with_capacity(values as usize);
-    for c in 0..channels {
-        color_values.push(quantized[0][c].1);
-        color_values.push(quantized[1][c].1);
+    for (low, high) in quantized[0].iter().zip(&quantized[1]).take(channels) {
+        color_values.push(low.1);
+        color_values.push(high.1);
     }
     let mut bits = Bits::default();
     bits.put(0, 11, candidate.mode);

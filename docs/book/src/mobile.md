@@ -106,6 +106,28 @@ preset, then 30 frames a second. It steps back up one step at a time once the de
 cooler for ten seconds, so the game does not flicker between presets at a boundary. The
 player's battery saver holds the preset at Mid or below and the frame rate at 30.
 
+On macOS and iOS the window reads the device's thermal state and Low Power Mode from
+`NSProcessInfo` once a second and applies what can change while the game runs:
+
+| State | Resolution | Frame rate |
+|---|---|---|
+| nominal | as the game set it | as the game set it |
+| fair | at most 85% | as the game set it |
+| serious | at most 70% | as the game set it |
+| critical | at most 50% | 30, or the game's own lower limit |
+| Low Power Mode | as the state says | 30, or the game's own lower limit |
+
+With dynamic resolution on, its upper bound comes down; without it, the render scale does.
+What the game asked for comes back once the device is nominal again. The preset steps are
+logged but not yet applied: a preset is chosen at start. A replay or a run with a fixed time
+step is never stepped down, so it still reproduces itself. To try a game hot without heating
+the device, set `ACKEE_THERMAL_STATE` to `fair`, `serious` or `critical`.
+
+A window on screen is paced by the swapchain's vsync, and a 30 fps limit by the player's
+frame limiter; a window that is not on screen is not paced at all. Pacing to the display
+through `CADisplayLink`, which knows a ProMotion screen's rate and holds a 30 fps frame to
+every other refresh, is not built yet (Phase 100A12).
+
 The budgets each reference device is held to are in `docs/perf.md`, under *Phones, tablets
 and the Mac*.
 

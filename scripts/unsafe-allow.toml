@@ -80,3 +80,8 @@ reason = "gamepads through Apple's GameController framework (Phase 100A17): its 
 crate = "crates/ackee_platform"
 extra = 2
 reason = "the iOS clipboard (Phase 100A17): arboard has no iOS backend, so copy and paste reach UIKit's UIPasteboard by Objective-C messages, which objc2 cannot type without its framework crates; one block to read and one to write, each with its safety comment, in src/pasteboard.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 1
+reason = "the device's heat and Low Power Mode on macOS and iOS (Phase 100A12): NSProcessInfo's thermalState and isLowPowerModeEnabled are reached by Objective-C messages, which objc2 cannot type without its Foundation crate on iOS; one block with its safety comment, in src/power.rs"

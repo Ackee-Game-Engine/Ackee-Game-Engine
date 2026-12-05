@@ -182,6 +182,9 @@ struct Runner {
     /// renderer once it is: the pipelines build on a thread of their own, and a phone that
     /// turns meanwhile (or a window that is resized) says so before there is a renderer.
     resized_meanwhile: Option<winit::dpi::PhysicalSize<u32>>,
+    /// The device's heat and Low Power Mode, stepping the game down (Phase 100A12).
+    #[cfg(not(target_arch = "wasm32"))]
+    heat: crate::heat::HeatControl,
     /// The UI's text and captions for a screen reader (Phase 59e).
     #[cfg(not(target_arch = "wasm32"))]
     screen_reader: Option<crate::screen_reader::ScreenReader>,
@@ -199,6 +202,8 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         displays: Displays::default(),
         hidden: false,
         resized_meanwhile: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        heat: crate::heat::HeatControl::default(),
         #[cfg(not(target_arch = "wasm32"))]
         screen_reader: None,
     };
@@ -344,6 +349,15 @@ impl Runner {
             publish_safe_area(&window, &mut self.app.world);
         }
         let replaying = replaying(&self.app.world);
+        // A warm device or Low Power Mode steps the drawing down, except in a run that must
+        // reproduce itself, which draws as it would anywhere.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !replaying
+            && self.app.fixed_delta.is_none()
+            && let Some(renderer) = self.app.world.resource_mut::<Renderer>()
+        {
+            self.heat.tick(renderer);
+        }
         // Pads are read at the start of the frame, as the window's own events arrive
         // before it. A replay plays its own recorded pads; the ones on the desk are
         // not read into it.

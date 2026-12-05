@@ -29,6 +29,7 @@ pub mod onscreen;
 mod pasteboard;
 pub mod permissions;
 pub mod players;
+pub mod power;
 pub mod text_input;
 pub mod touch;
 pub mod window_icon;

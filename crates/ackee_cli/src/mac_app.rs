@@ -295,6 +295,226 @@ fn codesign(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// The entitlement every Mac App Store app carries: the App Sandbox.
+pub const SANDBOX_ENTITLEMENT: &str = "com.apple.security.app-sandbox";
+
+/// The entitlements of a Mac App Store build when the game gives none of its own: the App
+/// Sandbox alone. A game that plays online adds `com.apple.security.network.client` in its own
+/// file (`--entitlements`).
+pub fn store_entitlements() -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n<dict>\n\
+         \t<key>{SANDBOX_ENTITLEMENT}</key>\n\t<true/>\n\
+         </dict>\n</plist>\n"
+    )
+}
+
+/// Whether an entitlements file turns the App Sandbox on, which the Mac App Store requires.
+pub fn sandboxed(entitlements: &str) -> bool {
+    let Some(at) = entitlements.find(&format!("<key>{SANDBOX_ENTITLEMENT}</key>")) else {
+        return false;
+    };
+    entitlements[at..]
+        .split_once("</key>")
+        .is_some_and(|(_, rest)| rest.trim_start().starts_with("<true/>"))
+}
+
+/// Puts the provisioning profile the developer downloaded into the bundle, where the Mac App
+/// Store looks for it. The file is copied as it is: Ackee never reads what is in it.
+pub fn embed_profile(app: &Path, profile: &Path) -> Result<(), String> {
+    let to = app.join("Contents/embedded.provisionprofile");
+    std::fs::copy(profile, &to).map(|_| ()).map_err(|e| {
+        format!(
+            "cannot copy the provisioning profile {}: {e}",
+            profile.display()
+        )
+    })
+}
+
+/// `productbuild`'s arguments for the installer package the Mac App Store takes: the app,
+/// installed into /Applications, signed with the Mac Installer Distribution identity where one
+/// is given (unsigned, it is for trying the package on this Mac only).
+pub fn productbuild_args(app: &Path, installer_identity: Option<&str>, pkg: &Path) -> Vec<String> {
+    let mut args = vec![
+        "--component".to_owned(),
+        app.display().to_string(),
+        "/Applications".to_owned(),
+    ];
+    if let Some(identity) = installer_identity {
+        args.push("--sign".into());
+        args.push(identity.into());
+    }
+    args.push(pkg.display().to_string());
+    args
+}
+
+/// Builds the installer package.
+pub fn productbuild(
+    app: &Path,
+    installer_identity: Option<&str>,
+    pkg: &Path,
+) -> Result<(), String> {
+    let output = std::process::Command::new("/usr/bin/productbuild")
+        .args(productbuild_args(app, installer_identity, pkg))
+        .output()
+        .map_err(|e| format!("could not run productbuild: {e}"))?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(format!(
+            "productbuild failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// `notarytool submit`'s arguments: the zipped app, the credentials the developer stored in
+/// their keychain under `profile` (`xcrun notarytool store-credentials`), and a wait for
+/// Apple's answer, as JSON.
+pub fn notary_submit_args(zip: &Path, profile: &str) -> Vec<String> {
+    vec![
+        "notarytool".into(),
+        "submit".into(),
+        zip.display().to_string(),
+        "--keychain-profile".into(),
+        profile.into(),
+        "--wait".into(),
+        "--output-format".into(),
+        "json".into(),
+    ]
+}
+
+/// The submission's id and status from `notarytool submit --output-format json`.
+pub fn notary_status(json: &str) -> Result<(String, String), String> {
+    let value: serde_json::Value = serde_json::from_str(json.trim())
+        .map_err(|e| format!("notarytool's answer is not JSON ({e}): {}", json.trim()))?;
+    let field = |name: &str| {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    match (field("id"), field("status")) {
+        (Some(id), Some(status)) => Ok((id, status)),
+        _ => Err(format!("notarytool gave no id and status: {}", json.trim())),
+    }
+}
+
+/// What Apple's notarization log says is wrong, one line each, from `notarytool log`.
+pub fn notary_issues(log: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(log) else {
+        return Vec::new();
+    };
+    value
+        .get("issues")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|issue| {
+            let text = |name: &str| {
+                issue
+                    .get(name)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            match text("path") {
+                path if path.is_empty() => text("message"),
+                path => format!("{path}: {}", text("message")),
+            }
+        })
+        .collect()
+}
+
+/// Has Apple notarize the signed app, then staples the ticket to it and asks Gatekeeper
+/// whether it would open it. The credentials are the developer's, in their keychain under
+/// `profile`; Ackee only names the profile.
+pub fn notarize(app: &Path, profile: &str) -> Result<String, String> {
+    let zip = app.with_extension("notarize.zip");
+    let run = |program: &str, args: &[String]| -> Result<std::process::Output, String> {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|e| format!("could not run {program}: {e}"))
+    };
+    let zipped = run(
+        "/usr/bin/ditto",
+        &[
+            "-c".into(),
+            "-k".into(),
+            "--keepParent".into(),
+            app.display().to_string(),
+            zip.display().to_string(),
+        ],
+    )?;
+    if !zipped.status.success() {
+        return Err(format!(
+            "could not zip the app for notarization: {}",
+            String::from_utf8_lossy(&zipped.stderr).trim()
+        ));
+    }
+    let submitted = run("/usr/bin/xcrun", &notary_submit_args(&zip, profile));
+    let _ = std::fs::remove_file(&zip);
+    let submitted = submitted?;
+    let answer = String::from_utf8_lossy(&submitted.stdout);
+    let (id, status) = notary_status(&answer).map_err(|why| {
+        format!(
+            "{why}\n{}\n(is `{profile}` a profile `xcrun notarytool store-credentials` saved?)",
+            String::from_utf8_lossy(&submitted.stderr).trim()
+        )
+    })?;
+    if status != "Accepted" {
+        let log = run(
+            "/usr/bin/xcrun",
+            &[
+                "notarytool".into(),
+                "log".into(),
+                id.clone(),
+                "--keychain-profile".into(),
+                profile.into(),
+            ],
+        )
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+        let issues = notary_issues(&log);
+        return Err(format!(
+            "Apple did not notarize the app ({status}, submission {id}){}",
+            match issues.is_empty() {
+                true => String::new(),
+                false => format!(":\n  {}", issues.join("\n  ")),
+            }
+        ));
+    }
+    let stapled = run(
+        "/usr/bin/xcrun",
+        &["stapler".into(), "staple".into(), app.display().to_string()],
+    )?;
+    if !stapled.status.success() {
+        return Err(format!(
+            "notarized ({id}), but the ticket could not be stapled: {}",
+            String::from_utf8_lossy(&stapled.stdout).trim()
+        ));
+    }
+    let assessed = run(
+        "/usr/sbin/spctl",
+        &[
+            "--assess".into(),
+            "--type".into(),
+            "execute".into(),
+            app.display().to_string(),
+        ],
+    )?;
+    if !assessed.status.success() {
+        return Err(format!(
+            "notarized and stapled ({id}), but Gatekeeper refuses it: {}",
+            String::from_utf8_lossy(&assessed.stderr).trim()
+        ));
+    }
+    Ok(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +632,94 @@ mod tests {
                 "Blaster.app",
             ]
         );
+    }
+
+    #[test]
+    fn a_store_build_is_sandboxed() {
+        let own = store_entitlements();
+        assert!(sandboxed(&own), "{own}");
+        assert!(own.contains("<key>com.apple.security.app-sandbox</key>"));
+        let off = own.replace("<true/>", "<false/>");
+        assert!(!sandboxed(&off));
+        let network =
+            "<plist><dict><key>com.apple.security.network.client</key><true/></dict></plist>";
+        assert!(
+            !sandboxed(network),
+            "a file without the sandbox is not a store build"
+        );
+        let both = "<dict>\n<key>com.apple.security.app-sandbox</key>\n  <true/>\n\
+                    <key>com.apple.security.network.client</key><true/></dict>";
+        assert!(sandboxed(both));
+    }
+
+    #[test]
+    fn the_installer_package_for_the_store() {
+        let app = Path::new("/dist/Blaster.app");
+        let pkg = Path::new("/dist/Blaster.pkg");
+        assert_eq!(
+            productbuild_args(
+                app,
+                Some("3rd Party Mac Developer Installer: Studio (ABCDE12345)"),
+                pkg
+            ),
+            [
+                "--component",
+                "/dist/Blaster.app",
+                "/Applications",
+                "--sign",
+                "3rd Party Mac Developer Installer: Studio (ABCDE12345)",
+                "/dist/Blaster.pkg"
+            ]
+        );
+        assert_eq!(
+            productbuild_args(app, None, pkg),
+            [
+                "--component",
+                "/dist/Blaster.app",
+                "/Applications",
+                "/dist/Blaster.pkg"
+            ]
+        );
+    }
+
+    #[test]
+    fn notarization_by_keychain_profile_and_its_answer() {
+        let args = notary_submit_args(Path::new("/dist/Blaster.zip"), "ackee");
+        assert_eq!(
+            args,
+            [
+                "notarytool",
+                "submit",
+                "/dist/Blaster.zip",
+                "--keychain-profile",
+                "ackee",
+                "--wait",
+                "--output-format",
+                "json"
+            ]
+        );
+        let accepted = r#"{"id":"2efe2717-52ef-43a5-96dc-0797e4ca1041","message":"Processing complete","status":"Accepted"}"#;
+        assert_eq!(
+            notary_status(accepted).unwrap(),
+            (
+                "2efe2717-52ef-43a5-96dc-0797e4ca1041".to_owned(),
+                "Accepted".to_owned()
+            )
+        );
+        let invalid = r#"{"id":"x","status":"Invalid","message":"Processing complete"}"#;
+        assert_eq!(notary_status(invalid).unwrap().1, "Invalid");
+        assert!(notary_status("Error: HTTP status code: 401").is_err());
+        let log = r#"{"status":"Invalid","issues":[
+            {"severity":"error","path":"Blaster.zip/Blaster.app/Contents/MacOS/blaster",
+             "message":"The executable does not have the hardened runtime enabled."},
+            {"severity":"error","path":null,"message":"The signature of the binary is invalid."}]}"#;
+        assert_eq!(
+            notary_issues(log),
+            [
+                "Blaster.zip/Blaster.app/Contents/MacOS/blaster: The executable does not have the hardened runtime enabled.",
+                "The signature of the binary is invalid."
+            ]
+        );
+        assert!(notary_issues("not json").is_empty());
     }
 }

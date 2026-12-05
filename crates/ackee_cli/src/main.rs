@@ -258,7 +258,9 @@ USAGE:
         or in WSL); a graph game packages from anywhere. Default output:
         <project>/dist/<name>_server_linux/
     ackee package [project-dir] --target macos [--sign identity [--entitlements file]]
-                  [--chunk] [--out dir] [--build-id ID]
+                  [--notarize keychain-profile] [--chunk] [--out dir] [--build-id ID]
+    ackee package [project-dir] --target macos --mac-app-store [--sign identity]
+                  [--installer-sign identity] [--provisioning-profile file] [--entitlements file]
         The game as a macOS application (Phase 100A3), built on a Mac: <Title>.app with its
         modules linked in, Info.plist from [macos] in ackee.toml, the [package] icon as .icns,
         and macOS 26 as its minimum. Signed ad hoc, or for the hardened runtime with --sign.
@@ -1749,6 +1751,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             "--steam-preview",
             "--upload-symbols",
             "--simulator",
+            "--mac-app-store",
         ],
         &[
             "--out",
@@ -1760,6 +1763,9 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             "--sign",
             "--entitlements",
             "--remote",
+            "--notarize",
+            "--installer-sign",
+            "--provisioning-profile",
         ],
     )?;
     if parsed.value("--remote").is_some()
@@ -1767,10 +1773,18 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     {
         return Err("--remote is for --target macos or --target ios".into());
     }
+    let mac_only = [
+        "--sign",
+        "--entitlements",
+        "--notarize",
+        "--installer-sign",
+        "--provisioning-profile",
+        "--mac-app-store",
+    ];
     if parsed.value("--target") != Some("macos")
-        && (parsed.value("--sign").is_some() || parsed.value("--entitlements").is_some())
+        && let Some(flag) = mac_only.iter().find(|flag| parsed.has(flag))
     {
-        return Err("--sign and --entitlements are for --target macos".into());
+        return Err(format!("{flag} is for --target macos"));
     }
     if parsed.value("--target") != Some("ios") && parsed.has("--simulator") {
         return Err("--simulator is for --target ios".into());
@@ -2258,14 +2272,56 @@ fn package_for_macos(parsed: &Parsed) -> Result<(), String> {
             return Err(format!("{flag} is not supported with --target macos yet"));
         }
     }
+    // The Mac App Store (Phase 100A24) signs and checks a store build itself; notarization is
+    // for one given out with a Developer ID, the default.
+    let store = parsed.has("--mac-app-store");
+    let notary_profile = parsed.value("--notarize");
+    if store && notary_profile.is_some() {
+        return Err(
+            "a Mac App Store build is not notarized (the store signs what it ships): \
+             --notarize is for a Developer ID build"
+                .into(),
+        );
+    }
+    if notary_profile.is_some() && parsed.value("--sign").is_none() {
+        return Err("--notarize needs the app signed with your Developer ID: \
+             --sign \"Developer ID Application: <name> (<team>)\""
+            .into());
+    }
+    if !store
+        && let Some(flag) = ["--installer-sign", "--provisioning-profile"]
+            .iter()
+            .find(|flag| parsed.has(flag))
+    {
+        return Err(format!(
+            "{flag} is for a Mac App Store build (--mac-app-store)"
+        ));
+    }
     let mut project = Project::load(&parsed.project_dir()?)?;
     apply_tool_flags(parsed, &mut project)?;
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
-        None => {
-            package::default_dist(&project).join(format!("{}-macos", project.manifest.project.name))
-        }
+        None => package::default_dist(&project).join(format!(
+            "{}-{}",
+            project.manifest.project.name,
+            if store { "mac-app-store" } else { "macos" }
+        )),
     };
+    // A store build's entitlements turn the App Sandbox on: the game's own file must, and
+    // without one it gets the sandbox alone.
+    let given_entitlements = parsed.value("--entitlements").map(PathBuf::from);
+    if store && let Some(file) = &given_entitlements {
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        if !mac_app::sandboxed(&text) {
+            return Err(format!(
+                "{} does not turn on the App Sandbox ({} = true), which the Mac App Store \
+                 requires",
+                file.display(),
+                mac_app::SANDBOX_ENTITLEMENT
+            ));
+        }
+    }
     let build_id = parsed
         .value("--build-id")
         .map_or_else(|| steampipe::new_build_id(&project), str::to_owned);
@@ -2280,19 +2336,61 @@ fn package_for_macos(parsed: &Parsed) -> Result<(), String> {
         package::package_layered(&project, &package::Player::Static, &staging, &layering)?;
     let app = mac_app::wrap(&project, &packaged.dir, &packaged.executable, &out)?;
     let _ = std::fs::remove_dir_all(&staging);
+    let entitlements = match (store, given_entitlements) {
+        (true, None) => {
+            let file = out.join("store.entitlements");
+            std::fs::write(&file, mac_app::store_entitlements())
+                .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            Some(file)
+        }
+        (_, given) => given,
+    };
+    if store && let Some(profile) = parsed.value("--provisioning-profile") {
+        mac_app::embed_profile(&app, Path::new(profile))?;
+    }
     let signing = mac_app::Signing {
         identity: parsed.value("--sign").map(str::to_owned),
-        entitlements: parsed.value("--entitlements").map(PathBuf::from),
+        entitlements,
     };
     mac_app::sign(&app, &signing)?;
     println!("packaged {} (build {build_id})", app.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
-    match &signing.identity {
-        Some(identity) => println!(
-            "  signed by {identity} for the hardened runtime; notarize it with \
-             `xcrun notarytool submit` (see the book's macOS chapter)"
+    match (&signing.identity, store, notary_profile) {
+        (Some(identity), false, None) => println!(
+            "  signed by {identity} for the hardened runtime; --notarize <keychain profile> \
+             has Apple notarize it (see the book's macOS chapter)"
         ),
-        None => println!("  signed ad hoc: it runs on this Mac; --sign <identity> to ship it"),
+        (Some(identity), _, _) => println!("  signed by {identity}"),
+        (None, _, _) => {
+            println!("  signed ad hoc: it runs on this Mac; --sign <identity> to ship it")
+        }
+    }
+    if store {
+        let pkg = app.with_extension("pkg");
+        let installer = parsed.value("--installer-sign");
+        mac_app::productbuild(&app, installer, &pkg)?;
+        println!(
+            "  sandboxed for the Mac App Store; its installer is {}",
+            pkg.display()
+        );
+        if installer.is_none() || signing.identity.is_none() {
+            println!(
+                "  note: the store takes it signed: --sign \"Apple Distribution: ...\" and \
+                 --installer-sign \"3rd Party Mac Developer Installer: ...\" (unsigned, it \
+                 installs on this Mac only)"
+            );
+        }
+        if parsed.value("--provisioning-profile").is_none() {
+            println!(
+                "  note: the store needs the app's provisioning profile: \
+                 --provisioning-profile <file>.provisionprofile"
+            );
+        }
+    }
+    if let Some(profile) = notary_profile {
+        println!("  notarizing with Apple (this waits for Apple's answer)...");
+        let id = mac_app::notarize(&app, profile)?;
+        println!("  notarized (submission {id}), stapled, and Gatekeeper opens it");
     }
     let info = mac_app::BundleInfo::of(&project, "", None);
     if info.has_placeholder_id() {

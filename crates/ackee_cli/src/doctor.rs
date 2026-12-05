@@ -18,6 +18,11 @@ use ackee_launcher_core::probe::{
 use crate::paths;
 
 pub const USAGE: &str = "\
+ackee doctor macos|ios [--remote <mac>] [--json]
+    Check a Mac for building games for macOS or for iOS and iPadOS (Phase 100A6): this Mac,
+    or one reached with `ssh <mac>` (a key, never a password). It reports the macOS and
+    Xcode versions, the iOS SDKs, the Rust targets, free disk and memory, and installs
+    nothing.
 ackee doctor [--json] [--skip <id,id,...>]
     Check this machine for what the engine needs and say how to fix what is missing: the
     Rust toolchain, the C++ build tools and CMake, the engine's own programs, the optional
@@ -39,16 +44,46 @@ const TOOL: Duration = Duration::from_secs(30);
 
 /// `ackee doctor ...`.
 pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
-    let parsed = crate::parse(args, &["--json"], &["--skip"])?;
+    let parsed = crate::parse(args, &["--json"], &["--skip", "--remote"])?;
+    if let [platform] = parsed.positional.as_slice()
+        && let Some(platform) = crate::doctor_apple::ApplePlatform::parse(platform)
+    {
+        let findings = match parsed.value("--remote") {
+            Some(host) => crate::doctor_apple::findings(
+                &crate::doctor_apple::RemoteMac {
+                    host: host.to_owned(),
+                },
+                platform,
+            ),
+            None if cfg!(target_os = "macos") => {
+                crate::doctor_apple::findings(&crate::doctor_apple::LocalMac, platform)
+            }
+            None => {
+                return Err("this is not a Mac: name one with --remote <mac>".into());
+            }
+        };
+        return report(DoctorReport::new(findings), parsed.has("--json"));
+    }
+    if parsed.value("--remote").is_some() {
+        return Err(format!(
+            "--remote is for `ackee doctor macos` or `ios`\n\n{USAGE}"
+        ));
+    }
     if !parsed.positional.is_empty() {
-        return Err(format!("`ackee doctor` takes no folder\n\n{USAGE}"));
+        return Err(format!(
+            "`ackee doctor` takes `macos`, `ios` or nothing\n\n{USAGE}"
+        ));
     }
     let skip: Vec<&str> = parsed
         .value("--skip")
         .map(|list| list.split(',').map(str::trim).collect())
         .unwrap_or_default();
-    let report = DoctorReport::new(findings(&skip));
-    if parsed.has("--json") {
+    report(DoctorReport::new(findings(&skip)), parsed.has("--json"))
+}
+
+/// Prints a report, and fails when something needed is missing.
+fn report(report: DoctorReport, json: bool) -> Result<(), String> {
+    if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a report serializes")
@@ -631,7 +666,7 @@ fn fsutil_free(text: &str) -> Option<u64> {
 }
 
 /// The fourth column of `df -Pk`'s second line: free kilobytes.
-fn df_free(text: &str) -> Option<u64> {
+pub(crate) fn df_free(text: &str) -> Option<u64> {
     let kilobytes: u64 = text
         .lines()
         .nth(1)?

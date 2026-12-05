@@ -76,6 +76,36 @@ pub fn limit_interval(
     Some(Duration::from_secs_f64(1.0 / limit))
 }
 
+/// The least time each presented frame is to stay on screen, in seconds, under a frame rate
+/// limit of `interval` on a display refreshing at `refresh` hertz (0 where it is not known); 0
+/// for none (Phase 100A12).
+///
+/// A limit below the display's rate is a frame every few refreshes, but a frame is shown at the
+/// first refresh after the GPU finishes it, so one that finishes just before a refresh and the
+/// next just after it are shown one refresh and three apart rather than two and two: the frames
+/// bunch though they start evenly. Asking that each stay on screen at least the interval less
+/// half a refresh puts the next at the refresh the limit means it for, wherever in the refresh
+/// before it the GPU finished. A limit of less than one and a half refreshes, and a frame
+/// generation's pair of presents, are left alone.
+pub fn min_present_duration(
+    interval: Option<Duration>,
+    refresh: f32,
+    presents_per_frame: u32,
+) -> f64 {
+    let Some(interval) = interval else {
+        return 0.0;
+    };
+    if presents_per_frame > 1 || !(refresh.is_finite() && refresh > 0.0) {
+        return 0.0;
+    }
+    let refresh_period = 1.0 / f64::from(refresh);
+    let interval = interval.as_secs_f64();
+    if interval < 1.5 * refresh_period {
+        return 0.0;
+    }
+    interval - 0.5 * refresh_period
+}
+
 /// When each frame may start under a frame rate limit.
 #[derive(Debug, Default, Clone)]
 pub struct FrameLimiter {
@@ -164,6 +194,60 @@ pub(crate) struct FramePacer {
     /// How long the limiter waited after the last real present, which the next production time
     /// leaves out.
     waited: Duration,
+    /// The display's refreshes, where the platform has a display link (Phase 100A12).
+    display: Option<DisplayPacing>,
+    /// The minimum present duration last given the renderer, in seconds (Phase 100A12).
+    min_present: f64,
+}
+
+/// The limit kept on the display's refreshes rather than the clock (Phase 100A12): see
+/// `ackee_platform::display_link`.
+#[derive(Debug)]
+struct DisplayPacing {
+    link: ackee_platform::display_link::DisplayLink,
+    cadence: ackee_platform::display_link::Cadence,
+    /// The rate the link was last asked for; zero while it is paused.
+    rate: f32,
+    /// Whether the log has said that the display paces the frames.
+    told: bool,
+}
+
+impl DisplayPacing {
+    /// Waits for the tick the next frame starts on, where `interval` is a whole number of the
+    /// link's ticks and the link is ticking; `None` where the clock is to keep the limit, and
+    /// otherwise how long it waited.
+    fn wait(&mut self, interval: Option<Duration>) -> Option<Duration> {
+        let rate = interval.map_or(0.0, |interval| (1.0 / interval.as_secs_f64()) as f32);
+        if rate != self.rate {
+            self.rate = rate;
+            self.link.set_rate(rate);
+            self.cadence.reset();
+        }
+        let interval = interval?;
+        let (now, period) = self.link.ticks()?;
+        let every = ackee_platform::display_link::refreshes_per_frame(period, interval)?;
+        if !self.told {
+            self.told = true;
+            ackee_core::log::info!(
+                fps = rate,
+                every,
+                tick_ms = period.as_secs_f64() * 1000.0,
+                "the display link paces the frame rate limit"
+            );
+        }
+        let Some(tick) = self.cadence.next(now, every) else {
+            return Some(Duration::ZERO);
+        };
+        ackee_core::profile_scope!("frame rate limit (display link)");
+        let started = std::time::Instant::now();
+        // A link that stops ticking (a window going off every screen) gives the frame back to
+        // the clock after a few of its intervals rather than holding it.
+        let timeout = period * (every + 2) + Duration::from_millis(20);
+        if !self.link.wait_for(tick, timeout) {
+            self.cadence.reset();
+        }
+        Some(started.elapsed())
+    }
 }
 
 impl FramePacer {
@@ -213,19 +297,45 @@ impl FramePacer {
         Ok(())
     }
 
+    /// Paces the frame rate limit on `link`'s ticks from now on, where they can (Phase 100A12).
+    pub(crate) fn set_display_link(&mut self, link: ackee_platform::display_link::DisplayLink) {
+        self.display = Some(DisplayPacing {
+            link,
+            cadence: Default::default(),
+            rate: 0.0,
+            told: false,
+        });
+    }
+
     /// Waits until the next frame may start under the renderer's frame rate limit, if it has
     /// one that the display does not already hold. Called after the frame is presented and
     /// before the next one reads its input.
-    pub(crate) fn limit_frame_rate(&mut self, renderer: &Renderer) {
+    pub(crate) fn limit_frame_rate(&mut self, renderer: &mut Renderer) {
         let present_mode = renderer.present_mode();
         let display_paced = present_mode.is_some_and(ackee_render::presentation::waits_for_display);
         let generating = renderer.frame_generation() && renderer.frame_generation_available();
+        let presents_per_frame = if generating { 2 } else { 1 };
         let interval = limit_interval(
             renderer.frame_rate_limit(),
             renderer.display_refresh_rate(),
             display_paced,
-            if generating { 2 } else { 1 },
+            presents_per_frame,
         );
+        // Each frame stays on screen as many refreshes as the limit gives it, so frames that
+        // start evenly are shown evenly (Phase 100A12; Metal only, the others ignore it).
+        let min_present = if display_paced {
+            min_present_duration(
+                interval,
+                renderer.display_refresh_rate(),
+                presents_per_frame,
+            )
+        } else {
+            0.0
+        };
+        if min_present != self.min_present {
+            self.min_present = min_present;
+            renderer.set_min_present_duration(min_present);
+        }
         self.pace(renderer.low_latency(), interval);
     }
 
@@ -233,6 +343,19 @@ impl FramePacer {
     /// where its low latency mode paces frames, and this limiter's (with the driver's wait
     /// called after it, for nothing) where it does not. See the module's documentation.
     fn pace(&mut self, low_latency: &ackee_render::LowLatency, interval: Option<Duration>) {
+        // The display's refreshes keep the limit where they can (Phase 100A12), except where
+        // the driver's low latency mode paces the frames.
+        let on_display = match self.display.as_mut() {
+            Some(display) => display.wait(interval.filter(|_| !low_latency.paces_frames())),
+            None => None,
+        };
+        if let Some(waited) = on_display {
+            // The clock's grid starts again from whichever frame it next governs.
+            self.limiter.reset();
+            self.interval = interval;
+            self.waited = waited + low_latency.sleep();
+            return;
+        }
         if low_latency.paces_frames() {
             // The limit is the driver's to keep, and the grid starts again from the frame
             // this limiter next governs.
@@ -293,6 +416,27 @@ mod tests {
 
     /// The pacing decisions a 60 fps limit makes over a second of frames whose work varies:
     /// every frame starts on the grid, so the mean frame time is exactly the interval.
+    #[test]
+    fn a_frame_stays_on_screen_the_refreshes_the_limit_gives_it_less_half_of_one() {
+        let at = |limit: f32| limit_interval(limit, 60.0, true, 1);
+        // 30 on 60 Hz: two refreshes less half of one.
+        let thirty = min_present_duration(at(30.0), 60.0, 1);
+        assert!((thirty - 0.025).abs() < 1e-9, "{thirty}");
+        // 20 on 60 Hz: three refreshes less half of one.
+        let twenty = min_present_duration(at(20.0), 60.0, 1);
+        assert!((twenty - (0.05 - 1.0 / 120.0)).abs() < 1e-9, "{twenty}");
+        // 40 on 120 Hz: three of its refreshes, less half of one.
+        let forty = min_present_duration(limit_interval(40.0, 120.0, true, 1), 120.0, 1);
+        assert!((forty - (0.025 - 1.0 / 240.0)).abs() < 1e-9, "{forty}");
+        // No limit, one V-Sync holds, one under a refresh and a half, an unknown display and
+        // frame generation's pair of presents are left alone.
+        assert_eq!(min_present_duration(at(0.0), 60.0, 1), 0.0);
+        assert_eq!(min_present_duration(at(60.0), 60.0, 1), 0.0);
+        assert_eq!(min_present_duration(at(45.0), 60.0, 1), 0.0);
+        assert_eq!(min_present_duration(at(30.0), 0.0, 1), 0.0);
+        assert_eq!(min_present_duration(at(30.0), 60.0, 2), 0.0);
+    }
+
     #[test]
     fn frames_start_on_a_grid_that_does_not_drift() {
         let interval = Some(ms(1000.0 / 60.0));

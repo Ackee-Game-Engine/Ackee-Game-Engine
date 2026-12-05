@@ -22,7 +22,11 @@ pub(crate) const UI_HEIGHT: f32 = 720.0;
 /// "Fire": [Mouse(Left), PadAxis(axis: RightTrigger)],
 /// "Jump": [Key(Space), PadButton(South)],
 /// "Lean": [PadAxis(axis: LeftStickX, direction: Negative, threshold: 0.7)],
+/// "Dodge": [Key(ShiftLeft), Gesture(SwipeLeft)],
 /// ```
+///
+/// A pad binding also reads the game's on-screen controls ([`Input::touch_pad`]), so a map
+/// written for a pad plays by touch.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Binding {
     Key(KeyCode),
@@ -42,6 +46,8 @@ pub enum Binding {
         #[serde(default = "default_threshold")]
         threshold: f32,
     },
+    /// A touch gesture (Phase 100A14), pressed on the frame it is recognized and never held.
+    Gesture(crate::touch::GestureKind),
 }
 
 /// Which way the mouse wheel turned. Up is the wheel turned away from the player; left and
@@ -82,14 +88,20 @@ impl Binding {
             Self::Mouse(button) => input.mouse_down(button),
             // A wheel is never held: it is down on the frames it turns.
             Self::MouseWheel(direction) => direction.turned(input),
-            Self::PadButton(button) => input.pad_down(button),
+            Self::PadButton(button) => {
+                input.pad_down(button) || input.touch_pad().button_down(button)
+            }
             Self::PadAxis {
                 axis,
                 direction,
                 threshold,
-            } => input
-                .active_pad_state()
-                .is_some_and(|p| along(p.axis(axis), direction) >= threshold),
+            } => {
+                input
+                    .active_pad_state()
+                    .is_some_and(|p| along(p.axis(axis), direction) >= threshold)
+                    || along(input.touch_pad().axis(axis), direction) >= threshold
+            }
+            Self::Gesture(kind) => input.touches().gestured(kind),
         }
     }
 
@@ -98,15 +110,22 @@ impl Binding {
             Self::Key(key) => input.key_pressed(key),
             Self::Mouse(button) => input.mouse_pressed(button),
             Self::MouseWheel(direction) => direction.turned(input),
-            Self::PadButton(button) => input.pad_pressed(button),
+            Self::PadButton(button) => {
+                input.pad_pressed(button) || input.touch_pad().button_pressed(button)
+            }
             Self::PadAxis {
                 axis,
                 direction,
                 threshold,
-            } => input.active_pad_state().is_some_and(|p| {
-                along(p.axis(axis), direction) >= threshold
-                    && along(p.previous_axis(axis), direction) < threshold
-            }),
+            } => {
+                let touch = input.touch_pad();
+                input.active_pad_state().is_some_and(|p| {
+                    along(p.axis(axis), direction) >= threshold
+                        && along(p.previous_axis(axis), direction) < threshold
+                }) || (along(touch.axis(axis), direction) >= threshold
+                    && along(touch.previous_axis(axis), direction) < threshold)
+            }
+            Self::Gesture(kind) => input.touches().gestured(kind),
         }
     }
 
@@ -115,6 +134,7 @@ impl Binding {
         match self {
             Self::Key(_) | Self::Mouse(_) | Self::MouseWheel(_) => InputDevice::KeyboardMouse,
             Self::PadButton(_) | Self::PadAxis { .. } => InputDevice::Gamepad,
+            Self::Gesture(_) => InputDevice::Touch,
         }
     }
 
@@ -128,6 +148,7 @@ impl Binding {
             Self::Mouse(button) => format!("Mouse{button:?}"),
             Self::MouseWheel(direction) => format!("MouseWheel{direction:?}"),
             Self::PadButton(button) => format!("Pad{button:?}"),
+            Self::Gesture(kind) => format!("Touch{kind:?}"),
             Self::PadAxis {
                 axis, direction, ..
             } => {
@@ -216,6 +237,11 @@ pub struct InputMap {
     /// are none and the map reads as it always has.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub contexts: BTreeMap<String, crate::contexts::ContextDesc>,
+    /// The on-screen controls a touch device plays the game with (Phase 100A15): sticks and
+    /// buttons standing for a pad's, which the pad bindings above read. Left out, there are
+    /// none.
+    #[serde(skip_serializing_if = "crate::onscreen::TouchLayout::is_empty")]
+    pub touch_controls: crate::onscreen::TouchLayout,
     /// Which contexts are active, what their triggers remember and the player's rebindings.
     #[serde(skip)]
     pub(crate) runtime: crate::contexts::ContextRuntime,
@@ -377,6 +403,19 @@ pub struct CompositionEvent {
     pub composition: Option<crate::Composition>,
 }
 
+/// A finger's event at a frame (format 8, Phase 100A14). The position is in UI units, as the
+/// cursor's is, so a replay lands on the same place in a window of another size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TouchEvent {
+    pub frame: u64,
+    pub id: u64,
+    pub phase: crate::touch::TouchPhase,
+    pub x: f32,
+    pub y: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<f32>,
+}
+
 /// What a platform's controller layer said of an action on a pad at a frame (format 5, Phase
 /// 60b): Steam Input's actions, recorded so a replay presses what it pressed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -406,12 +445,12 @@ pub enum PlatformValue {
 }
 
 /// The newest recording format; 2 added pads, 3 typed text, 4 the player's bindings, 5 a
-/// platform's actions, 6 the IME's composition and 7 the wall clock a game read. A file names
+/// platform's actions, 6 the IME's composition, 7 the wall clock a game read and 8 touches. A file names
 /// its version only from 2 on,
 /// and only when it has what that version added in it (2 for pads, 3 for text, 4 for
 /// bindings, and so on), so that a recording without any is written exactly as version 1 wrote
 /// it, one with pads and no text exactly as version 2 did, and so on.
-pub const INPUT_RECORDING_VERSION: u32 = 7;
+pub const INPUT_RECORDING_VERSION: u32 = 8;
 
 /// What a recording file holds: the fields of [`InputRecording`] that are saved.
 #[derive(Default, Serialize, Deserialize)]
@@ -435,6 +474,8 @@ struct RecordingFile {
     composition: Vec<CompositionEvent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     clock: Vec<ClockEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    touches: Vec<TouchEvent>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -444,7 +485,9 @@ fn is_zero(value: &u32) -> bool {
 impl From<InputRecording> for RecordingFile {
     fn from(recording: InputRecording) -> Self {
         Self {
-            version: if !recording.clock.is_empty() {
+            version: if !recording.touches.is_empty() {
+                8
+            } else if !recording.clock.is_empty() {
                 7
             } else if !recording.composition.is_empty() {
                 6
@@ -467,6 +510,7 @@ impl From<InputRecording> for RecordingFile {
             platform: recording.platform,
             composition: recording.composition,
             clock: recording.clock,
+            touches: recording.touches,
         }
     }
 }
@@ -491,6 +535,7 @@ impl TryFrom<RecordingFile> for InputRecording {
             platform: file.platform,
             composition: file.composition,
             clock: file.clock,
+            touches: file.touches,
             ..Default::default()
         })
     }
@@ -524,6 +569,9 @@ pub struct InputRecording {
     /// (format 7): left out of a file, the game never read the clock. A file with a clock in
     /// it says `version: 7`.
     pub clock: Vec<ClockEvent>,
+    /// The fingers' events (format 8): left out of a file, nothing touched the screen. A file
+    /// with touches in it says `version: 8`.
+    pub touches: Vec<TouchEvent>,
     /// What was last recorded of the IME's composition. Like `last_cursor`, not part of what
     /// the recording says.
     #[doc(hidden)]
@@ -565,6 +613,7 @@ impl PartialEq for InputRecording {
             && self.platform == other.platform
             && self.composition == other.composition
             && self.clock == other.clock
+            && self.touches == other.touches
     }
 }
 
@@ -582,6 +631,7 @@ impl InputRecording {
         recording.platform.sort_by_key(|e| e.frame);
         recording.composition.sort_by_key(|e| e.frame);
         recording.clock.sort_by_key(|e| e.frame);
+        recording.touches.sort_by_key(|e| e.frame);
         Ok(recording)
     }
 
@@ -664,6 +714,19 @@ impl InputRecording {
         for event in self.text[start..].iter().take_while(|e| e.frame == frame) {
             input.add_text(&event.text);
         }
+        let start = self.touches.partition_point(|e| e.frame < frame);
+        for event in self.touches[start..]
+            .iter()
+            .take_while(|e| e.frame == frame)
+        {
+            let window = input.window_size().unwrap_or_else(|| {
+                let size = Vec2::new(UI_HEIGHT * 16.0 / 9.0, UI_HEIGHT);
+                input.set_window_size(size);
+                size
+            });
+            let at = Vec2::new(event.x, event.y) * (window.y / UI_HEIGHT);
+            input.touch_event(event.id, event.phase, at, event.pressure);
+        }
         let start = self.composition.partition_point(|e| e.frame < frame);
         for event in self.composition[start..]
             .iter()
@@ -744,6 +807,20 @@ impl InputRecording {
             });
         }
         self.last_cursor = cursor;
+        let to_units = UI_HEIGHT
+            / input
+                .window_size()
+                .map_or(UI_HEIGHT, |size| size.y.max(1.0));
+        for event in input.touches().events() {
+            self.touches.push(TouchEvent {
+                frame,
+                id: event.id,
+                phase: event.phase,
+                x: event.position.x * to_units,
+                y: event.position.y * to_units,
+                pressure: event.pressure,
+            });
+        }
         self.record_pads(frame, input);
         self.record_platform(frame, input);
         if !input.text().is_empty() {
@@ -889,6 +966,7 @@ impl InputRecording {
         keys.chain(self.mouse.iter().map(|e| e.frame))
             .chain(self.pads.iter().map(|e| e.frame))
             .chain(self.text.iter().map(|e| e.frame))
+            .chain(self.touches.iter().map(|e| e.frame))
             .max()
     }
 }
@@ -901,6 +979,106 @@ mod tests {
         actions: { "Jump": [Key(Space)], "Fire": [Mouse(Left), Key(KeyF)] },
         axes: { "MoveForward": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)]) },
     )"#;
+
+    /// A scripted touch session: a tap fires a gesture-bound action, an on-screen button a
+    /// pad-bound one and an on-screen stick a pad-bound axis; recorded, it plays back the same
+    /// in a window of another size.
+    #[test]
+    fn touch_drives_the_action_map_and_replays() {
+        use crate::onscreen::{StickMode, TouchControls, VirtualButton, VirtualStick};
+        use crate::touch::{GestureKind, TouchPhase};
+        let map: InputMap = ron::from_str(
+            r#"(
+                actions: {
+                    "Jump": [Key(Space), PadButton(South)],
+                    "Wave": [Gesture(Tap)],
+                },
+                axes: {
+                    "MoveRight": (negative: [Key(KeyA)], positive: [Key(KeyD)], analog: [(axis: LeftStickX)]),
+                },
+            )"#,
+        )
+        .unwrap();
+        let controls = || TouchControls {
+            sticks: vec![(
+                VirtualStick::new([0.0, 300.0, 300.0, 300.0], StickMode::Fixed, 100.0),
+                PadStick::Left,
+            )],
+            buttons: vec![(
+                VirtualButton::new([1000.0, 500.0, 200.0, 200.0]),
+                PadButton::South,
+            )],
+            swipes: Vec::new(),
+            layout: None,
+        };
+        // (frame, id, phase, x, y) in the 1280x720 window's pixels.
+        let script: &[(u64, u64, TouchPhase, f32, f32)] = &[
+            (1, 1, TouchPhase::Started, 640.0, 100.0),
+            (3, 1, TouchPhase::Ended, 641.0, 100.0),
+            (5, 2, TouchPhase::Started, 150.0, 450.0),
+            (6, 2, TouchPhase::Moved, 250.0, 450.0),
+            (7, 3, TouchPhase::Started, 1100.0, 600.0),
+            (9, 3, TouchPhase::Ended, 1100.0, 600.0),
+            (10, 2, TouchPhase::Ended, 250.0, 450.0),
+        ];
+        let run = |input: &mut Input, feed: &mut dyn FnMut(u64, &mut Input)| {
+            let mut seen = Vec::new();
+            for frame in 0..12 {
+                feed(frame, input);
+                input.advance_touch(1.0 / 60.0);
+                seen.push((
+                    map.action_pressed(input, "Wave"),
+                    map.action_pressed(input, "Jump"),
+                    map.action_down(input, "Jump"),
+                    map.axis(input, "MoveRight"),
+                ));
+                input.end_frame();
+            }
+            seen
+        };
+
+        let mut input = Input::default();
+        input.set_window_size(Vec2::new(1280.0, 720.0));
+        input.set_touch_controls(Some(controls()));
+        let mut recording = InputRecording::default();
+        let live = run(&mut input, &mut |frame, input: &mut Input| {
+            for &(_, id, phase, x, y) in script.iter().filter(|e| e.0 == frame) {
+                input.touch_event(id, phase, Vec2::new(x, y), None);
+            }
+            recording.record(frame, input);
+        });
+        assert_eq!(input.last_device(), InputDevice::Touch);
+        // The tap: Wave on the frame the finger lifted, and only then.
+        assert!(live[3].0 && live.iter().filter(|f| f.0).count() == 1);
+        // The button: Jump pressed once, held until the finger lifted.
+        assert!(live[7].1 && live.iter().filter(|f| f.1).count() == 1);
+        assert!(live[8].2 && !live[9].2);
+        // The stick pushed right a full radius: the axis reads 1 until the thumb lifts.
+        assert_eq!(live[6].3, 1.0);
+        assert_eq!(live[10].3, 0.0);
+        assert!(Binding::Gesture(GestureKind::Tap).device() == InputDevice::Touch);
+
+        let text = ron::to_string(&recording).unwrap();
+        assert!(text.contains("version:8"), "{text}");
+        let loaded: InputRecording = ron::from_str(&text).unwrap();
+        assert_eq!(loaded, recording);
+        // Played back in a window twice the size: the same actions on the same frames.
+        let mut input = Input::default();
+        input.set_window_size(Vec2::new(2560.0, 1440.0));
+        let mut controls = controls();
+        for (stick, _) in &mut controls.sticks {
+            stick.area = stick.area.map(|v| v * 2.0);
+            stick.radius *= 2.0;
+        }
+        for (button, _) in &mut controls.buttons {
+            button.area = button.area.map(|v| v * 2.0);
+        }
+        input.set_touch_controls(Some(controls));
+        let replayed = run(&mut input, &mut |frame, input: &mut Input| {
+            loaded.apply(frame, input);
+        });
+        assert_eq!(replayed, live);
+    }
 
     #[test]
     fn actions_and_axes() {
@@ -1307,8 +1485,8 @@ mod tests {
         );
         assert!(ron::from_str::<InputRecording>("(version: 1, events: [])").is_ok());
         // A format from a newer engine is refused rather than half read.
-        let newer = ron::from_str::<InputRecording>("(version: 8, events: [])");
-        assert!(newer.unwrap_err().to_string().contains("version 8"));
+        let newer = ron::from_str::<InputRecording>("(version: 9, events: [])");
+        assert!(newer.unwrap_err().to_string().contains("version 9"));
         // Version 2 files, with pads, still load.
         let pads: InputRecording = ron::from_str(
             "(version: 2, events: [], pads: [(frame: 1, pad: 0, input: Connected(family: Xbox, rumble: true))])",

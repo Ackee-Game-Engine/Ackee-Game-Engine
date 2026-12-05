@@ -137,6 +137,67 @@ pub fn content_layers(
     Ok(out)
 }
 
+/// Whether DLC and mods may carry only data on the platform this program was built for. On iOS
+/// and iPadOS a game may run only code that shipped inside the app and was reviewed with it
+/// (App Store Review Guideline 2.5.2), so a pack that came later must not add any: no gameplay
+/// graph, which the graph VM would run, and no native library. Packs that ship with the app,
+/// its chunks and patches, are part of it and are not checked.
+pub const fn added_packs_are_data_only() -> bool {
+    cfg!(target_os = "ios")
+}
+
+/// The files in a pack that are code rather than data: gameplay graphs and native or
+/// WebAssembly libraries. Behaviour trees and animators are data the engine's own code reads.
+pub fn code_in_pack<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    const CODE: [&str; 5] = [".graph.ron", ".dylib", ".so", ".dll", ".wasm"];
+    names
+        .into_iter()
+        .filter(|name| {
+            let lower = name.to_ascii_lowercase();
+            CODE.iter().any(|ext| lower.ends_with(ext))
+        })
+        .collect()
+}
+
+/// Leaves out every DLC and mod pack that holds code, with a warning naming the pack and the
+/// first file of code in it. `names_in` lists a pack's files; a pack it cannot read is left
+/// out too, since what it holds cannot be told. Called where [`added_packs_are_data_only`].
+pub fn refuse_added_code(
+    layers: &mut Layers,
+    names_in: impl Fn(&Path) -> Result<Vec<String>, String>,
+) {
+    let mut warnings = Vec::new();
+    layers.layers.retain(|layer| {
+        let what = match layer.kind {
+            LayerKind::Game => return true,
+            LayerKind::Dlc => "DLC",
+            LayerKind::Mod => "mod",
+        };
+        let pack = layer.path.file_name().unwrap_or_default().to_string_lossy();
+        match names_in(&layer.path) {
+            Ok(names) => match code_in_pack(names.iter().map(String::as_str)).first() {
+                None => true,
+                Some(code) => {
+                    warnings.push(format!(
+                        "{what} `{pack}` is left out: it holds code (`{code}`), and on iOS and \
+                         iPadOS a game may only run code that shipped inside the app (App Store \
+                         Review Guideline 2.5.2). DLC and mods there are data only."
+                    ));
+                    false
+                }
+            },
+            Err(e) => {
+                warnings.push(format!(
+                    "{what} `{pack}` is left out: its files cannot be listed to check it holds \
+                     no code ({e})"
+                ));
+                false
+            }
+        }
+    });
+    layers.warnings.extend(warnings);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +273,47 @@ mod tests {
                 .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn on_ios_a_mod_or_dlc_with_code_is_refused_with_the_reason() {
+        let layer = |name: &str, kind| Layer {
+            path: PathBuf::from(name),
+            kind,
+        };
+        let mut layers = Layers {
+            layers: vec![
+                layer("g.ackpak", LayerKind::Game),
+                layer("skins.ackpak", LayerKind::Dlc),
+                layer("rules.ackpak", LayerKind::Dlc),
+                layer("hats.ackpak", LayerKind::Mod),
+                layer("cheats.ackpak", LayerKind::Mod),
+                layer("broken.ackpak", LayerKind::Mod),
+            ],
+            warnings: Vec::new(),
+        };
+        refuse_added_code(&mut layers, |path| {
+            let names: &[&str] = match path.to_str().unwrap() {
+                "g.ackpak" => panic!("the game's own packs are not checked"),
+                "skins.ackpak" => &["skins/red.png", "ai/guard.behaviour.ron"],
+                "rules.ackpak" => &["level.ron", "graphs/Rules.graph.ron"],
+                "hats.ackpak" => &["hats/top.png"],
+                "cheats.ackpak" => &["cheats.DYLIB"],
+                _ => return Err("not a pack".to_owned()),
+            };
+            Ok(names.iter().map(|n| (*n).to_owned()).collect())
+        });
+        let kept: Vec<_> = layers
+            .layers
+            .iter()
+            .map(|l| l.path.to_str().unwrap())
+            .collect();
+        assert_eq!(kept, ["g.ackpak", "skins.ackpak", "hats.ackpak"]);
+        assert_eq!(layers.warnings.len(), 3, "{:?}", layers.warnings);
+        assert!(layers.warnings[0].contains("DLC `rules.ackpak`"));
+        assert!(layers.warnings[0].contains("graphs/Rules.graph.ron"));
+        assert!(layers.warnings[0].contains("2.5.2"));
+        assert!(layers.warnings[1].contains("mod `cheats.ackpak`"));
+        assert!(layers.warnings[2].contains("cannot be listed"));
     }
 }

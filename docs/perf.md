@@ -5525,3 +5525,118 @@ off, 80.7 frames a second (12.39 ms), 24.65 ms and 47.36 ms; on, 79.0 (12.66 ms)
   from a run that showed none of it. The lost devices were not reproduced with their
   cause printed; the likeliest is wgpu-hal's swapchain acquire, which waits one second for an
   image and takes that wait running out for an unexpected driver error.
+
+## Phones, tablets and the Mac (Phase 100A28)
+
+The budgets Part A holds each reference device to. They are targets, set before the devices
+are measured: Phase 100A23 adds the measured rows beside them, taken with the release player
+on the device for ten minutes at a time, and a row is only met when it holds for the whole
+run without the heat controller stepping the preset down.
+
+### Frame time
+
+| Device | Sample, tier, preset | Budget | Measured |
+|---|---|---|---|
+| iPhone 14 (A15, 6 GB) | The platformer, Downlevel, Mobile Low | 16.67 ms (60 fps) | not yet (100A23) |
+| iPad Pro 11-inch (M2, 8 GB) | The villa, Full, Mobile High | 33.3 ms (30 fps) | not yet (100A23) |
+| MacBook Pro (Apple silicon, 8 GB) | The villa at 1080p, Full, High | 16.67 ms (60 fps) | **missed**: 140.3 ms mean, 158.7 ms p99 on an M2 (below) |
+| MacBook Pro (Apple silicon, 8 GB) | Dynamic GI (Phase 13) at 1080p, its passes alone | 6 ms | **not measurable yet**; the whole frame is 57.1 ms on an M2 (below) |
+
+The frame budget is the whole frame at the preset's target rate, as the player's report
+counts it, with the render scale the preset starts at (0.75 on Mobile Low). The 6 ms is the
+share of a frame the Phase 11 plan gave dynamic GI on Apple's M-series GPUs. The roadmap names
+the MacBook Pro's chip as an M1; the one these phases were built on reports an Apple M2, so the
+measured row says which it was taken on.
+
+### Memory
+
+| Device | Budget | Why |
+|---|---|---|
+| iPhone 14 | 1.5 GB resident | iOS ends an app above roughly 3 GB on a 6 GB phone; half of that leaves the system and the GPU driver room. Mobile Low's texture budget is 384 MB of it. |
+| iPad Pro 11-inch (M2) | 3 GB resident | The same share of 8 GB; Mobile High's texture budget is 1.5 GB of it. |
+| MacBook Pro (Apple silicon, 8 GB) | 4 GB resident | Unified memory: what the game takes the editor, Xcode and the build cannot have. **Met**: the villa peaks at 1.3 GB, the GI tour at 0.9 GB (below). |
+
+Resident is the process's physical footprint, as Xcode's memory gauge and the player's report
+give it, the GPU's allocations included (on Apple silicon they are the same memory).
+
+### Size and the edit loop
+
+| What | Budget | Why |
+|---|---|---|
+| The platformer's IPA | 200 MB | Above it the App Store asks before downloading over a phone's data. |
+| The villa's IPA, installed | 4 GB, the rest as on-demand resources | The App Store's limit for the app itself; `ackee package --chunk` (100A24) moves the rest to on-demand packs. |
+| The platformer's `.app`, notarized | 200 MB | The same game as the IPA; Metal shaders and the player are the same. **Met** at 75 MB, signed ad hoc and not yet notarized (below). |
+| An asset or graph edit, saved to shown on the iPhone | 2 s | Part A's "done" for the live link (100A21). |
+
+### Measured on the Mac (Phase 100A23)
+
+Taken 2026-12-04 on a 13-inch MacBook Pro (M2, 2022, 8 GB) on macOS 26, Metal, with the
+packaged release players (`ackee package --static`).
+The window is headless at 1920×1080, which the Mac's compositor does not pace, so these are
+the GPU's own frame times.
+
+```bash
+target/debug/ackee package samples/villa_rust --static --out out/villa
+/usr/bin/time -l out/villa/villa_rust --mute --headless-size 1920x1080 \
+    --frames 400 --frame-times 200
+target/debug/ackee package samples/gi_rust --static --out out/gi
+/usr/bin/time -l out/gi/gi_rust --mute --headless-size 1920x1080 \
+    --replay samples/gi_assets/replays/tour.ron --frames 900 --frame-times 600
+```
+
+| Run | Mean | Median | 99th percentile | Peak footprint |
+|---|---|---|---|---|
+| The villa, Full, High (200 frames after 200) | 140.33 ms (7 fps) | 143.99 ms | 158.71 ms | 1.22–1.30 GB |
+| The GI tour, Full (600 frames after 300) | 57.13 ms (17 fps) | 57.62 ms | 70.05 ms | 0.91 GB |
+
+Peak footprint is `time -l`'s, which on Apple silicon counts the GPU's allocations. The
+platformer's `.app` (`ackee package samples/platformer_rust --target macos`) is 75 MB.
+
+Both frame budgets are missed by a wide margin, the villa's by more than eight times. They
+are left as they were set: they are what a Mac should do, and this is where the work is.
+
+- **Where the villa's frame goes.** Apple's GPUs take no timestamps inside a pass, so
+  `--perf-report` has no per-pass times on Metal and the 6 ms GI row cannot be read off it.
+  An Instruments trace (`xcrun xctrace record --template 'Metal System Trace'`), taken while
+  the Metal work was under way with a build that compiled its shaders without fast math, put
+  most of the villa's frame in two places: the forward pass's fragment shading and the froxel
+  fog's compute. Those two are where the Mac's first optimisation goes, and a per-pass split
+  through Metal's counter sample buffers at stage boundaries is what would let the GI row be
+  measured.
+- **Not yet measured:** ten minutes at a time, as the rows ask; and the heat controller's
+  steps over such a run.
+
+### Frame pacing on the Mac (Phase 100A12)
+
+The spinner (`samples/spinner_rust`) in a 1280 × 720 window under a frame rate limit, on the
+M2's built-in display at 60 Hz, traced with Instruments' Display, Frame Lifetimes and Hitches
+instruments. A frame counts as shown when WindowServer first reads the drawable the player
+wrote, from the trace's `metal-io-surface-access` table. Nothing else in the trace separates
+the game's frames: Frame Lifetimes lists the screen's composited frames, and the iOS Simulator,
+running beside it, redrew those at 60 Hz throughout.
+
+```bash
+cargo build -p ackee_player -p spinner_rust
+ACKEE_DISPLAY_LINK=on xcrun xctrace record --instrument Display --instrument 'Frame Lifetimes' \
+  --instrument Hitches --output on.trace --launch -- target/debug/ackee_player \
+  --module target/debug/libspinner_rust.dylib --component Spinner --window-size 1280x720 \
+  --frame-rate-limit 30 --frames 300 --mute --no-hot-reload
+```
+
+| Limit | Paced by | Minimum present duration | Frames shown for the limit's refreshes | 1 | 3 | 4+ |
+|---|---|---|---|---|---|---|
+| 30 | the clock | none (before) | 161 of 212 (75.9%) | 26 | 25 | 0 |
+| 30 | the display link | none | 171 of 216 (79.2%) | 24 | 18 | 3 |
+| 30 | the display link | 25 ms | **270 of 274 (98.5%)** | 2 | 1 | 1 |
+| 30 | the clock (`ACKEE_DISPLAY_LINK=off`) | 25 ms | **273 of 273 (100%)** | 0 | 0 | 0 |
+| 60 | V-Sync (the limit stands aside) | none | **369 of 371 (99.5%)** | – | 0 | 1 (a 5-refresh stall) |
+
+The columns 1, 3 and 4+ count frames shown for that many refreshes instead (at 60, the 2 is
+one frame shown for two). The link alone started every frame on its tick, 33.3 ± 0.1 ms
+apart, and the frames still bunched: the drawable is shown at the first refresh after the GPU
+finishes, which fell either side of a refresh from one frame to the next. The minimum
+duration (third_party/PATCHES.md, wgpu-hal 11) is what keeps them two refreshes each, with
+the link or without it. The link is kept for what the clock cannot know: a ProMotion screen's
+rate and the moment each refresh comes. The iPhone 14 run the roadmap asks for is not done
+yet.
+

@@ -12,3 +12,8 @@
 # Faster links are opt-in and stay in config_fast_builds.toml beside this file.
 [env]
 ACKEE_USER_DIR = { value = "target/ackee-user", relative = true }
+
+# The oldest macOS the engine runs on (`ackee_project::MACOS_MINIMUM`, decided 2026-12-03).
+# rustc and the C/C++ build scripts read it on a Mac and ignore it everywhere else. A value
+# already in the environment wins.
+MACOSX_DEPLOYMENT_TARGET = "26.0"

@@ -1195,7 +1195,10 @@ impl super::CapabilitiesQuery {
             | F::DEPTH32FLOAT_STENCIL8
             | F::BGRA8UNORM_STORAGE
             | F::PASSTHROUGH_SHADERS
-            | F::EXTERNAL_TEXTURE;
+            | F::EXTERNAL_TEXTURE
+            // Ackee: every Metal fragment function may carry `[[early_fragment_tests]]`, which
+            // the device writes (third_party/PATCHES.md, wgpu-hal entry 10).
+            | F::SHADER_EARLY_DEPTH_TEST;
 
         features.set(F::FLOAT32_FILTERABLE, self.supports_float_filtering);
         features.set(F::FLOAT32_BLENDABLE, true);

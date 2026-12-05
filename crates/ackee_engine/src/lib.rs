@@ -54,11 +54,14 @@ pub mod faces;
 pub mod far_field_api;
 pub mod far_field_build;
 pub mod frame_pacing;
+// Heat and battery in a running game (Phase 100A12); the web has no clock to step it by.
 pub mod full_body_api;
 pub mod game;
 pub mod game_rules;
 pub mod game_rules_api;
 pub mod gameplay_cameras;
+#[cfg(not(target_arch = "wasm32"))]
+mod heat;
 /// Gameplay frameworks (Phase 54): the components, libraries and systems live in `ackee_scene`,
 /// where the script host reaches them too.
 pub use ackee_scene::gameplay;
@@ -127,6 +130,7 @@ pub mod terrain_physics;
 pub mod terrain_streaming;
 pub mod testing;
 pub mod texture_settings;
+pub mod touch_controls;
 pub mod two_d;
 pub mod typed_saves;
 pub mod ui_assets;

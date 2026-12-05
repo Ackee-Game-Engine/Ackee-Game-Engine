@@ -344,6 +344,55 @@ struct DateTime {
     friend constexpr bool operator==(const DateTime&, const DateTime&) noexcept = default;
 };
 
+namespace detail {
+/// A permission's state from the host; an answer this SDK does not know is unavailable.
+[[nodiscard]] constexpr PermissionState permission_state_of(std::uint32_t raw) noexcept {
+    return raw <= ACKEE_PERMISSION_UNAVAILABLE ? static_cast<PermissionState>(raw) : PermissionState::Unavailable;
+}
+} // namespace detail
+
+/// A finger on the screen (`touches`, ABI 1.54), in UI units.
+struct Touch {
+    /// Unique while the finger is down.
+    std::uint64_t id = 0;
+    Vec2 position{};
+    /// Where it touched down.
+    Vec2 start{};
+    /// 0 to 1 where the screen measures it.
+    std::optional<float> pressure;
+
+    friend bool operator==(const Touch&, const Touch&) = default;
+};
+
+/// A gesture recognized this frame (`gestures`, ABI 1.54), in UI units.
+struct Gesture {
+    GestureKind kind = GestureKind::Tap;
+    /// A tap's, double tap's or long press's place; a swipe's start; a pinch's or rotation's
+    /// centre.
+    Vec2 position{};
+    /// A swipe's direction, a unit vector; zero for the others.
+    Vec2 direction{};
+    /// A swipe's length; a pinch's scale since the last report (above 1 apart); a rotation's
+    /// angle in radians, clockwise on screen; zero for the others.
+    float value = 0.0f;
+
+    [[nodiscard]] bool is_swipe() const noexcept {
+        return kind == GestureKind::SwipeLeft || kind == GestureKind::SwipeRight ||
+               kind == GestureKind::SwipeUp || kind == GestureKind::SwipeDown;
+    }
+    friend bool operator==(const Gesture&, const Gesture&) = default;
+};
+
+/// Insets from each edge of the screen (`safe_area`, ABI 1.54), in UI units.
+struct Insets {
+    float left = 0.0f;
+    float top = 0.0f;
+    float right = 0.0f;
+    float bottom = 0.0f;
+
+    friend constexpr bool operator==(const Insets&, const Insets&) noexcept = default;
+};
+
 /// The date and time (`clock`, ABI 1.53): for stamping a save and showing a clock, not for the
 /// simulation. Two machines in a network session read two clocks.
 struct Clock {
@@ -7036,6 +7085,104 @@ protected:
         return Clock{raw.unix_seconds, raw.utc_offset_seconds, (raw.flags & ACKEE_CLOCK_SIMULATED) != 0};
     }
 
+    // ----- ABI 1.54: touch and the phone as a platform -------------------------------------
+    //
+    // The fingers on the screen and their gestures, the safe area, which way up the device is,
+    // its sensors and haptics, permissions, and whether the app is in front. The Rust SDK's
+    // calls, answer for answer; on a host older than 1.54 and on a desktop, what a desktop
+    // says: no fingers, no insets, no sensors, no haptics, everything granted, in front.
+
+    [[nodiscard]] bool has_mobile() const { return api().abi_minor >= ACKEE_MOBILE_MINOR; }
+    /// The fingers on the screen, in the order they touched.
+    [[nodiscard]] std::vector<Touch> touches() const {
+        std::vector<Touch> out;
+        if (!has_mobile()) {
+            return out;
+        }
+        const std::uint32_t count = api().touch_count(context().host);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            AckeeTouch raw{};
+            if (api().touch(context().host, i, &raw)) {
+                Touch touch{raw.id, Vec2{raw.position.x, raw.position.y}, Vec2{raw.start.x, raw.start.y}, {}};
+                if (raw.pressure >= 0.0f) {
+                    touch.pressure = raw.pressure;
+                }
+                out.push_back(touch);
+            }
+        }
+        return out;
+    }
+    /// The gestures recognized this frame, in order.
+    [[nodiscard]] std::vector<Gesture> gestures() const {
+        std::vector<Gesture> out;
+        if (!has_mobile()) {
+            return out;
+        }
+        AckeeGesture raw{};
+        for (std::uint32_t i = 0; api().gesture_next(context().host, i, &raw); ++i) {
+            if (raw.kind <= ACKEE_GESTURE_ROTATE) {
+                out.push_back(Gesture{static_cast<GestureKind>(raw.kind), Vec2{raw.position.x, raw.position.y},
+                                      Vec2{raw.direction.x, raw.direction.y}, raw.value});
+            }
+        }
+        return out;
+    }
+    /// What the notch, the rounded corners and the home indicator leave of the screen.
+    [[nodiscard]] Insets safe_area() const {
+        AckeeInsets raw{};
+        if (!has_mobile() || !api().safe_area(context().host, &raw)) {
+            return {};
+        }
+        return Insets{raw.left, raw.top, raw.right, raw.bottom};
+    }
+    /// Which way up the device is; on a desktop, the window's shape says.
+    [[nodiscard]] Orientation orientation() const {
+        if (!has_mobile()) {
+            return Orientation::LandscapeLeft;
+        }
+        const std::uint32_t raw = api().orientation(context().host);
+        return raw <= ACKEE_ORIENTATION_LANDSCAPE_RIGHT ? static_cast<Orientation>(raw) : Orientation::LandscapeLeft;
+    }
+    /// Restricts the ways the game turns, within what `[ios] orientation` allows.
+    bool set_orientation(OrientationLock lock) {
+        return has_mobile() && api().set_orientation(context().host, static_cast<std::uint32_t>(lock));
+    }
+    /// A motion sensor's reading; nothing where the device has none, which is every desktop.
+    [[nodiscard]] std::optional<Vec3> sensor(Sensor sensor) const {
+        AckeeVec3 raw{};
+        if (!has_mobile() || !api().sensor_read(context().host, static_cast<std::uint32_t>(sensor), &raw)) {
+            return std::nullopt;
+        }
+        return Vec3{raw.x, raw.y, raw.z};
+    }
+    /// Plays a haptic at `intensity` 0 to 1. False where the device has none.
+    bool haptic(Haptic haptic, float intensity = 1.0f) {
+        return has_mobile() && api().haptic_play(context().host, static_cast<std::uint32_t>(haptic), intensity);
+    }
+    /// Asks for `permission`, putting up the system's prompt only if the player was never asked;
+    /// where it stands after the call. Ask when the player reaches what needs it.
+    PermissionState request_permission(Permission permission) {
+        if (!has_mobile()) {
+            return PermissionState::Granted;
+        }
+        return detail::permission_state_of(api().permission_request(context().host, static_cast<std::uint32_t>(permission)));
+    }
+    /// Where `permission` stands, without asking.
+    [[nodiscard]] PermissionState permission(Permission permission) const {
+        if (!has_mobile()) {
+            return PermissionState::Granted;
+        }
+        return detail::permission_state_of(api().permission_state(context().host, static_cast<std::uint32_t>(permission)));
+    }
+    /// Whether the app is in front.
+    [[nodiscard]] Lifecycle lifecycle() const {
+        if (!has_mobile()) {
+            return Lifecycle::Active;
+        }
+        const std::uint32_t raw = api().app_lifecycle_state(context().host);
+        return raw <= ACKEE_LIFECYCLE_BACKGROUND ? static_cast<Lifecycle>(raw) : Lifecycle::Active;
+    }
+
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }
     /// Asks the engine to preload each of `paths` (relative to the asset directory) on its I/O
     /// workers. Returns how many it took; a path already asked for counts.
@@ -7158,9 +7305,14 @@ protected:
         if (!has_pads()) {
             return InputDevice::KeyboardMouse;
         }
-        return api().last_input_device(context().host) == ACKEE_INPUT_DEVICE_GAMEPAD
-                   ? InputDevice::Gamepad
-                   : InputDevice::KeyboardMouse;
+        switch (api().last_input_device(context().host)) {
+        case ACKEE_INPUT_DEVICE_GAMEPAD:
+            return InputDevice::Gamepad;
+        case ACKEE_INPUT_DEVICE_TOUCH:
+            return InputDevice::Touch;
+        default:
+            return InputDevice::KeyboardMouse;
+        }
     }
     /// How far the mouse wheel turned this frame, in lines (notches): `y` positive for the wheel
     /// turned away from the player, `x` positive for right. A touchpad's pixel scrolling comes as

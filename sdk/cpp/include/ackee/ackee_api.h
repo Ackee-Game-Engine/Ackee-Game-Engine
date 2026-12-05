@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 53
+#define ACKEE_API_VERSION_MINOR 54
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -231,6 +231,34 @@
 
 // An axis of the player's pad pushed one way past a threshold.
 #define ACKEE_BINDING_PAD_AXIS 4
+
+// A touch gesture, `ACKEE_GESTURE_*` in [`AckeeBinding::code`] (ABI 1.54, Phase 100A14):
+// pressed on the frame it is recognized. An older host answers none.
+#define ACKEE_BINDING_GESTURE 5
+
+// A touch gesture's kind: [`AckeeBinding::code`] of a gesture binding.
+#define ACKEE_GESTURE_TAP 0
+
+// The second tap of a pair, its first reported as a tap.
+#define ACKEE_GESTURE_DOUBLE_TAP 1
+
+// A still finger held for half a second, reported once.
+#define ACKEE_GESTURE_LONG_PRESS 2
+
+// A quick flick, by its main direction on screen.
+#define ACKEE_GESTURE_SWIPE_LEFT 3
+
+#define ACKEE_GESTURE_SWIPE_RIGHT 4
+
+#define ACKEE_GESTURE_SWIPE_UP 5
+
+#define ACKEE_GESTURE_SWIPE_DOWN 6
+
+// Two fingers moving apart or together.
+#define ACKEE_GESTURE_PINCH 7
+
+// Two fingers turning.
+#define ACKEE_GESTURE_ROTATE 8
 
 // [`AckeeBinding::code`] of a wheel binding: the wheel turned away from the player.
 #define ACKEE_WHEEL_UP 0
@@ -479,6 +507,90 @@
 
 // The first minor version with the wall clock ([`AckeeApi::clock_now`], ADR 0153).
 #define ACKEE_CLOCK_MINOR 53
+
+// The first minor version with touch and the phone as a platform (Phase 100A20, ADR 0135):
+// [`AckeeApi::touch_count`] to [`AckeeApi::app_lifecycle_state`], gesture bindings
+// ([`ACKEE_BINDING_GESTURE`]) and [`ACKEE_INPUT_DEVICE_TOUCH`]. Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_MOBILE_MINOR 54
+
+// [`AckeeApi::orientation`]: held upright.
+#define ACKEE_ORIENTATION_PORTRAIT 0
+
+// Upside down.
+#define ACKEE_ORIENTATION_PORTRAIT_UPSIDE_DOWN 1
+
+// Turned anticlockwise from upright: the top of the device on the left.
+#define ACKEE_ORIENTATION_LANDSCAPE_LEFT 2
+
+// Turned clockwise: the top of the device on the right.
+#define ACKEE_ORIENTATION_LANDSCAPE_RIGHT 3
+
+// [`AckeeApi::set_orientation`]: any way up the game allows.
+#define ACKEE_ORIENTATION_LOCK_FREE 0
+
+// Upright (or upside down where the device turns that way).
+#define ACKEE_ORIENTATION_LOCK_PORTRAIT 1
+
+// Either landscape.
+#define ACKEE_ORIENTATION_LOCK_LANDSCAPE 2
+
+// [`AckeeApi::sensor_read`]: acceleration in metres a second squared, gravity included, in the
+// device's frame (x right, y up, z out of the screen).
+#define ACKEE_SENSOR_ACCELEROMETER 0
+
+// Turn rates in radians a second, in the same frame.
+#define ACKEE_SENSOR_GYROSCOPE 1
+
+// [`AckeeApi::haptic_play`]: a light, medium or heavy impact.
+#define ACKEE_HAPTIC_LIGHT 0
+
+#define ACKEE_HAPTIC_MEDIUM 1
+
+#define ACKEE_HAPTIC_HEAVY 2
+
+// A notification's success, warning or error pattern.
+#define ACKEE_HAPTIC_SUCCESS 3
+
+#define ACKEE_HAPTIC_WARNING 4
+
+#define ACKEE_HAPTIC_ERROR 5
+
+// The tick of a selection changing (a picker's wheel).
+#define ACKEE_HAPTIC_SELECTION 6
+
+// [`AckeeApi::permission_request`]: the microphone (voice chat, recording).
+#define ACKEE_PERMISSION_MICROPHONE 0
+
+#define ACKEE_PERMISSION_CAMERA 1
+
+#define ACKEE_PERMISSION_NOTIFICATIONS 2
+
+// A permission's state: the player has not been asked.
+#define ACKEE_PERMISSION_NOT_ASKED 0
+
+// The system's prompt is up; the answer comes on a later frame.
+#define ACKEE_PERMISSION_ASKING 1
+
+#define ACKEE_PERMISSION_GRANTED 2
+
+// The player said no, here or in the system's settings: the game is not asked again.
+#define ACKEE_PERMISSION_DENIED 3
+
+// Not the player's to give (parental controls, a managed device).
+#define ACKEE_PERMISSION_RESTRICTED 4
+
+// No such thing on the device, or `[permissions]` in `ackee.toml` gives no reason for it.
+#define ACKEE_PERMISSION_UNAVAILABLE 5
+
+// [`AckeeApi::app_lifecycle_state`]: in front, and taking input.
+#define ACKEE_LIFECYCLE_ACTIVE 0
+
+// On screen but not taking input (a call, the app switcher, a system sheet over it).
+#define ACKEE_LIFECYCLE_INACTIVE 1
+
+// Off screen: drawing nothing, its sound stopped, its state saved.
+#define ACKEE_LIFECYCLE_BACKGROUND 2
 
 // [`AckeeNavLink::flags`]: the link can be taken from its end to its start as well.
 #define ACKEE_NAV_LINK_BIDIRECTIONAL 1
@@ -1397,6 +1509,10 @@
 // [`AckeeApi::last_input_device`]: a gamepad.
 #define ACKEE_INPUT_DEVICE_GAMEPAD 1
 
+// [`AckeeApi::last_input_device`]: a touchscreen (ABI 1.54; an older host answers the keyboard
+// and mouse).
+#define ACKEE_INPUT_DEVICE_TOUCH 2
+
 #define ACKEE_ALIGN_LEFT 0
 
 #define ACKEE_ALIGN_CENTER 1
@@ -1639,6 +1755,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.52 laid it out, which is where the 1.53 entries begin.
 #define ACKEE_API_1_52_SIZE 4688
+
+// The size of [`AckeeApi`] as ABI 1.53 laid it out, which is where the 1.54 entries begin.
+#define ACKEE_API_1_53_SIZE 4712
 
 typedef int32_t AckeeStatus;
 
@@ -2526,6 +2645,40 @@ typedef struct {
     // `ACKEE_CLOCK_SIMULATED`.
     uint32_t flags;
 } AckeeClock;
+
+// A finger on the screen ([`AckeeApi::touch`], ABI 1.54), in UI units.
+typedef struct {
+    // Unique while the finger is down.
+    uint64_t id;
+    AckeeVec2 position;
+    // Where it touched down.
+    AckeeVec2 start;
+    // 0 to 1 where the screen measures it; -1 where it does not.
+    float pressure;
+    uint32_t reserved;
+} AckeeTouch;
+
+// A gesture recognized this frame ([`AckeeApi::gesture_next`], ABI 1.54), in UI units.
+typedef struct {
+    // `ACKEE_GESTURE_*`.
+    uint32_t kind;
+    // A tap's, double tap's or long press's place; a swipe's start; a pinch's or rotation's
+    // centre.
+    AckeeVec2 position;
+    // A swipe's direction, a unit vector; zero for the others.
+    AckeeVec2 direction;
+    // A swipe's length in UI units; a pinch's scale since the last report (above 1 apart); a
+    // rotation's angle in radians, clockwise on screen; zero for the others.
+    float value;
+} AckeeGesture;
+
+// Insets from each edge of the screen ([`AckeeApi::safe_area`], ABI 1.54), in UI units.
+typedef struct {
+    float left;
+    float top;
+    float right;
+    float bottom;
+} AckeeInsets;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5500,6 +5653,40 @@ typedef struct {
     // not take real time, and in a replay, the answer is one that repeats
     // ([`ACKEE_CLOCK_SIMULATED`]). False, leaving `out` alone, for a null `out`.
     bool (*clock_now)(void *host, AckeeClock *out);
+    // The fingers on the screen this frame.
+    uint32_t (*touch_count)(void *host);
+    // The `index`th finger down, in the order they touched. False, leaving `out` alone, past
+    // the last one.
+    bool (*touch)(void *host, uint32_t index, AckeeTouch *out);
+    // The `index`th gesture recognized this frame: call with 0, 1, 2 and so on until it answers
+    // false. Gestures are timed by the frame clock, so a replay recognizes the same ones.
+    bool (*gesture_next)(void *host, uint32_t index, AckeeGesture *out);
+    // The part of the screen the notch, the rounded corners and the home indicator leave, as
+    // insets from each edge in UI units; all zero on a screen without them. False, leaving
+    // `out` alone, for a null `out`.
+    bool (*safe_area)(void *host, AckeeInsets *out);
+    // Which way up the device is held (`ACKEE_ORIENTATION_*`); on a desktop, landscape left
+    // for a window at least as wide as it is tall and portrait otherwise.
+    uint32_t (*orientation)(void *host);
+    // Restricts the ways the game turns to (`ACKEE_ORIENTATION_LOCK_*`), within what
+    // `[ios] orientation` allows. False for a lock there is not.
+    bool (*set_orientation)(void *host, uint32_t lock);
+    // A motion sensor of the device itself (`ACKEE_SENSOR_*`; a pad's are
+    // [`AckeeApi::pad_motion`]'s). False, leaving `out` alone, where the device has none.
+    bool (*sensor_read)(void *host, uint32_t sensor, AckeeVec3 *out);
+    // Plays a haptic (`ACKEE_HAPTIC_*`) on the device at `intensity` 0 to 1. False where the
+    // device has no haptics, which is every desktop: a pad's are [`AckeeApi::pad_haptic`]'s.
+    bool (*haptic_play)(void *host, uint32_t kind, float intensity);
+    // Asks for a permission (`ACKEE_PERMISSION_*` of the kinds), putting up the system's
+    // prompt only if the player has never been asked, and returns where it stands
+    // (`ACKEE_PERMISSION_*` of the states). Asking again after a refusal answers
+    // `ACKEE_PERMISSION_DENIED` without a prompt. On a desktop everything is granted.
+    uint32_t (*permission_request)(void *host, uint32_t permission);
+    // Where a permission stands, without asking.
+    uint32_t (*permission_state)(void *host, uint32_t permission);
+    // Whether the app is in front (`ACKEE_LIFECYCLE_*`). A phone's game pauses itself when
+    // inactive; in the background it is drawing nothing and has been saved.
+    uint32_t (*app_lifecycle_state)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

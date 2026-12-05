@@ -43,6 +43,7 @@ mod api_instruments;
 mod api_latency;
 mod api_media;
 mod api_mix_desk;
+mod api_mobile;
 mod api_nav;
 mod api_net;
 mod api_online;

@@ -42,17 +42,29 @@ impl Binding {
         Some(binding)
     }
 
-    /// The binding as the menus show it.
+    /// The binding as the preferences keep it: "Ctrl+Shift+G" on every platform, so a
+    /// preferences file moves between a Mac and a PC unchanged.
     pub fn text(&self) -> String {
+        self.written(false)
+    }
+
+    /// The binding as the menus and the palette show it: the words the platform's own
+    /// applications use, so "Cmd+Shift+G" and "Option+Q" on macOS, where the Command key is
+    /// the one [`Binding::pressed`] reads.
+    pub fn label(&self) -> String {
+        self.written(cfg!(target_os = "macos"))
+    }
+
+    fn written(&self, mac: bool) -> String {
         let mut text = String::new();
         if self.ctrl {
-            text.push_str("Ctrl+");
+            text.push_str(if mac { "Cmd+" } else { "Ctrl+" });
         }
         if self.shift {
             text.push_str("Shift+");
         }
         if self.alt {
-            text.push_str("Alt+");
+            text.push_str(if mac { "Option+" } else { "Alt+" });
         }
         text.push_str(match self.key {
             Key::Delete => "Del",
@@ -100,9 +112,20 @@ pub fn binding(keys: &BTreeMap<String, String>, command: Command) -> Option<Bind
     }
 }
 
-/// What a command's shortcut says, for a menu or the palette ("" without one).
+/// A shortcut written as the preferences write it ("Ctrl+Shift+P"), in the platform's words for
+/// a menu, a hint or a tooltip: "Cmd+Shift+P" on macOS.
+pub fn label(text: &str) -> String {
+    Binding::parse(text)
+        .map(|b| b.label())
+        .unwrap_or_else(|| text.to_owned())
+}
+
+/// What a command's shortcut says, for a menu or the palette ("" without one), in the
+/// platform's words (see [`Binding::label`]).
 pub fn shown(keys: &BTreeMap<String, String>, command: Command) -> String {
-    binding(keys, command).map(|b| b.text()).unwrap_or_default()
+    binding(keys, command)
+        .map(|b| b.label())
+        .unwrap_or_default()
 }
 
 /// Every command with a binding, the ones with more modifiers first (so Ctrl+Shift+G is
@@ -183,12 +206,30 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_shows_command_and_option_but_keeps_ctrl_in_the_preferences() {
+        let binding = Binding::parse("Ctrl+Shift+Alt+G").unwrap();
+        assert_eq!(binding.written(true), "Cmd+Shift+Option+G");
+        assert_eq!(binding.written(false), "Ctrl+Shift+Alt+G");
+        assert_eq!(binding.text(), "Ctrl+Shift+Alt+G");
+        // What a Mac shows reads back as the same binding.
+        assert_eq!(Binding::parse(&binding.written(true)), Some(binding));
+        let expected = if cfg!(target_os = "macos") {
+            "Cmd+Shift+Option+G"
+        } else {
+            "Ctrl+Shift+Alt+G"
+        };
+        assert_eq!(binding.label(), expected);
+    }
+
+    #[test]
     fn a_key_given_to_one_command_is_taken_from_another() {
         let mut keys = BTreeMap::new();
-        assert_eq!(shown(&keys, Command::Group), "Ctrl+G");
+        let ctrl_g = Binding::parse("Ctrl+G").unwrap().label();
+        assert_eq!(shown(&keys, Command::Group), ctrl_g);
         let taken = assign(&mut keys, Command::Measure, Binding::parse("Ctrl+G"));
         assert_eq!(taken, ["Group Selection"]);
-        assert_eq!(shown(&keys, Command::Measure), "Ctrl+G");
+        assert_eq!(keys["Measure Tool"], "Ctrl+G");
+        assert_eq!(shown(&keys, Command::Measure), ctrl_g);
         assert_eq!(shown(&keys, Command::Group), "");
         // Back to the default is no override at all.
         assign(&mut keys, Command::Measure, Binding::parse("M"));

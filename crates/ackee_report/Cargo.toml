@@ -14,11 +14,14 @@ ackee_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-# A process that faults is reported by a second one (`native.rs`); the web has neither.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# A process that faults is reported by a second one (`native.rs`); the web has neither, and
+# iOS lets an app start no other process (Phase 100A7): Apple's own crash logs cover it there.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios")))'.dependencies]
 crash-handler.workspace = true
 minidumper.workspace = true
+
 # Sending reports (Phase 29c); the editor's library already brings it in.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = "3.4"
 
 [dev-dependencies]

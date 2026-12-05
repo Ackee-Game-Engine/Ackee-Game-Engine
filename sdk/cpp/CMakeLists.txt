@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.28)
 
+# The oldest macOS Ackee runs on (ackee_project::MACOS_MINIMUM). It has to be set before
+# project(); other platforms ignore it.
+if(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET AND NOT DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "26.0" CACHE STRING "Oldest macOS the build runs on")
+endif()
+
 project(ackee_sdk VERSION 0.1.0 LANGUAGES CXX)
 
 option(ACKEE_USE_MODULES "Build the `ackee` C++20 named module (requires Ninja or Visual Studio 17.8+)" OFF)

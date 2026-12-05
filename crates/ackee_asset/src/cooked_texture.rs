@@ -35,6 +35,56 @@ pub enum TextureEncoding {
     Bc1,
     /// BC4: one channel, red, half a byte per texel (Phase 75a). Sampled as (r, 0, 0, 1).
     Bc4,
+    /// ASTC in 4×4 blocks, 1 byte per texel: what BC7 and BC5 become for phones and tablets
+    /// (Phase 100A11).
+    Astc4x4,
+    /// ASTC in 8×8 blocks, a quarter of a byte per texel: what BC1 and BC4 become for phones
+    /// and tablets, where the texture keeps [`BC1_MIN_PSNR`] in it.
+    Astc8x8,
+}
+
+/// What the cook compresses material textures into: nothing, the desktop's BC formats, or the
+/// ASTC of phones and tablets (Phase 100A11). `true` and `false` are BC and nothing, as the
+/// cook's `compress` flag always was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextureTarget {
+    Uncompressed,
+    #[default]
+    Bc,
+    Astc,
+}
+
+impl From<bool> for TextureTarget {
+    fn from(compress: bool) -> Self {
+        if compress {
+            Self::Bc
+        } else {
+            Self::Uncompressed
+        }
+    }
+}
+
+impl TextureTarget {
+    pub fn compresses(self) -> bool {
+        self != Self::Uncompressed
+    }
+
+    /// The encoding a texture planned in BC gets on this target, at the size it starts at.
+    /// ASTC has no high dynamic range form in the LDR profile phones all have, so BC6H's
+    /// pictures stay half floats there; 8×8 blocks need a size in whole 8×8 blocks.
+    pub fn apply(self, encoding: TextureEncoding, width: u32, height: u32) -> TextureEncoding {
+        if self != Self::Astc {
+            return encoding;
+        }
+        let eights = width.is_multiple_of(8) && height.is_multiple_of(8);
+        match encoding {
+            TextureEncoding::Bc7 | TextureEncoding::Bc5 => TextureEncoding::Astc4x4,
+            TextureEncoding::Bc1 | TextureEncoding::Bc4 if eights => TextureEncoding::Astc8x8,
+            TextureEncoding::Bc1 | TextureEncoding::Bc4 => TextureEncoding::Astc4x4,
+            TextureEncoding::Bc6h => TextureEncoding::Rgba16f,
+            other => other,
+        }
+    }
 }
 
 impl TextureEncoding {
@@ -46,7 +96,33 @@ impl TextureEncoding {
             Self::Bc6h => Some(CompressionVariant::BC6H(BC6HSettings::basic())),
             Self::Bc1 => Some(CompressionVariant::BC1),
             Self::Bc4 => Some(CompressionVariant::BC4),
+            Self::Astc4x4 | Self::Astc8x8 => None,
         }
+    }
+
+    /// The ASTC block size, for the ASTC encodings.
+    pub fn astc_block(self) -> Option<crate::astc::AstcBlock> {
+        match self {
+            Self::Astc4x4 => Some(crate::astc::AstcBlock::B4X4),
+            Self::Astc8x8 => Some(crate::astc::AstcBlock::B8X8),
+            _ => None,
+        }
+    }
+
+    /// The side of a block in texels: 1 for the uncompressed encodings. A block-compressed
+    /// texture's size must be whole blocks.
+    pub fn block_size(self) -> u32 {
+        match (self.astc_block(), self.variant()) {
+            (Some(block), _) => block.width,
+            (None, Some(_)) => 4,
+            (None, None) => 1,
+        }
+    }
+
+    /// Whether a `width` × `height` level is whole blocks of this encoding.
+    pub fn whole_blocks(self, width: u32, height: u32) -> bool {
+        let side = self.block_size();
+        width.is_multiple_of(side) && height.is_multiple_of(side)
     }
 
     /// The name settings files, reports and the texture viewer use.
@@ -59,12 +135,14 @@ impl TextureEncoding {
             Self::Rgba16f => "RGBA16F",
             Self::Bc1 => "BC1",
             Self::Bc4 => "BC4",
+            Self::Astc4x4 => "ASTC 4x4",
+            Self::Astc8x8 => "ASTC 8x8",
         }
     }
 
     /// Whether the levels are stored in 4×4 blocks.
     pub fn is_block_compressed(self) -> bool {
-        self.variant().is_some()
+        self.variant().is_some() || self.astc_block().is_some()
     }
 
     /// Whether the texels are floating point: linear light that may go above one.
@@ -75,6 +153,9 @@ impl TextureEncoding {
     /// The stored size of a `width` × `height` level. Block-compressed levels cover whole
     /// 4×4 blocks.
     pub fn level_bytes(self, width: u32, height: u32) -> usize {
+        if let Some(block) = self.astc_block() {
+            return block.level_bytes(width, height);
+        }
         match self.variant() {
             None if self == Self::Rgba16f => width as usize * height as usize * 8,
             None => width as usize * height as usize * 4,
@@ -169,8 +250,13 @@ impl std::fmt::Debug for CookedTexture {
 
 impl CookedTexture {
     /// Builds the mip chain for `usage` and encodes every level.
-    pub fn cook(image: &ImageData, usage: TextureUsage, compress: bool) -> Self {
-        let encoding = usage.encoding(image.width, image.height, compress);
+    pub fn cook(image: &ImageData, usage: TextureUsage, target: impl Into<TextureTarget>) -> Self {
+        let target = target.into();
+        let encoding = target.apply(
+            usage.encoding(image.width, image.height, target.compresses()),
+            image.width,
+            image.height,
+        );
         let levels = image
             .mip_chain(usage.color_space())
             .iter()
@@ -196,12 +282,12 @@ impl CookedTexture {
         source: &SourceImage,
         usage: TextureUsage,
         processing: &TextureProcessing,
-        compress: bool,
+        target: impl Into<TextureTarget>,
     ) -> Self {
         let source = remapped(source, processing);
         let source = source.as_ref();
         let (skip, (width, height), planned, space) =
-            Self::plan(source, usage, processing, compress);
+            Self::plan(source, usage, processing, target.into());
         let options = mip_options(usage, processing, planned.encoding);
         let mut encoding = planned.encoding;
         let levels = if !source.is_high_precision() && !encoding.is_float() {
@@ -238,11 +324,13 @@ impl CookedTexture {
     /// box-filtered mip chain down to 1×1, as BC6H when `compress` asks and the size is whole
     /// blocks, or half floats. Negative values are clamped to zero, which is all BC6H's
     /// unsigned form holds; alpha is one.
-    pub fn cook_float(width: u32, height: u32, texels: Vec<[f32; 4]>, compress: bool) -> Self {
-        let encoding = match compress && width.is_multiple_of(4) && height.is_multiple_of(4) {
-            true => TextureEncoding::Bc6h,
-            false => TextureEncoding::Rgba16f,
-        };
+    pub fn cook_float(
+        width: u32,
+        height: u32,
+        texels: Vec<[f32; 4]>,
+        target: impl Into<TextureTarget>,
+    ) -> Self {
+        let encoding = float_encoding(target.into(), width, height);
         let top = FloatLevel {
             width,
             height,
@@ -269,12 +357,9 @@ impl CookedTexture {
         width: u32,
         height: u32,
         texels: Vec<[f32; 4]>,
-        compress: bool,
+        target: impl Into<TextureTarget>,
     ) -> Result<Self, String> {
-        let encoding = match compress && width.is_multiple_of(4) && height.is_multiple_of(4) {
-            true => TextureEncoding::Bc6h,
-            false => TextureEncoding::Rgba16f,
-        };
+        let encoding = float_encoding(target.into(), width, height);
         let top = FloatLevel {
             width,
             height,
@@ -312,17 +397,39 @@ impl CookedTexture {
         source: &SourceImage,
         usage: TextureUsage,
         processing: &TextureProcessing,
-        compress: bool,
+        target: TextureTarget,
     ) -> (usize, (u32, u32), Planned, ColorSpace) {
         let skip = levels_over(source.width, source.height, processing.max_size);
         let (width, height) = mip_size(source.width, source.height, skip);
-        let planned = choose_encoding(source, usage, processing, (width, height), compress);
+        let planned = choose_encoding(
+            source,
+            usage,
+            processing,
+            (width, height),
+            target.compresses(),
+        );
         // BC5 and BC4 have no sRGB form, and two channels (or one) are never a colour: a map
         // sent to either is data.
         let space = match (processing.color_space, planned.encoding) {
             (Some(space), _) => space,
             (None, TextureEncoding::Bc5 | TextureEncoding::Bc4) => ColorSpace::Linear,
             (None, _) => usage.color_space(),
+        };
+        // Planned in BC, then moved to the target's formats, trial and fallback alike.
+        let planned = Planned {
+            encoding: target.apply(planned.encoding, width, height),
+            fallback: planned
+                .fallback
+                .map(|fallback| target.apply(fallback, width, height)),
+        };
+        // ASTC's 8×8 for a red-only map is on trial too: it has no one-channel form as BC4
+        // does, so it keeps the texture only where it holds it.
+        let planned = match (target, planned.encoding, planned.fallback) {
+            (TextureTarget::Astc, TextureEncoding::Astc8x8, None) => Planned {
+                encoding: TextureEncoding::Astc8x8,
+                fallback: Some(TextureEncoding::Astc4x4),
+            },
+            _ => planned,
         };
         (skip, (width, height), planned, space)
     }
@@ -334,11 +441,11 @@ impl CookedTexture {
         source: &SourceImage,
         usage: TextureUsage,
         processing: &TextureProcessing,
-        compress: bool,
+        target: impl Into<TextureTarget>,
     ) -> Result<Self, String> {
         let source = remapped(source, processing);
         let (skip, (width, height), planned, space) =
-            Self::plan(&source, usage, processing, compress);
+            Self::plan(&source, usage, processing, target.into());
         let options = mip_options(usage, processing, planned.encoding);
         let mut encoding = planned.encoding;
         let levels = if !source.is_high_precision() && !encoding.is_float() {
@@ -387,19 +494,20 @@ impl CookedTexture {
         source: &SourceImage,
         usage: TextureUsage,
         processing: &TextureProcessing,
-        compress: bool,
+        target: impl Into<TextureTarget>,
         device: ToolDevice,
         verify: bool,
     ) -> Result<(Self, Ran), String> {
-        let cpu = || Self::cook_source(source, usage, processing, compress);
+        let target = target.into();
+        let cpu = || Self::cook_source(source, usage, processing, target);
         if device == ToolDevice::Cpu && !verify {
             return Ok((cpu(), Ran::Cpu { reason: None }));
         }
-        let encoding = Self::plan(&remapped(source, processing), usage, processing, compress)
+        let encoding = Self::plan(&remapped(source, processing), usage, processing, target)
             .2
             .encoding;
         let gpu =
-            |jobs: &mut GpuJobs| Self::cook_source_gpu(jobs, source, usage, processing, compress);
+            |jobs: &mut GpuJobs| Self::cook_source_gpu(jobs, source, usage, processing, target);
         let equivalence = match encoding.is_block_compressed() {
             true => Equivalence::Within(GPU_BLOCK_PSNR),
             false => Equivalence::Identical,
@@ -502,7 +610,7 @@ impl CookedTexture {
             return Cow::Borrowed(self);
         }
         let (width, height) = self.level_size(skip);
-        let whole_blocks = width.is_multiple_of(4) && height.is_multiple_of(4);
+        let whole_blocks = self.encoding.whole_blocks(width, height);
         let (encoding, levels) = match (self.encoding.is_block_compressed(), whole_blocks) {
             (true, false) if self.encoding.is_float() => (
                 TextureEncoding::Rgba16f,
@@ -544,6 +652,13 @@ impl CookedTexture {
                 texels,
             }
             .to_rgba8(ColorSpace::Srgb);
+        }
+        if let Some(block) = self.encoding.astc_block() {
+            return ImageData {
+                width,
+                height,
+                rgba8: crate::astc::decode_level(data, width, height, block, false),
+            };
         }
         let Some(variant) = self.encoding.variant() else {
             return ImageData {
@@ -647,10 +762,11 @@ impl CookedTexture {
         if self.width == 0 || self.height == 0 {
             return Err("texture has no texels".into());
         }
-        if self.encoding.is_block_compressed()
-            && (!self.width.is_multiple_of(4) || !self.height.is_multiple_of(4))
-        {
-            return Err("block-compressed texture size is not a multiple of 4".into());
+        if !self.encoding.whole_blocks(self.width, self.height) {
+            return Err(format!(
+                "block-compressed texture size is not a multiple of {}",
+                self.encoding.block_size()
+            ));
         }
         let expected = crate::mip_level_count(self.width, self.height) as usize;
         if self.levels.len() != expected {
@@ -671,6 +787,9 @@ impl CookedTexture {
 
 /// Encodes one level, padding it to whole blocks by repeating the last row and column.
 fn encode_level(level: &ImageData, encoding: TextureEncoding) -> Vec<u8> {
+    if let Some(block) = encoding.astc_block() {
+        return encode_astc_level(level, block);
+    }
     let Some(variant) = encoding.variant() else {
         return level.rgba8.clone();
     };
@@ -685,6 +804,19 @@ fn encode_level(level: &ImageData, encoding: TextureEncoding) -> Vec<u8> {
         width * 4,
     );
     blocks
+}
+
+/// An ASTC level, its rows of blocks encoded on the engine's workers. Blocks are encoded
+/// alone, so the bytes are the same at any thread count.
+fn encode_astc_level(level: &ImageData, block: crate::astc::AstcBlock) -> Vec<u8> {
+    // Bands of eight rows of blocks: the last band's partial blocks repeat its edge, which is
+    // the level's own edge.
+    let row = level.width as usize * 4;
+    ackee_core::tasks::par_chunks(&level.rgba8, row * block.height as usize * 8, |_, band| {
+        let rows = (band.len() / row) as u32;
+        crate::astc::encode_level(band, level.width, rows, block, false)
+    })
+    .concat()
 }
 
 /// A level padded to whole blocks by repeating its last row and column.
@@ -776,6 +908,10 @@ fn encode_level_on(
     level: &ImageData,
     encoding: TextureEncoding,
 ) -> Result<Vec<u8>, String> {
+    // ASTC has no GPU encoder here: its blocks are the CPU's, on the workers.
+    if encoding.astc_block().is_some() {
+        return Ok(encode_level(level, encoding));
+    }
     let Some(variant) = encoding.variant() else {
         return Ok(level.rgba8.clone());
     };
@@ -821,6 +957,15 @@ fn remapped<'a>(source: &'a SourceImage, processing: &TextureProcessing) -> Cow<
 /// of the same texels, in dB of decoded texels: the two encoders share an algorithm, and the
 /// difference left is their floating point.
 pub const GPU_BLOCK_PSNR: f64 = 45.0;
+
+/// A floating-point texture's encoding on `target`: BC6H on the desktop where the size is whole
+/// blocks, half floats otherwise and on phones.
+fn float_encoding(target: TextureTarget, width: u32, height: u32) -> TextureEncoding {
+    match target == TextureTarget::Bc && width.is_multiple_of(4) && height.is_multiple_of(4) {
+        true => TextureEncoding::Bc6h,
+        false => TextureEncoding::Rgba16f,
+    }
+}
 
 /// How many top levels a `width` × `height` chain loses to fit `max_size` on both sides.
 fn levels_over(width: u32, height: u32, max_size: Option<u32>) -> usize {
@@ -948,7 +1093,7 @@ impl Planned {
     /// The encoding, once the top level the cooked texture starts at is known.
     fn settle(self, top: &ImageData) -> TextureEncoding {
         match self.fallback {
-            Some(fallback) if bc1_psnr(top) < BC1_MIN_PSNR => fallback,
+            Some(fallback) if trial_psnr(top, self.encoding) < BC1_MIN_PSNR => fallback,
             _ => self.encoding,
         }
     }
@@ -956,11 +1101,17 @@ impl Planned {
 
 /// BC1's peak signal-to-noise ratio on `level`'s colour, in dB: infinite when exact.
 pub fn bc1_psnr(level: &ImageData) -> f64 {
-    let blocks = encode_level(level, TextureEncoding::Bc1);
+    trial_psnr(level, TextureEncoding::Bc1)
+}
+
+/// An encoding's peak signal-to-noise ratio on `level`'s colour, in dB: infinite when exact.
+/// The trial a smallest format is kept by (BC1, and ASTC 8×8 on phones).
+pub fn trial_psnr(level: &ImageData, encoding: TextureEncoding) -> f64 {
+    let blocks = encode_level(level, encoding);
     let trial = CookedTexture {
         width: level.width,
         height: level.height,
-        encoding: TextureEncoding::Bc1,
+        encoding,
         levels: vec![blocks],
     };
     let decoded = trial.decode_level(0);
@@ -1087,7 +1238,7 @@ impl StreamedTexture {
         if encoding.is_block_compressed() {
             while streamed > 0 {
                 let (w, h) = mip_size(width, height, streamed);
-                if w.is_multiple_of(4) && h.is_multiple_of(4) {
+                if encoding.whole_blocks(w, h) {
                     break;
                 }
                 streamed -= 1;
@@ -1236,9 +1387,7 @@ impl StreamedTexture {
             }
         }
         let (width, height) = self.level_size(first);
-        if self.encoding.is_block_compressed()
-            && (!width.is_multiple_of(4) || !height.is_multiple_of(4))
-        {
+        if !self.encoding.whole_blocks(width, height) {
             return Err("a block-compressed tail does not start on whole blocks".into());
         }
         Ok(())

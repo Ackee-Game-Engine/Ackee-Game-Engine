@@ -78,6 +78,18 @@ using ackee::AssetState;
 using ackee::Clock;
 using ackee::DateTime;
 using ackee::asset_done;
+// Touch and the phone as a platform (ABI 1.54).
+using ackee::Gesture;
+using ackee::GestureKind;
+using ackee::Haptic;
+using ackee::Insets;
+using ackee::Lifecycle;
+using ackee::Orientation;
+using ackee::OrientationLock;
+using ackee::Permission;
+using ackee::PermissionState;
+using ackee::Sensor;
+using ackee::Touch;
 
 // Positional sounds, fonts and debug lines (ABI 1.22), and easing.
 using ackee::Ease;

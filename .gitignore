@@ -24,6 +24,7 @@ samples/*/saves/
 samples/*/build-release/
 samples/*/dist/
 samples/*/build-static/
+samples/*/build-ios/
 # The editor's per-user project file (graph breakpoints).
 .ackee/
 samples/breachline_assets/level_dev.ron

@@ -958,6 +958,11 @@ fn dither_threshold(pixel: vec2<f32>) -> f32 {
 // both, one keeping `fade` of the pixels and the other the rest, so between them they cover
 // the silhouette exactly once; an appearance override's opacity keeps its share of the cells
 // first (common/appearance.wgsl), turned by the frame's dither phase (`frame.debug.y`).
+//
+// Every entry point asks before it shades and discards after, where it always did. Asked
+// after the shading, an Apple M2's Metal compiler (Phase 100A2) answered as if the draw were
+// not fading at all, some builds and not others: the finer level of a crossover drew whole
+// and the coarser one not at all, in the forward pass and over the pre-pass's depth alike.
 fn lod_keeps(in: VertexOut) -> bool {
     if in.fade >= 1.0 && in.coverage.x <= 0.0 {
         return true;
@@ -972,9 +977,10 @@ fn lod_keeps(in: VertexOut) -> bool {
 
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let colour = shade_lit(in, front_facing, screen_occlusion(in.clip_position));
-    if !lod_keeps(in) {
+    if !keeps {
         discard;
     }
     return colour;
@@ -983,9 +989,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 // Transparent surfaces aren't in the depth pre-pass, so screen-space occlusion doesn't apply.
 @fragment
 fn fs_transparent(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let colour = shade_lit(in, front_facing, 1.0);
-    if !lod_keeps(in) {
+    if !keeps {
         discard;
     }
     return colour;
@@ -995,9 +1002,10 @@ fn fs_transparent(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @
 // control flow).
 @fragment
 fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let color = shade_lit(in, front_facing, screen_occlusion(in.clip_position));
-    if color.a < material.alpha.x || !lod_keeps(in) {
+    if color.a < material.alpha.x || !keeps {
         discard;
     }
     return color;
@@ -1006,6 +1014,7 @@ fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 // Base color plus emissive, without lighting.
 @fragment
 fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     texture_feedback(in.clip_position.xy);
     @if(MATERIAL_GRAPH)
@@ -1025,7 +1034,7 @@ fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     if frame.debug.x != 0u {
         return vec4<f32>(debug_color(in, albedo.rgb, normalize(in.world_normal)), albedo.a);
     }
-    if !lod_keeps(in) {
+    if !keeps {
         discard;
     }
     let tinted = apply_appearance(albedo.rgb, in.appearance);
@@ -1041,9 +1050,10 @@ fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
 @if(EARLY_FEEDBACK)
 @fragment @early_depth_test(force)
 fn fs_main_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let colour = shade_lit(in, front_facing, screen_occlusion(in.clip_position));
-    if !lod_keeps(in) {
+    if !keeps {
         discard;
     }
     return colour;
@@ -1052,9 +1062,10 @@ fn fs_main_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @l
 @if(EARLY_FEEDBACK)
 @fragment @early_depth_test(force)
 fn fs_masked_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let color = shade_lit(in, front_facing, screen_occlusion(in.clip_position));
-    if color.a < material.alpha.x || !lod_keeps(in) {
+    if color.a < material.alpha.x || !keeps {
         discard;
     }
     return color;
@@ -1063,6 +1074,7 @@ fn fs_masked_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> 
 @if(EARLY_FEEDBACK)
 @fragment @early_depth_test(force)
 fn fs_unlit_early(in: VertexOut) -> @location(0) vec4<f32> {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     texture_feedback(in.clip_position.xy);
     @if(MATERIAL_GRAPH)
@@ -1081,7 +1093,7 @@ fn fs_unlit_early(in: VertexOut) -> @location(0) vec4<f32> {
     if frame.debug.x != 0u {
         return vec4<f32>(debug_color(in, albedo.rgb, normalize(in.world_normal)), albedo.a);
     }
-    if !lod_keeps(in) {
+    if !keeps {
         discard;
     }
     let tinted = apply_appearance(albedo.rgb, in.appearance);
@@ -1241,9 +1253,10 @@ fn unlit_inputs(in: VertexOut) -> GBufferOut {
 @if(DEFERRED)
 @fragment
 fn fs_gbuffer(in: VertexOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let inputs = surface_inputs(in, front_facing);
-    if !lod_keeps(in) {
+    if !keeps {
         discard;
     }
     return gbuffer_out(inputs.surface, inputs.emissive);
@@ -1252,9 +1265,10 @@ fn fs_gbuffer(in: VertexOut, @builtin(front_facing) front_facing: bool) -> GBuff
 @if(DEFERRED)
 @fragment
 fn fs_gbuffer_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let inputs = surface_inputs(in, front_facing);
-    if inputs.alpha < material.alpha.x || !lod_keeps(in) {
+    if inputs.alpha < material.alpha.x || !keeps {
         discard;
     }
     return gbuffer_out(inputs.surface, inputs.emissive);
@@ -1263,9 +1277,10 @@ fn fs_gbuffer_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -
 @if(DEFERRED)
 @fragment
 fn fs_gbuffer_unlit(in: VertexOut) -> GBufferOut {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let out = unlit_inputs(in);
-    if !lod_keeps(in) {
+    if !keeps {
         discard;
     }
     return out;
@@ -1276,9 +1291,10 @@ fn fs_gbuffer_unlit(in: VertexOut) -> GBufferOut {
 @if(DEFERRED && EARLY_FEEDBACK)
 @fragment @early_depth_test(force)
 fn fs_gbuffer_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let inputs = surface_inputs(in, front_facing);
-    if !lod_keeps(in) {
+    if !keeps {
         discard;
     }
     return gbuffer_out(inputs.surface, inputs.emissive);
@@ -1287,9 +1303,10 @@ fn fs_gbuffer_early(in: VertexOut, @builtin(front_facing) front_facing: bool) ->
 @if(DEFERRED && EARLY_FEEDBACK)
 @fragment @early_depth_test(force)
 fn fs_gbuffer_masked_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let inputs = surface_inputs(in, front_facing);
-    if inputs.alpha < material.alpha.x || !lod_keeps(in) {
+    if inputs.alpha < material.alpha.x || !keeps {
         discard;
     }
     return gbuffer_out(inputs.surface, inputs.emissive);
@@ -1298,9 +1315,10 @@ fn fs_gbuffer_masked_early(in: VertexOut, @builtin(front_facing) front_facing: b
 @if(DEFERRED && EARLY_FEEDBACK)
 @fragment @early_depth_test(force)
 fn fs_gbuffer_unlit_early(in: VertexOut) -> GBufferOut {
+    let keeps = lod_keeps(in);
     material_screen_gradients(in.uv, in.uv1);
     let out = unlit_inputs(in);
-    if !lod_keeps(in) {
+    if !keeps {
         discard;
     }
     return out;

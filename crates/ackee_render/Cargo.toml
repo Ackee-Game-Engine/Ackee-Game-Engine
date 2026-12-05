@@ -41,6 +41,10 @@ pollster.workspace = true
 tracing.workspace = true
 wgpu.workspace = true
 
+# The device table, `devices.ron` (Phase 100A9).
+ron.workspace = true
+serde.workspace = true
+
 # RTX Mega Geometry (ADR 0063) reaches NVIDIA's cluster acceleration structures through raw
 # Vulkan under wgpu-hal. The same `ash` wgpu-hal 30 builds (MIT or Apache-2.0), so it adds
 # nothing to the build; Windows only, as the DLSS path is.

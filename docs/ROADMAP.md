@@ -4991,7 +4991,7 @@ The numbers 101 to 105 are retired and not reused, so a note, commit or pull req
 - The 2D showcase (99g) joins 100A27's and 100B14's samples when Phase 99 lands; the platformer's pixel-perfect scaling (100A7) needs Phase 98's camera, and until then uses whole-number scaling of its own.
 - Recording the microphone (Phase 95) uses the permissions of 100A19 when it lands.
 
-**The minimum OS versions** are those decided on 2026-11-11: Android 10 (API 29), targeting API 36; iOS 16 and iPadOS 16. macOS 13 (Ventura) is proposed as the desktop minimum, to be confirmed by the owner when Part A starts.
+**The minimum OS versions** are those decided on 2026-11-11: Android 10 (API 29), targeting API 36; iOS 16 and iPadOS 16. macOS 26 is the desktop minimum (the owner, 2026-12-03, replacing the proposed macOS 13): `ackee_project::MACOS_MINIMUM`, set as the deployment target of every Mac build and written into a packaged `.app`.
 
 ### Part A: macOS, iOS and iPadOS (100A)
 Ackee follows Unreal and Unity: everything up to the Xcode project is made on Windows, and compiling and signing run on a Mac reached over SSH or on a cloud macOS runner. Apple requires macOS and Xcode to compile and sign, and since 28 April 2026 uploads must be built with Xcode 26 and the iOS 26 SDK.
@@ -5122,6 +5122,11 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - simulated thermal events step resolution and preset down and back with hysteresis;
     - pacing holds 16.67 ms (60 fps) or 33.3 ms (30 fps) frames without bunching on the iPhone 14.
+  - *As built so far:*
+    - **Frame pacing** (`ackee_platform::display_link`, `ackee_engine::frame_pacing`). A limit below the display's rate starts each frame on a `CADisplayLink`'s tick: the link runs on its own thread, from the window's `NSView` on macOS 14 and later and from `CADisplayLink` on iOS, and is asked for the limit's rate through `preferredFrameRateRange`. The clock keeps the limit where the link cannot: no link, a hidden window, a limit that is not a whole number of ticks, or the driver's low latency mode.
+    - **Even frames on screen.** On Metal each frame is presented to stay up the limit's interval less half a refresh (`presentDrawable:afterMinimumDuration:`, a wgpu-hal patch, third_party/PATCHES.md 11). On the M2 at 60 Hz, the link alone left 30 fps frames in pairs of one and three refreshes (79% even). With the minimum, 98.5% were even with the link and 100% with the clock. At 60 fps, 99.5% were one refresh each (`docs/perf.md`, *Frame pacing on the Mac*).
+    - **Heat and battery** on macOS and iOS: the thermal state and Low Power Mode step the resolution ceiling and the frame rate down and back (`docs/book/src/mobile.md`).
+    - **Still to do:** the iPhone 14 run of the pacing test, and the preset steps, which are logged but not applied.
 
 - [ ] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
   - Pipelines used by a level are recorded on a test run and compiled at load (wgpu's pipeline cache where the backend has one), so the first explosion does not hitch.
@@ -6439,11 +6444,11 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 98 | 2D worlds and cameras (ADR 0131, planned) | Rule tiles, data layers, LDtk/Tiled import, the 2D camera and pixel-perfect mode. |
 | 99 | 2D rendering, effects and light (ADR 0132, planned) | Sprite materials, effect layers, the 2D distance field, 2D particles, radiance-cascade GI. |
 | 100B | Android builds (ADR 0133, planned) | Android: one static library, GameActivity, Gradle, signing, lifecycle, ARM parity. |
-| 100A/100B | Mobile rendering and the cook (ADR 0134, planned) | Mobile presets, tile-friendly passes, ASTC/ETC2 in a pure-Rust cook, pacing and heat. |
-| 100A/100B | Touch and the phone as a platform (ADR 0135, planned) | Touch, on-screen controls, safe areas, sensors, permissions. |
+| 100A/100B | Mobile rendering and the cook ([ADR 0134](adr/0134-astc-in-the-cook.md), ASTC; the rest planned) | Mobile presets, tile-friendly passes, ASTC/ETC2 in a pure-Rust cook, pacing and heat. |
+| 100A/100B | Touch and the phone as a platform ([ADR 0135](adr/0135-touch-and-the-phone.md)) | Touch, on-screen controls, safe areas, sensors, permissions. |
 | 100A/100B | The dev loop on a device (ADR 0136, planned) | Live link, Android native hot reload, on-device profiling. |
 | 100A | macOS, iOS and iPadOS (ADR 0137, planned) | The macOS runtime and `.app`, iOS and iPadOS through remote Mac builds (a small Mac as the reference), Metal verification, App Store rules. |
-| 100A/100B | Store readiness (ADR 0138, planned) | Store shims, app assets, parity and budgets on devices. |
+| 100A/100B | Store readiness ([ADR 0138](adr/0138-store-readiness.md)) | Store shims, app assets, parity and budgets on devices. |
 | 106 | Motion from intent (ADR 0139, planned) | Intent prediction on the controller's model, self-preparing motion sets and coverage, adaptation for small sets, the Locomotion node, the open schema. |
 | 107 | Video playback (ADR 0140, planned) | Video: free formats only, a video as a texture, the sound clock, position as game state. |
 | 108 | Photo mode and a benchmark (ADR 0141, planned) | Photo mode's rules, the benchmark's report, first-run settings. |

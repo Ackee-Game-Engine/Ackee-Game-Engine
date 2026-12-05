@@ -233,6 +233,8 @@ pub enum InputDevice {
     #[default]
     KeyboardMouse,
     Gamepad,
+    /// A touchscreen (Phase 100A14): fingers, gestures and on-screen controls.
+    Touch,
 }
 
 /// How raw pad values become the ones gameplay reads.

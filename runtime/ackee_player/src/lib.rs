@@ -59,7 +59,7 @@ use std::process::ExitCode;
 use ackee_engine::platform::DynamicResolutionConfig;
 use ackee_engine::prelude::*;
 use ackee_engine::vfs;
-use ackee_project::game_file::{GAME_FILE, GameFile};
+use ackee_project::game_file::GameFile;
 use ackee_project::user_dirs::{user_cache_dir, user_save_dir};
 
 pub use ackee_engine::script_host::ffi;
@@ -76,7 +76,7 @@ pub struct StaticModule {
 }
 
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
-                     [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
+                     [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] [--record-pipelines] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
                      [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--splash KEY=VALUE,...] [--window-icon FILE] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
@@ -146,6 +146,9 @@ struct Args {
     sequence: Option<String>,
     record: Option<PathBuf>,
     report: Option<PathBuf>,
+    /// `--record-pipelines`: add the pipelines frames built on demand to the level's list
+    /// (`<scene>.pipelines.ron`), which later runs build at load (Phase 100A13).
+    record_pipelines: bool,
     save_dir: Option<PathBuf>,
     /// `game.toml`'s `[platform] steam_app_id` (Phase 44b).
     steam_app_id: Option<u32>,
@@ -343,6 +346,7 @@ fn parse_args() -> Result<Args, String> {
             "--sequence" => args.sequence = Some(value("--sequence")?),
             "--record" => args.record = Some(value("--record")?.into()),
             "--report" => args.report = Some(value("--report")?.into()),
+            "--record-pipelines" => args.record_pipelines = true,
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
             "--simulate" => args.simulate = true,
             "--crash-test" => args.crash_test = Some(value("--crash-test")?),
@@ -554,7 +558,8 @@ fn build_features() -> Vec<&'static str> {
     features
 }
 
-/// The game file to use: `--game`, or `game.toml` beside the player when no modules are given.
+/// The game file to use: `--game`, or `game.toml` beside the player (or in its `.app`'s
+/// `Contents/Resources`) when no modules are given.
 fn game_file_path(args: &Args) -> Option<PathBuf> {
     if let Some(path) = &args.game {
         return Some(path.clone());
@@ -562,8 +567,7 @@ fn game_file_path(args: &Args) -> Option<PathBuf> {
     if !args.modules.is_empty() || !args.graphs.is_empty() {
         return None;
     }
-    let beside = std::env::current_exe().ok()?.with_file_name(GAME_FILE);
-    beside.is_file().then_some(beside)
+    ackee_project::game_file::packaged_game_file(&std::env::current_exe().ok()?)
 }
 
 /// The `[debug]` of a `game.toml` beside the player, read even when `--module` or `--graph`
@@ -572,8 +576,7 @@ fn game_file_path(args: &Args) -> Option<PathBuf> {
 fn shipped_beside() -> Result<Option<ackee_project::DebugSection>, String> {
     let Some(beside) = std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name(GAME_FILE))
-        .filter(|path| path.is_file())
+        .and_then(|exe| ackee_project::game_file::packaged_game_file(&exe))
     else {
         return Ok(None);
     };
@@ -632,7 +635,16 @@ fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
     if args.pack.is_none() {
         // In layers (Phase 44a): the game's packs, its DLC and the player's mods.
         let mods = ackee_project::layers::user_mods_dir(&config.game.name);
-        let layers = ackee_project::layers::content_layers(base, &config.game, mods.as_deref())?;
+        let mut layers =
+            ackee_project::layers::content_layers(base, &config.game, mods.as_deref())?;
+        if ackee_project::layers::added_packs_are_data_only() {
+            // App Store rule 2.5.2 (Phase 100A7): DLC and mods on iOS bring no code.
+            ackee_project::layers::refuse_added_code(&mut layers, |path| {
+                vfs::Pack::open(path)
+                    .map(|pack| pack.entries().map(|entry| entry.name.clone()).collect())
+                    .map_err(|e| e.to_string())
+            });
+        }
         for warning in &layers.warnings {
             eprintln!("warning: {warning}");
         }
@@ -1844,6 +1856,18 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                             Ok(()) => println!("recorded input to {}", path.display()),
                             Err(e) => eprintln!("error: {e}"),
                         }
+                    }
+                });
+            }
+            if args.record_pipelines {
+                let scene = scene.clone();
+                app.add_shutdown_system(move |world| {
+                    match ackee_engine::game::record_level_pipelines(world, &scene) {
+                        Ok((path, built)) => println!(
+                            "recorded the level's pipelines to {} ({built} built during play)",
+                            path.display()
+                        ),
+                        Err(e) => eprintln!("error: {e}"),
                     }
                 });
             }

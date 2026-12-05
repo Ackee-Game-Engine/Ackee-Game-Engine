@@ -548,6 +548,13 @@ impl App {
             None => time.update(),
         }
         let frame = time.frame();
+        let delta = time.delta();
+        // The on-screen controls follow the screen's size and safe area before the fingers are
+        // read; long presses come due on the frame's clock, before gameplay reads them.
+        crate::touch_controls::lay_out(&mut self.world);
+        if let Some(input) = self.world.resource_mut::<Input>() {
+            input.advance_touch(delta.as_secs_f64());
+        }
         // The date and time gameplay reads this frame (ADR 0153): the machine's in a run that
         // takes real time, one that repeats in a run that does not.
         crate::wall_clock::advance(&mut self.world, fixed_delta.is_some());
@@ -619,7 +626,7 @@ impl App {
     /// is presented, before the next reads its input (`frame_pacing.rs`).
     pub(crate) fn limit_frame_rate(&mut self) {
         if let (Some(pacer), Some(renderer)) =
-            (self.pacer.as_mut(), self.world.resource::<Renderer>())
+            (self.pacer.as_mut(), self.world.resource_mut::<Renderer>())
         {
             pacer.limit_frame_rate(renderer);
         }

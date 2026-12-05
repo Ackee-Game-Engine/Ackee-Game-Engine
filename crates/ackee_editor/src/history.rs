@@ -31,12 +31,14 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         .map(|(id, label)| (id, label.to_owned()))
         .collect();
     if undo.is_empty() && redo.is_empty() {
-        crate::widgets::empty_state(
-            ui,
-            Icon::History,
-            "No edits yet",
-            "Every change to the scene lists here. Ctrl+Z undoes, Ctrl+Y redoes.",
+        // The keys as the user bound them, in the platform's words (Cmd+Z on a Mac).
+        let key = |command| crate::keymap::shown(&state.prefs.keys, command);
+        let hint = format!(
+            "Every change to the scene lists here. {} undoes, {} redoes.",
+            key(crate::palette::Command::Undo),
+            key(crate::palette::Command::Redo)
         );
+        crate::widgets::empty_state(ui, Icon::History, "No edits yet", &hint);
         return;
     }
 

@@ -371,7 +371,8 @@ impl Behaviour for ScoreManager {
 fn controls_hint(ctx: &Context<'_>) -> &'static str {
     match ctx.last_input_device() {
         InputDevice::KeyboardMouse => "WASD move   Space jump   Q/E camera   F5/F9 save/load",
-        InputDevice::Gamepad => match ctx.pad_family(Pad::PLAYER) {
+        // The on-screen controls are a pad's, sticks and all, as in the C++ demo.
+        InputDevice::Gamepad | InputDevice::Touch => match ctx.pad_family(Pad::PLAYER) {
             Some(PadFamily::PlayStation) => {
                 "Left stick move   Cross jump   Right stick camera   Options/Share save/load"
             }

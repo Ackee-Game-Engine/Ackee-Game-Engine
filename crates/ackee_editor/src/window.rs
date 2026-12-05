@@ -37,6 +37,11 @@ struct Running {
     /// says the project is open here, and the watch for the launcher asking this window to
     /// come forward. `None` with no project open. Let go of when the window closes.
     session: Option<crate::launcher::ProjectSession>,
+    /// The mouse in window pixels, its left button, and Option (Alt): the device preview's
+    /// finger (Phase 100A18).
+    pointer: [f32; 2],
+    pointer_down: bool,
+    alt: bool,
 }
 
 /// The start's milestones, from `run_with_launch` being called.
@@ -228,6 +233,9 @@ impl Shell {
                 project_ms,
             }),
             session,
+            pointer: [0.0; 2],
+            pointer_down: false,
+            alt: false,
         })
     }
 }
@@ -263,7 +271,11 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
             return;
         }
         match self.start(event_loop) {
-            Ok(running) => self.running = Some(running),
+            Ok(running) => {
+                // Cmd+Q closes the window, so it asks about unsaved changes as closing does.
+                ackee_platform::app_menu::install("Ackee Editor");
+                self.running = Some(running);
+            }
             Err(error) => {
                 self.error = Some(error);
                 event_loop.exit();
@@ -277,7 +289,14 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
         };
         let response = running.egui.on_window_event(&running.window, &event);
         let viewport = running.app.game_view_rect();
-        if running.app.game_wants_input()
+        if let WindowEvent::ModifiersChanged(modifiers) = &event {
+            running.alt = modifiers.state().alt_key();
+        }
+        // In the device preview the mouse is a finger, and the game sees no mouse at all.
+        let previewing = running.app.device_preview().is_some() && running.app.game_wants_input();
+        let fingered = previewing && running.device_pointer(&event, viewport);
+        if !fingered
+            && running.app.game_wants_input()
             && let Some(input) = running.app.editor.game_input_mut()
         {
             match (&event, viewport) {
@@ -344,6 +363,41 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
 }
 
 impl Running {
+    /// The device preview's finger from a mouse event: true when the event was the mouse's,
+    /// and so is not the game's.
+    fn device_pointer(&mut self, event: &WindowEvent, viewport: Option<[f32; 4]>) -> bool {
+        use ackee_engine::core::math::Vec2;
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer = [position.x as f32, position.y as f32];
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: winit::event::MouseButton::Left,
+                ..
+            } => self.pointer_down = state.is_pressed(),
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => return true,
+            _ => return false,
+        }
+        let Some([left, top, width, height]) = viewport else {
+            return true;
+        };
+        let at = Vec2::new(self.pointer[0] - left, self.pointer[1] - top);
+        let inside = at.x >= 0.0 && at.y >= 0.0 && at.x <= width && at.y <= height;
+        let centre = Vec2::new(width, height) * 0.5;
+        let fingers =
+            self.app
+                .ui
+                .touch_sim
+                .pointer(at, self.pointer_down, self.alt, centre, inside);
+        if let Some(input) = self.app.editor.game_input_mut() {
+            for finger in fingers {
+                input.touch_event(finger.id, finger.phase, finger.position, None);
+            }
+        }
+        true
+    }
+
     fn frame(&mut self) {
         let now = Instant::now();
         let delta = now - self.last_frame;
@@ -362,6 +416,7 @@ impl Running {
             }
         }
         self.pads_live = live;
+        self.app.sync_device_preview();
         {
             let _scope = ackee_engine::core::profile::scope("editor update");
             self.app.update(delta);

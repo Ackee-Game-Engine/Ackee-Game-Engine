@@ -419,6 +419,14 @@ pub struct UiState {
     pub language_preview: Option<String>,
     /// The locale the played game chose, put back when the preview is turned off.
     pub language_before: Option<String>,
+    /// The device the Game view plays inside (Phase 100A18), from the Show menu; `None` plays
+    /// in the whole view as the desktop does.
+    pub device_preview: Option<ackee_editor_core::device_preview::DevicePreview>,
+    /// The mouse as a finger while the device preview is on.
+    pub touch_sim: ackee_editor_core::device_preview::TouchSim,
+    /// Whether the editor put the preview's `Device` into the played world, so turning the
+    /// preview off takes it out again.
+    pub device_inserted: bool,
     /// The project's editor preferences (`.ackee/editor.ron`), and whether their window
     /// shows the keyboard page.
     pub prefs: crate::prefs::Preferences,
@@ -504,6 +512,9 @@ pub struct UiState {
     pub weather_shown: Option<Instant>,
     /// The viewport's size in physical pixels, measured while drawing the UI.
     pub viewport_pixels: Option<[u32; 2]>,
+    /// The device preview draws the game at the device's own pixel size, whatever the view's,
+    /// for a store screenshot (`--store`, Phase 100A26).
+    pub device_pixels: bool,
     /// The viewport's rectangle in window pixels: left, top, width, height.
     pub viewport_rect: Option<[f32; 4]>,
     pub viewport_texture: Option<egui::TextureId>,
@@ -602,6 +613,12 @@ pub struct UiState {
     pub build: Option<BuildJob>,
     /// The running (or last) job is `ackee package` rather than `ackee build`.
     pub packaging: bool,
+    /// Play on Device (Phase 100A8): `ackee run --device` building, installing and running
+    /// the game on an iPhone, an iPad or the Simulator, its log streaming into the console.
+    pub device_run: Option<BuildJob>,
+    /// `ackee devices` listing what Play on Device can reach, and what it last found.
+    pub device_scan: Option<ackee_editor_core::build::DeviceScan>,
+    pub devices: Option<Result<Vec<ackee_editor_core::build::DeviceEntry>, String>>,
     /// Light baking in progress.
     pub bake: Option<BakeJob>,
     /// Bake Lighting traces on the GPU rather than the CPU (off by default: the CPU's bakes
@@ -772,6 +789,9 @@ impl EditorApp {
                 show: Default::default(),
                 language_preview: None,
                 language_before: None,
+                device_preview: None,
+                touch_sim: Default::default(),
+                device_inserted: false,
                 prefs: Default::default(),
                 prefs_keyboard: false,
                 last_autosave: Instant::now(),
@@ -811,6 +831,7 @@ impl EditorApp {
                 weather_transition: crate::settings::DEFAULT_TRANSITION,
                 weather_shown: None,
                 viewport_pixels: None,
+                device_pixels: false,
                 viewport_rect: None,
                 viewport_texture: None,
                 client_views: Vec::new(),
@@ -860,6 +881,9 @@ impl EditorApp {
                 log,
                 build: None,
                 packaging: false,
+                device_run: None,
+                device_scan: None,
+                devices: None,
                 bake: None,
                 bake_on_gpu: false,
                 dialog: None,
@@ -1040,6 +1064,61 @@ impl EditorApp {
             "Ackee Editor - {}{project}{state}",
             self.editor.scene_title()
         )
+    }
+
+    /// The device preview, while the Game view shows it.
+    pub fn device_preview(&self) -> Option<ackee_editor_core::device_preview::DevicePreview> {
+        self.ui
+            .device_preview
+            .filter(|_| self.ui.view == ViewCamera::Game)
+    }
+
+    /// Tells the played world what the device preview shows (Phase 100A18): the screen's size,
+    /// its safe area and orientation in a `Device`, and gesture distances in the device's
+    /// points. Follows a lock the game set, logs the haptics it played, and takes the `Device`
+    /// out and lifts the mouse's fingers when the preview is turned off or play stops.
+    pub fn sync_device_preview(&mut self) {
+        use ackee_platform::device::Device;
+        let playing = !self.editor.is_editing();
+        let Some(mut preview) = self.device_preview().filter(|_| playing) else {
+            let lifted = self.ui.touch_sim.cancel();
+            if let Some(input) = self.editor.game_input_mut() {
+                for finger in lifted {
+                    input.touch_event(finger.id, finger.phase, finger.position, None);
+                }
+            }
+            if std::mem::take(&mut self.ui.device_inserted)
+                && let Some(world) = self.editor.game_world_mut()
+            {
+                world.remove_resource::<Device>();
+            }
+            return;
+        };
+        let Some([width, height]) = self.ui.viewport_pixels else {
+            return;
+        };
+        let pixels = [width as f32, height as f32];
+        let Some(world) = self.editor.game_world_mut() else {
+            return;
+        };
+        let haptics = match world.resource_mut::<Device>() {
+            Some(device) => {
+                preview.follow(device);
+                device.take_haptics()
+            }
+            None => Vec::new(),
+        };
+        world.insert_resource(preview.device(pixels));
+        if let Some(input) = world.resource_mut::<ackee_platform::Input>() {
+            input.set_window_size(ackee_engine::core::math::Vec2::new(pixels[0], pixels[1]));
+            let points = preview.profile().size(preview.orientation)[0];
+            input.set_scale_factor(pixels[0] / points.max(1.0));
+        }
+        for (kind, intensity) in haptics {
+            ackee_engine::core::log::info!("device preview: haptic {kind:?} at {intensity:.2}");
+        }
+        self.ui.device_preview = Some(preview);
+        self.ui.device_inserted = true;
     }
 
     /// Whether keyboard and mouse events should reach the game.
@@ -1338,6 +1417,7 @@ impl EditorApp {
             self.ui.content_listing = None;
         }
         self.poll_bake();
+        self.poll_device_run();
         // Live point-graph volumes regenerate when their graph or box changes (Phase 79c).
         crate::procedural::tick(&mut self.editor, &mut self.ui);
         if let Some(job) = &mut self.ui.build {
@@ -2088,6 +2168,163 @@ impl EditorApp {
         self.start_job(true);
     }
 
+    /// Play on Device: `ackee run --device` on the device with this UDID, or on the one
+    /// connected device (else the one booted simulator) for `None`.
+    pub fn play_on_device(&mut self, device: Option<&str>) {
+        let Some(project) = self.editor.project() else {
+            self.ui.error("open a project to play it on a device");
+            return;
+        };
+        let Some(ackee) = ackee_editor_core::build::ackee_executable() else {
+            self.ui.error("the `ackee` tool was not found next to the editor; build it with `cargo build -p ackee_cli`");
+            return;
+        };
+        if let Some(run) = &self.ui.device_run {
+            run.stop();
+        }
+        let dir = project.dir.clone();
+        match BuildJob::run_on_device(&ackee, &dir, device) {
+            Ok(job) => {
+                self.ui.log.push(format!(
+                    "[device] ackee run {} --device{}",
+                    dir.display(),
+                    device.map(|udid| format!("={udid}")).unwrap_or_default()
+                ));
+                self.ui.device_run = Some(job);
+                self.ui
+                    .notify("Building for the device; the console follows the run");
+            }
+            Err(error) => self
+                .ui
+                .error(format!("cannot start `ackee run --device`: {error}")),
+        }
+    }
+
+    /// Stops the run on the device: the launch ends, and the game with it.
+    pub fn stop_on_device(&mut self) {
+        if let Some(run) = &self.ui.device_run {
+            run.stop();
+            self.ui.log.push("[device] stopped".to_owned());
+        }
+    }
+
+    fn device_running(&self) -> bool {
+        self.ui
+            .device_run
+            .as_ref()
+            .is_some_and(|run| run.result().is_none())
+    }
+
+    /// Lists the devices again, in the background.
+    fn scan_devices(&mut self) {
+        if let Some(ackee) = ackee_editor_core::build::ackee_executable() {
+            self.ui.device_scan = Some(ackee_editor_core::build::DeviceScan::start(&ackee));
+        } else {
+            self.ui.devices = Some(Err(
+                "the `ackee` tool was not found next to the editor".into()
+            ));
+        }
+    }
+
+    fn poll_device_run(&mut self) {
+        if let Some(scan) = &self.ui.device_scan
+            && let Some(found) = scan.poll()
+        {
+            self.ui.devices = Some(found);
+            self.ui.device_scan = None;
+        }
+        let Some(run) = &mut self.ui.device_run else {
+            return;
+        };
+        for event in run.poll() {
+            match event {
+                BuildEvent::Line(line) => {
+                    if line.starts_with("ackee: the game is up") {
+                        self.ui
+                            .push_notice("The game is running on the device".into(), false);
+                    }
+                    self.ui.log.push(format!("[device] {line}"));
+                }
+                BuildEvent::Finished(true) => {
+                    self.ui
+                        .push_notice("The run on the device ended".into(), false);
+                }
+                BuildEvent::Finished(false) => {
+                    self.ui.push_notice(
+                        "The run on the device stopped; see the console".into(),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The Project menu's Play on Device: the devices `ackee devices` found, each a run.
+    fn device_menu(&mut self, ui: &mut egui::Ui) {
+        if self.ui.devices.is_none() && self.ui.device_scan.is_none() {
+            self.scan_devices();
+        }
+        let running = self.device_running();
+        let has_project = self.editor.project().is_some();
+        if running && ui.button("Stop on Device").clicked() {
+            self.stop_on_device();
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                has_project,
+                egui::Button::new("Play on the Connected Device"),
+            )
+            .on_hover_text("The one connected iPhone or iPad, or else the one booted simulator")
+            .clicked()
+        {
+            self.play_on_device(None);
+            ui.close();
+        }
+        ui.separator();
+        let mut chosen = None;
+        match &self.ui.devices {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Looking for devices...");
+                });
+            }
+            Some(Err(error)) => {
+                ui.label(RichText::new(error).color(theme::TEXT_TERTIARY));
+            }
+            Some(Ok(devices)) if devices.is_empty() => {
+                ui.label("No iPhone, iPad or simulator was found");
+            }
+            Some(Ok(devices)) => {
+                for device in devices {
+                    let button = egui::Button::new(device.label());
+                    if ui
+                        .add_enabled(has_project && device.can_run(), button)
+                        .on_hover_text(format!("{} ({})", device.model, device.udid))
+                        .clicked()
+                    {
+                        chosen = Some(device.udid.clone());
+                    }
+                }
+            }
+        }
+        if let Some(udid) = chosen {
+            self.play_on_device(Some(&udid));
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(
+                self.ui.device_scan.is_none(),
+                egui::Button::new("Look Again"),
+            )
+            .clicked()
+        {
+            self.scan_devices();
+        }
+    }
+
     fn start_job(&mut self, package: bool) {
         let Some(project) = self.editor.project() else {
             self.ui
@@ -2261,8 +2498,10 @@ impl EditorApp {
                 self.editor.set_bookmark(slot);
                 self.ui.notify(format!("Saved the view as bookmark {slot}"));
             } else if key(number) && !self.editor.recall_bookmark(slot) {
-                self.ui
-                    .notify(format!("No view saved as {slot}: Ctrl+{slot} saves one"));
+                self.ui.notify(format!(
+                    "No view saved as {slot}: {} saves one",
+                    crate::keymap::label(&format!("Ctrl+{slot}"))
+                ));
             }
         }
     }
@@ -2429,7 +2668,10 @@ impl EditorApp {
             }
             ui.separator();
             if ui
-                .add_enabled(editing, egui::Button::new("Save").shortcut_text("Ctrl+S"))
+                .add_enabled(
+                    editing,
+                    egui::Button::new("Save").shortcut_text(crate::keymap::label("Ctrl+S")),
+                )
                 .clicked()
             {
                 self.save();
@@ -2437,7 +2679,8 @@ impl EditorApp {
             if ui
                 .add_enabled(
                     editing,
-                    egui::Button::new("Save As...").shortcut_text("Ctrl+Shift+S"),
+                    egui::Button::new("Save As...")
+                        .shortcut_text(crate::keymap::label("Ctrl+Shift+S")),
                 )
                 .clicked()
             {
@@ -2458,7 +2701,7 @@ impl EditorApp {
                 .add_enabled(
                     editing && undo.is_some(),
                     egui::Button::new(undo.unwrap_or_else(|| "Undo".into()))
-                        .shortcut_text("Ctrl+Z"),
+                        .shortcut_text(crate::keymap::label("Ctrl+Z")),
                 )
                 .clicked()
             {
@@ -2474,7 +2717,7 @@ impl EditorApp {
                 .add_enabled(
                     editing && redo.is_some(),
                     egui::Button::new(redo.unwrap_or_else(|| "Redo".into()))
-                        .shortcut_text("Ctrl+Y"),
+                        .shortcut_text(crate::keymap::label("Ctrl+Y")),
                 )
                 .clicked()
             {
@@ -2488,7 +2731,7 @@ impl EditorApp {
             if ui
                 .add_enabled(
                     editing && selection.is_some(),
-                    egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
+                    egui::Button::new("Duplicate").shortcut_text(crate::keymap::label("Ctrl+D")),
                 )
                 .clicked()
             {
@@ -2559,6 +2802,10 @@ impl EditorApp {
                 .clicked()
             {
                 self.package_game();
+            }
+            // The Mac reaches iPhones, iPads and the Simulator; Android comes with 100B5.
+            if cfg!(target_os = "macos") {
+                ui.menu_button("Play on Device", |ui| self.device_menu(ui));
             }
             let baking = self.ui.bake.is_some();
             if ui
@@ -2695,7 +2942,7 @@ impl EditorApp {
             if crate::widgets::button(
                 ui,
                 Some(crate::icons::Icon::Search),
-                "Search or run    Ctrl+K",
+                &format!("Search or run    {}", crate::keymap::label("Ctrl+K")),
                 crate::widgets::ButtonKind::Normal,
             )
             .on_hover_text("Run any command, create, select an entity, open an asset or a panel")
@@ -2911,6 +3158,7 @@ impl EditorApp {
                 Command::TogglePhysicsOverlay => self.ui.physics_debug = !self.ui.physics_debug,
                 Command::BuildModule => self.build_module(),
                 Command::PackageGame => self.package_game(),
+                Command::PlayOnDevice => self.play_on_device(None),
                 Command::BakeLighting => self.bake_lighting(),
                 Command::BakeNavigation => self.bake_navigation(),
                 Command::ToggleNavigationOverlay => self.ui.nav_overlay = !self.ui.nav_overlay,
@@ -3345,7 +3593,10 @@ impl EditorApp {
         };
         let icon = if editing { Icon::Play } else { Icon::Stop };
         if widgets::button(ui, Some(icon), &play_label, kind)
-            .on_hover_text("Play the scene in the editor (Ctrl+P)")
+            .on_hover_text(format!(
+                "Play the scene in the editor ({})",
+                crate::keymap::label("Ctrl+P")
+            ))
             .clicked()
         {
             self.toggle_play();

@@ -2662,6 +2662,9 @@ pub(crate) enum FrameCommand {
     SetTextureFeedback(bool),
     /// [`Renderer::shift_origin`]: the world moved by `-delta` under the camera.
     ShiftOrigin(Vec3),
+    /// [`Renderer::set_min_present_duration`]: the least time a presented frame stays on
+    /// screen, in seconds (Phase 100A12).
+    SetMinPresentDuration(f64),
 }
 
 /// A command can go to another thread with the packet (not on the web, where there is no
@@ -4080,7 +4083,31 @@ impl RenderFrame {
                 Ok(())
             }
             FrameCommand::SetTextureFeedback(on) => self.set_texture_feedback(on),
+            FrameCommand::SetMinPresentDuration(seconds) => {
+                self.apply_min_present_duration(seconds);
+                Ok(())
+            }
         }
+    }
+
+    /// The window's surface keeps each frame it presents on screen at least `seconds`, where
+    /// the back end can (Metal's `presentDrawable:afterMinimumDuration:`, through the patched
+    /// wgpu-hal); elsewhere, and without a window, nothing changes.
+    fn apply_min_present_duration(&mut self, seconds: f64) {
+        let Target::Surface { surface, .. } = &self.target else {
+            return;
+        };
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            // SAFETY: the surface is only read to set a value it keeps behind an atomic; the
+            // guard is dropped here and no hal resource is destroyed through it.
+            if let Some(hal) = unsafe { surface.as_hal::<wgpu::hal::api::Metal>() } {
+                hal.set_min_present_duration(seconds);
+                tracing::debug!(seconds, "the window presents with a minimum duration");
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let _ = (surface, seconds);
     }
 }
 
@@ -4785,6 +4812,25 @@ impl Renderer {
         vsync: bool,
         hdr: bool,
     ) -> Result<Self, RenderError> {
+        Ok(
+            Self::start_with_surface_hdr(target, width, height, vsync, hdr)
+                .await?
+                .finish(),
+        )
+    }
+
+    /// The quick half of [`Renderer::with_surface_hdr`]: the device up and the window's surface
+    /// configured. [`WindowStart::finish`] builds the pipelines, which is most of a cold start
+    /// (seconds where the shader cache is empty), and may run on another thread, so the thread
+    /// that owns the window keeps answering it meanwhile: iOS ends an app whose main thread
+    /// does not answer for long enough (Phase 100A8).
+    pub async fn start_with_surface_hdr(
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        hdr: bool,
+    ) -> Result<WindowStart, RenderError> {
         let choice = crate::backend::preferred_backend();
         let attempts = crate::backend::window_attempts(choice);
         let ((surface, adapter, device, queue), fell_back) =
@@ -4843,29 +4889,19 @@ impl Renderer {
         // The driver's low latency mode, where it was asked for and the window has one
         // (NVIDIA Reflex, ADR 0126); it takes the swapchain just configured.
         let low_latency = crate::low_latency::LowLatency::for_window(&adapter, &device, &surface);
-        // Shown from now until the game's first frame: the build below is most of a cold start.
-        crate::splash::begin(&surface, &device, &queue, &config);
-
-        let color_format = config.format;
-        let health = crate::device_health::DeviceHealth::watch(&device);
-        let mut renderer = Self::build(
+        Ok(WindowStart {
             adapter,
             device,
             queue,
-            health,
-            Target::Surface { surface, config },
-            color_format,
-            width.max(1),
-            height.max(1),
-        );
-        renderer.frame.sync_mut().vsync_mode = vsync_mode;
-        renderer.assets.settings.vsync = vsync_mode;
-        renderer.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
-        renderer.assets.low_latency = low_latency;
-        renderer.frame.sync_mut().present_modes = caps.present_modes;
-        renderer.assets.backend_outcome = backend_outcome;
-        crate::splash::end();
-        Ok(renderer)
+            surface,
+            config,
+            present_modes: caps.present_modes,
+            vsync_mode,
+            low_latency,
+            backend_outcome,
+            width: width.max(1),
+            height: height.max(1),
+        })
     }
 
     /// Creates a renderer that draws into an offscreen texture (tests, screenshots, CI).
@@ -5787,7 +5823,8 @@ impl Renderer {
 
         let objects = ObjectBuffers::new(&device, object_layout, caps.tier == Tier::Full, 64);
         let indirect_capacity = 64;
-        let indirect_buffer = create_indirect_buffer(&device, indirect_capacity);
+        let indirect_buffer =
+            create_indirect_buffer(&device, indirect_capacity, caps.indirect_draws);
         let skin_alignment = palette_alignment(&device);
         let skin_storage = caps.tier == Tier::Full;
         let skin_window = PaletteLayout::new(skin_storage, skin_alignment, 0, []).window;
@@ -7262,6 +7299,71 @@ impl Renderer {
             Some(file) => file.save(),
             None => Ok(()),
         }
+    }
+
+    /// The level has loaded: from here, a pipeline a frame has to build is counted in
+    /// [`Renderer::pipelines_built_since_load`] (Phase 100A13).
+    pub fn mark_loaded(&mut self) {
+        self.frame.sync_mut().scene.built_in_frames = 0;
+    }
+
+    /// Pipelines frames built since [`Renderer::mark_loaded`]: each one compiled mid-play,
+    /// a hitch on a phone. A level warmed with what a test run recorded builds none.
+    pub fn pipelines_built_since_load(&self) -> u32 {
+        self.frame.sync().scene.built_in_frames
+    }
+
+    /// The pipelines this renderer built on demand, for a level's warm list: what
+    /// [`Renderer::warm_pipelines`] builds at load on the next run. Sorted, so a recording of
+    /// the same level is the same file.
+    pub fn pipeline_warm_list(&self) -> crate::PipelineWarmList {
+        let scene = &self.frame.sync().scene;
+        let mut list = crate::PipelineWarmList::default();
+        for key in scene.forward.keys().filter(|key| key.morphing) {
+            list.forward.push(crate::WarmForward {
+                template: key.template,
+                skinned: key.skinned,
+                double_sided: key.double_sided,
+                mirrored: key.mirrored,
+            });
+        }
+        list.overdraw = scene.overdraw_morphing.keys().copied().collect();
+        list.shadows = scene.shadows_morphing.keys().copied().collect();
+        list.sort();
+        list
+    }
+
+    /// Builds the pipelines a warm list names that are not built yet, before play, so the
+    /// first frames that draw with them do not stop to compile them. Returns how many it
+    /// built. Through the pipeline cache where the backend has one.
+    pub fn warm_pipelines(&mut self, list: &crate::PipelineWarmList) -> usize {
+        let frame = self.frame.sync_mut();
+        let device = frame.device.clone();
+        let scene = &mut frame.scene;
+        let mut built = 0;
+        for warm in &list.forward {
+            built += usize::from(scene.ensure_forward(
+                &device,
+                PipelineKey {
+                    template: warm.template,
+                    skinned: warm.skinned,
+                    double_sided: warm.double_sided,
+                    morphing: true,
+                    graph: 0,
+                    mirrored: warm.mirrored,
+                },
+            ));
+        }
+        for &skinned in &list.overdraw {
+            built += usize::from(scene.ensure_overdraw(&device, skinned));
+        }
+        for &(mode, skinned) in &list.shadows {
+            // Only the shadow modes there are.
+            if mode <= 2 {
+                built += usize::from(scene.ensure_shadow(&device, mode, skinned));
+            }
+        }
+        built
     }
 
     /// Adds line segments to draw over the next frame, hidden behind scene geometry unless
@@ -10026,6 +10128,17 @@ impl Renderer {
         &self.frame.published().present_modes
     }
 
+    /// Keeps each frame the window presents on screen at least `seconds` before the next
+    /// replaces it; 0 presents each at the refresh after it is drawn, as by default. The windowed
+    /// runner sets it while the display link paces a frame rate limit (Phase 100A12), so that a
+    /// limit of a whole number of refreshes shows every frame for the same number of them. Only
+    /// Metal acts on it; every other back end, and a renderer without a window, ignores it.
+    pub fn set_min_present_duration(&mut self, seconds: f64) {
+        let _ = self
+            .frame
+            .command(FrameCommand::SetMinPresentDuration(seconds));
+    }
+
     /// Asks for a frame rate limit in frames a second, 0 for none (`frame_rate_limit` by name).
     /// Negative and non-finite values are taken as 0. Only the windowed runner acts on it --
     /// it paces the *rendered* frames, so with frame generation twice as many are presented --
@@ -12658,7 +12771,12 @@ impl Renderer {
         }
         let srgb = color_space == ColorSpace::Srgb;
         let compressed = self.assets.caps.compressed_textures;
+        let astc = self.assets.caps.astc_textures;
         let (format, data): (wgpu::TextureFormat, Vec<u8>) = match texture.encoding {
+            TextureEncoding::Astc4x4 | TextureEncoding::Astc8x8 if astc => (
+                astc_format(texture.encoding, srgb).expect("an ASTC encoding"),
+                texture.levels.concat(),
+            ),
             TextureEncoding::Bc7 if compressed => (
                 if srgb {
                     wgpu::TextureFormat::Bc7RgbaUnormSrgb
@@ -12697,7 +12815,9 @@ impl Renderer {
             TextureEncoding::Bc7
             | TextureEncoding::Bc5
             | TextureEncoding::Bc1
-            | TextureEncoding::Bc4 => (
+            | TextureEncoding::Bc4
+            | TextureEncoding::Astc4x4
+            | TextureEncoding::Astc8x8 => (
                 rgba8_format(color_space),
                 (0..texture.levels.len())
                     .flat_map(|level| texture.decode_level(level).rgba8)
@@ -17907,17 +18027,22 @@ impl RenderFrame {
         }
         // The pipelines and per-mesh groups a morphing draw needs, built the first frame that
         // asks for them. A Full-tier frame poses its faces in a compute pass and never does.
+        let mut built = 0;
         for draw in forward.iter().filter(|d| d.key.morphing) {
-            self.scene.ensure_forward(&self.device, draw.key);
+            built += u32::from(self.scene.ensure_forward(&self.device, draw.key));
             // The overdraw view draws the same vertices through a pipeline of its own. Built
             // whether or not the frame is in that view, so that turning the view on mid-frame
             // can never find a pipeline missing.
-            self.scene.ensure_overdraw(&self.device, draw.key.skinned);
+            built += u32::from(self.scene.ensure_overdraw(&self.device, draw.key.skinned));
         }
         for draw in shadow_casters.iter().flatten().filter(|d| d.key.morphing) {
-            self.scene
-                .ensure_shadow(&self.device, draw.shadow_mode(), draw.key.skinned);
+            built += u32::from(self.scene.ensure_shadow(
+                &self.device,
+                draw.shadow_mode(),
+                draw.key.skinned,
+            ));
         }
+        self.scene.built_in_frames += built;
         for draw in forward
             .iter()
             .chain(shadow_casters.iter().flatten())
@@ -18185,7 +18310,8 @@ impl RenderFrame {
         if indirect && !forward_batches.is_empty() {
             if forward_batches.len() > self.indirect_capacity {
                 self.indirect_capacity = forward_batches.len().next_power_of_two();
-                self.indirect_buffer = create_indirect_buffer(&self.device, self.indirect_capacity);
+                self.indirect_buffer =
+                    create_indirect_buffer(&self.device, self.indirect_capacity, true);
             }
             let mut args = Vec::with_capacity(forward_batches.len() * 20);
             let meshes = crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes);
@@ -22978,6 +23104,75 @@ pub(crate) const CLASSIC_STORAGE_BINDING: u64 = 128 << 20;
 /// How long a blocking readback waits for the GPU before giving up on that copy.
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// A window's renderer with its device up and its surface configured, its pipelines not built
+/// yet: [`Renderer::start_with_surface_hdr`], then [`WindowStart::finish`].
+pub struct WindowStart {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: std::sync::Arc<wgpu::Surface<'static>>,
+    config: wgpu::SurfaceConfiguration,
+    present_modes: Vec<wgpu::PresentMode>,
+    vsync_mode: crate::VsyncMode,
+    low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
+    backend_outcome: crate::backend::BackendOutcome,
+    width: u32,
+    height: u32,
+}
+
+impl std::fmt::Debug for WindowStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowStart")
+            .field("adapter", &self.adapter.get_info().name)
+            .field("format", &self.config.format)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WindowStart {
+    /// Builds the pipelines and the rest of the renderer, with the startup splash on the
+    /// window meanwhile. Any thread will do; the splash presents from the one this runs on.
+    pub fn finish(self) -> Renderer {
+        let Self {
+            adapter,
+            device,
+            queue,
+            surface,
+            config,
+            present_modes,
+            vsync_mode,
+            low_latency,
+            backend_outcome,
+            width,
+            height,
+        } = self;
+        // Shown from now until the game's first frame: the build below is most of a cold start.
+        crate::splash::begin(&surface, &device, &queue, &config);
+        let color_format = config.format;
+        let health = crate::device_health::DeviceHealth::watch(&device);
+        let mut renderer = Renderer::build(
+            adapter,
+            device,
+            queue,
+            health,
+            Target::Surface { surface, config },
+            color_format,
+            width,
+            height,
+        );
+        renderer.frame.sync_mut().vsync_mode = vsync_mode;
+        renderer.assets.settings.vsync = vsync_mode;
+        renderer.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
+        renderer.assets.low_latency = low_latency;
+        renderer.frame.sync_mut().present_modes = present_modes;
+        renderer.assets.backend_outcome = backend_outcome;
+        crate::splash::end();
+        renderer
+    }
+}
+
 async fn request_adapter(
     instance: &wgpu::Instance,
     surface: Option<&wgpu::Surface<'_>>,
@@ -23004,6 +23199,8 @@ async fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
+        // A phone's cook (Phase 100A11).
+        | wgpu::Features::TEXTURE_COMPRESSION_ASTC
         // Texture streaming's feedback keeps the forward pass's early depth test with it
         // (`RenderCaps::early_depth_test`).
         | wgpu::Features::SHADER_EARLY_DEPTH_TEST
@@ -23528,11 +23725,19 @@ const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     3 => Uint16x4, 4 => Float32x4, 7 => Uint16x4, 8 => Float32x4, 10 => Uint16x4, 11 => Float32x4
 ];
 
-fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer {
+/// The forward pass's indirect draw arguments. A device without indirect draws (the iOS
+/// Simulator's GPU, Phase 100A7) refuses a buffer that says it holds them, and never draws from
+/// this one, so it gets a plain buffer.
+fn create_indirect_buffer(device: &wgpu::Device, batches: usize, indirect: bool) -> wgpu::Buffer {
+    let usage = if indirect {
+        wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST
+    } else {
+        wgpu::BufferUsages::COPY_DST
+    };
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ackee indirect draws"),
         size: batches as u64 * 20,
-        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+        usage,
         mapped_at_creation: false,
     })
 }
@@ -24567,6 +24772,10 @@ struct ScenePipelines {
     /// skinned)` and `skinned`. The forward ones go into `forward` beside the rest.
     shadows_morphing: std::collections::HashMap<(u8, bool), wgpu::RenderPipeline>,
     overdraw_morphing: std::collections::HashMap<bool, wgpu::RenderPipeline>,
+    /// Pipelines frames had to build since the level loaded ([`Renderer::mark_loaded`]): each
+    /// one a hitch on a phone, which [`Renderer::warm_pipelines`] moves to the load (Phase
+    /// 100A13).
+    built_in_frames: u32,
     /// What a morphing pipeline is built from, kept because the first frame that needs one is
     /// not the frame the renderer started on.
     morph_parts: MorphPipelineParts,
@@ -24653,10 +24862,11 @@ impl ScenePipelines {
         }
     }
 
-    /// Builds the forward pipeline for a morphing key, if it is not there already.
-    fn ensure_forward(&mut self, device: &wgpu::Device, key: PipelineKey) {
+    /// Builds the forward pipeline for a morphing key, if it is not there already; whether it
+    /// built one.
+    fn ensure_forward(&mut self, device: &wgpu::Device, key: PipelineKey) -> bool {
         if !key.morphing || self.forward.contains_key(&key) {
-            return;
+            return false;
         }
         let parts = &self.morph_parts;
         let transparent = key.template == MaterialTemplate::Transparent;
@@ -24707,13 +24917,14 @@ impl ScenePipelines {
             cache: parts.cache.as_ref(),
         });
         self.forward.insert(key, pipeline);
+        true
     }
 
     /// The overdraw debug view's morphing pipeline: the same vertex stage, drawn additively
     /// with no depth test.
-    fn ensure_overdraw(&mut self, device: &wgpu::Device, skinned: bool) {
+    fn ensure_overdraw(&mut self, device: &wgpu::Device, skinned: bool) -> bool {
         if self.overdraw_morphing.contains_key(&skinned) {
-            return;
+            return false;
         }
         let parts = &self.morph_parts;
         let layout = parts.layout(device, skinned);
@@ -24761,12 +24972,13 @@ impl ScenePipelines {
             cache: parts.cache.as_ref(),
         });
         self.overdraw_morphing.insert(skinned, pipeline);
+        true
     }
 
     /// A cascade's morphing casters, in a shadow mode ([`Draw::shadow_mode`]).
-    fn ensure_shadow(&mut self, device: &wgpu::Device, mode: u8, skinned: bool) {
+    fn ensure_shadow(&mut self, device: &wgpu::Device, mode: u8, skinned: bool) -> bool {
         if self.shadows_morphing.contains_key(&(mode, skinned)) {
-            return;
+            return false;
         }
         // A dithered caster takes the masked vertex stage, which hands on the coverage.
         let masked = mode != 0;
@@ -24827,6 +25039,7 @@ impl ScenePipelines {
             cache: parts.cache.as_ref(),
         });
         self.shadows_morphing.insert((mode, skinned), pipeline);
+        true
     }
 }
 
@@ -25532,6 +25745,7 @@ fn create_scene_pipelines(
         tints,
         shadows_morphing: std::collections::HashMap::new(),
         overdraw_morphing: std::collections::HashMap::new(),
+        built_in_frames: 0,
         morph_parts: MorphPipelineParts {
             forward: shader,
             shadow: shadow_shader,
@@ -25550,6 +25764,20 @@ fn rgba8_format(color_space: ColorSpace) -> wgpu::TextureFormat {
         ColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
         ColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
     }
+}
+
+/// The ASTC format of an ASTC encoding (Phase 100A11), in sRGB for a colour slot.
+fn astc_format(encoding: TextureEncoding, srgb: bool) -> Option<wgpu::TextureFormat> {
+    let block = match encoding {
+        TextureEncoding::Astc4x4 => wgpu::AstcBlock::B4x4,
+        TextureEncoding::Astc8x8 => wgpu::AstcBlock::B8x8,
+        _ => return None,
+    };
+    let channel = match srgb {
+        true => wgpu::AstcChannel::UnormSrgb,
+        false => wgpu::AstcChannel::Unorm,
+    };
+    Some(wgpu::TextureFormat::Astc { block, channel })
 }
 
 /// The camera's view matrix, recovered from its projection and view-projection.
@@ -25837,7 +26065,7 @@ mod tests {
     fn a_device_with_micromaps_builds_its_ray_shaders_apart() {
         let mut caps = RenderCaps::from_parts(
             &wgpu::DownlevelCapabilities::default(),
-            &wgpu::Limits::default(),
+            &RenderCaps::full_test_limits(),
             RenderCaps::RAY_QUERY_FEATURES | RenderCaps::BINDLESS_FEATURES,
             wgpu::Backend::Vulkan,
             Some("full"),

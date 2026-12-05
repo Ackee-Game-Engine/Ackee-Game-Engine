@@ -1668,6 +1668,14 @@ impl Editor {
         self.net_session.as_ref()?.focus
     }
 
+    /// The world that has the keyboard and mouse: the focused client's, or the editor's own.
+    pub fn game_world_mut(&mut self) -> Option<&mut World> {
+        match self.focused_play_client() {
+            Some(index) => self.play_client_world_mut(index),
+            None => Some(&mut self.world),
+        }
+    }
+
     /// The input of the world that has the keyboard and mouse: the focused client's, or the
     /// editor's own.
     pub fn game_input_mut(&mut self) -> Option<&mut Input> {

@@ -16,6 +16,15 @@
 
 #include <bit>
 #include <charconv>
+#if !defined(__cpp_lib_to_chars)
+// libc++ before 20 (Homebrew's LLVM 18) has no floating-point `from_chars`: parse_float uses
+// the C library's `strtof_l` in the "C" locale instead, which rounds as correctly.
+#include <clocale>
+#include <cstdlib>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -269,6 +278,7 @@ namespace detail {
     if (text[0] == '+' || text[0] == '-') {
         text.remove_prefix(1);
     }
+#if defined(__cpp_lib_to_chars)
     float value = 0.0f;
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
     if (result.ec == std::errc::result_out_of_range) {
@@ -285,6 +295,18 @@ namespace detail {
     } else if (result.ec != std::errc{}) {
         return std::nullopt;
     }
+#else
+    // `strtof_l` needs a terminated string; a decimal number is short.
+    const std::string terminated(text);
+    static const locale_t c_locale = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(0));
+    char* end = nullptr;
+    // Out of range, `strtof_l` returns an infinity on overflow and the correctly rounded
+    // subnormal or zero on underflow, as the `from_chars` path does.
+    const float value = strtof_l(terminated.c_str(), &end, c_locale);
+    if (end != terminated.c_str() + terminated.size()) {
+        return std::nullopt;
+    }
+#endif
     return negative ? -value : value;
 }
 

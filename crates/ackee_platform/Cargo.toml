@@ -18,8 +18,25 @@ winit = { workspace = true, features = ["serde"] }
 # Gamepads are read on native targets; a web build has none yet (Phase 11 is deferred).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gilrs.workspace = true
-# The system clipboard (ABI 1.51); already in the build through the editor's egui-winit.
+
+# The system clipboard (ABI 1.51); already in the build through the editor's egui-winit. arboard
+# has no iOS backend: there the clipboard is UIKit's pasteboard (src/pasteboard.rs).
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios")))'.dependencies]
 arboard = { workspace = true }
+
+# Gamepads through GameController on macOS and iOS (Phase 100A17), by objc2's messages; and
+# the display link the frame limit waits for (Phase 100A12), through the same objc2 crates
+# wgpu's Metal backend already builds.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CADisplayLink", "CAFrameRateRange", "objc2-core-foundation"] }
+
+# The application menu (Phase 100A1): AppKit's menu classes, through the same objc2 crates
+# winit and wgpu already build on a Mac.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "objc2-quartz-core"] }
 
 [lints]
 workspace = true

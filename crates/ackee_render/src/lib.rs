@@ -55,6 +55,7 @@ pub mod impostor;
 pub mod low_latency;
 pub mod mega_geometry;
 pub mod meshlets;
+pub mod mobile;
 mod morphs;
 pub mod msdf;
 pub mod native_caps;
@@ -63,6 +64,7 @@ mod overlay;
 mod parameters;
 pub mod particles;
 mod pipeline_cache;
+mod pipeline_warm;
 pub mod planar;
 mod post;
 pub mod post_effects;
@@ -92,6 +94,7 @@ pub mod testing;
 pub mod text;
 mod texture_feedback;
 mod texture_streaming;
+pub mod thermal;
 pub mod toon;
 pub mod trails;
 pub mod two_d;
@@ -174,6 +177,7 @@ pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
 pub use particles::{CurveTables, Particle, ParticleDepthHit, ParticleEmitter, ParticleHit};
 pub use pipeline_cache::set_pipeline_cache_directory;
+pub use pipeline_warm::{PipelineWarmList, WarmForward};
 pub use planar::PlanarReflection;
 pub use post::{
     AmbientOcclusion, AntiAliasing, DEFAULT_SHARPNESS, PostSettings, RAY_TRACED_MAX_ROUGHNESS,
@@ -197,7 +201,7 @@ pub use renderer::set_parallel_pipelines;
 pub use renderer::{
     ALLOCATION_KINDS, AllocatorReport, GeometryMemoryReport, GpuMemoryReport, GpuMesh, GpuTexture,
     KindUsage, Material, MaterialDesc, MaterialTexture, PassBuffer, PassImage, PassTexels,
-    PassView, Readback, Renderer, RendererInfo, TextureOptions, TextureStreamingStats,
+    PassView, Readback, Renderer, RendererInfo, TextureOptions, TextureStreamingStats, WindowStart,
     allocation_kind, file_allocations, read_texture, read_texture_async,
 };
 pub use renderer::{CapturePassSet, CapturePasses};

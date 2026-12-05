@@ -465,6 +465,8 @@ features = [
     "MTLAccelerationStructureTypes",
     "MTLAccelerationStructureCommandEncoder",
     "MTLResidencySet",
+    # presentDrawable:afterMinimumDuration: (the engine's own, 100A12; PATCHES.md)
+    "objc2-core-foundation",
 ]
 optional = true
 default-features = false

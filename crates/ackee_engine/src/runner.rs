@@ -13,6 +13,7 @@ use std::task::{Context, Poll, Waker};
 use ackee_platform::{GamepadBackend, Input};
 use ackee_render::{RenderError, Renderer};
 use winit::application::ApplicationHandler;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -119,6 +120,34 @@ fn low_latency_mode(setting: ackee_platform::LowLatency) -> ackee_render::LowLat
     }
 }
 
+/// Runs `job` on a thread of its own and resolves to what it returns; a panic in it carries on
+/// here. Polled without a waker, as the runner polls the renderer being made.
+#[cfg(not(target_arch = "wasm32"))]
+async fn on_own_thread<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
+    let mut handle = Some(
+        std::thread::Builder::new()
+            .name("ackee-renderer-build".into())
+            // The build is deep; a spawned thread's default stack is smaller than the main one's.
+            .stack_size(16 << 20)
+            .spawn(job)
+            .expect("the renderer's build thread starts"),
+    );
+    std::future::poll_fn(move |_| {
+        if !handle
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
+            return Poll::Pending;
+        }
+        match handle.take().map(std::thread::JoinHandle::join) {
+            Some(Ok(value)) => Poll::Ready(value),
+            Some(Err(panic)) => std::panic::resume_unwind(panic),
+            None => Poll::Pending,
+        }
+    })
+    .await
+}
+
 /// Captures the mouse for the window, or releases it (ABI 1.12). Locked is the better mode where
 /// the platform has it; Windows only confines, which raw motion makes just as good.
 fn grab_mouse(window: &Window, captured: bool) {
@@ -149,6 +178,13 @@ struct Runner {
     displays: Displays,
     /// Whether the window is kept off the screen ([`Showing::Hidden`]).
     hidden: bool,
+    /// The size the window last said it was while its renderer was being made, for the
+    /// renderer once it is: the pipelines build on a thread of their own, and a phone that
+    /// turns meanwhile (or a window that is resized) says so before there is a renderer.
+    resized_meanwhile: Option<winit::dpi::PhysicalSize<u32>>,
+    /// The device's heat and Low Power Mode, stepping the game down (Phase 100A12).
+    #[cfg(not(target_arch = "wasm32"))]
+    heat: crate::heat::HeatControl,
     /// The UI's text and captions for a screen reader (Phase 59e).
     #[cfg(not(target_arch = "wasm32"))]
     screen_reader: Option<crate::screen_reader::ScreenReader>,
@@ -165,30 +201,52 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         pads: GamepadBackend::new(),
         displays: Displays::default(),
         hidden: false,
+        resized_meanwhile: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        heat: crate::heat::HeatControl::default(),
         #[cfg(not(target_arch = "wasm32"))]
         screen_reader: None,
     };
     event_loop
         .run_app(&mut runner)
         .map_err(EngineError::EventLoop)?;
-    // The render thread stops before the shutdown systems run: they read what only the frame
-    // half knows (the presents, dynamic resolution's timings), which stopping it gives back,
-    // with the last frame drawn and presented.
-    if let Some(renderer) = runner.app.world.resource_mut::<Renderer>()
-        && let Err(error) = renderer.set_pipelined(false)
-    {
-        ackee_core::log::error!(%error, "the last frame failed");
-        runner.error.get_or_insert(error.into());
-    }
-    runner.app.run_shutdown();
+    runner.shut_down();
     runner.error.map_or(Ok(()), Err)
 }
 
 impl Runner {
+    /// Runs the shutdown systems once the event loop is done.
+    fn shut_down(&mut self) {
+        // The render thread stops before the shutdown systems run: they read what only the
+        // frame half knows (the presents, dynamic resolution's timings), which stopping it
+        // gives back, with the last frame drawn and presented.
+        if let Some(renderer) = self.app.world.resource_mut::<Renderer>()
+            && let Err(error) = renderer.set_pipelined(false)
+        {
+            ackee_core::log::error!(%error, "the last frame failed");
+            self.error.get_or_insert(error.into());
+        }
+        self.app.run_shutdown();
+    }
+
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: EngineError) {
         ackee_core::log::error!(%error, "stopping");
         self.error = Some(error);
         event_loop.exit();
+        #[cfg(target_os = "ios")]
+        self.end_ios_process(false);
+    }
+
+    /// Ends the process where the event loop cannot stop. iOS ignores a loop's exit (an app
+    /// there never quits itself), so a run that failed, or one given a frame limit (which only
+    /// development tools ask for: `ackee run --device --frames N`), shuts the app down and ends
+    /// the process itself, or it would keep running with nothing to do.
+    #[cfg(target_os = "ios")]
+    fn end_ios_process(&mut self, success: bool) -> ! {
+        self.shut_down();
+        let success = success && self.error.is_none();
+        ackee_core::log::info!(success, "the run is over; the process ends");
+        std::process::exit(if success { 0 } else { 1 });
     }
 
     /// Tells the renderer the refresh rate of the display the window is on now.
@@ -217,8 +275,15 @@ impl Runner {
         let mut context = Context::from_waker(Waker::noop());
         let result = match future.as_mut().poll(&mut context) {
             Poll::Pending => {
-                // Nothing wakes the loop when the GPU answers, so keep it spinning.
+                // Nothing wakes the loop when the GPU answers, so keep it spinning. Natively
+                // the wait is the pipeline build on its own thread, so the loop looks again
+                // every few milliseconds rather than spinning a core the build could use.
+                #[cfg(target_arch = "wasm32")]
                 event_loop.set_control_flow(ControlFlow::Poll);
+                #[cfg(not(target_arch = "wasm32"))]
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    std::time::Instant::now() + std::time::Duration::from_millis(4),
+                ));
                 return;
             }
             Poll::Ready(result) => result,
@@ -230,8 +295,12 @@ impl Runner {
             Ok(renderer) => renderer,
             Err(e) => return self.fail(event_loop, e.into()),
         };
-        // The window may have been resized while the renderer was being created.
-        let size = window.inner_size();
+        // The window may have been resized while the renderer was being created. The size a
+        // resize gave is the surface's; `inner_size` is not, on iOS, where it is the safe area.
+        let size = self
+            .resized_meanwhile
+            .take()
+            .unwrap_or_else(|| window.inner_size());
         renderer.resize(size.width, size.height);
         // Frame generation takes effect here, in the window, and nowhere else (Phase 22).
         renderer.set_frame_generation(self.app.window.frame_generation);
@@ -255,8 +324,17 @@ impl Runner {
         if let Err(e) = renderer.set_pipelined(self.app.window.pipelined_rendering) {
             return self.fail(event_loop, e.into());
         }
-        self.app.pacer = Some(FramePacer::default());
+        let mut pacer = FramePacer::default();
+        // A window on a screen keeps its frame rate limit on the display's refreshes (Phase
+        // 100A12); one that is not on any is paced by nothing, as before.
+        if !self.hidden
+            && let Some(link) = ackee_platform::display_link::DisplayLink::start(&window)
+        {
+            pacer.set_display_link(link);
+        }
+        self.app.pacer = Some(pacer);
         ackee_render::insert_renderer(&mut self.app.world, renderer);
+        publish_safe_area(&window, &mut self.app.world);
         self.app.run_startup();
         window.request_redraw();
         self.window = Some(window);
@@ -266,7 +344,28 @@ impl Runner {
     /// window that is not on the screen, which is sent no redraws, has run for it
     /// ([`Showing::Hidden`]).
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        // No frame runs until the renderer is made and startup has run. The pipelines build
+        // on a thread of their own meanwhile, and the system may ask the window to redraw
+        // before they are done (iOS does); the splash is on the window until then.
+        if self.window.is_none() {
+            return;
+        }
+        // iOS settles a window's safe area only once it is on its scene and laid out, and
+        // again after a turn, with no event of its own, so it is read each frame there.
+        #[cfg(target_os = "ios")]
+        if let Some(window) = self.window.clone() {
+            publish_safe_area(&window, &mut self.app.world);
+        }
         let replaying = replaying(&self.app.world);
+        // A warm device or Low Power Mode steps the drawing down, except in a run that must
+        // reproduce itself, which draws as it would anywhere.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !replaying
+            && self.app.fixed_delta.is_none()
+            && let Some(renderer) = self.app.world.resource_mut::<Renderer>()
+        {
+            self.heat.tick(renderer);
+        }
         // Pads are read at the start of the frame, as the window's own events arrive
         // before it. A replay plays its own recorded pads; the ones on the desk are
         // not read into it.
@@ -306,6 +405,10 @@ impl Runner {
         }
         if let Err(e) = self.app.frame() {
             return self.fail(event_loop, e);
+        }
+        // What `ackee run --device` waits for (Phase 100A8): the game is up and drawing.
+        if self.app.frame_count() == 1 {
+            ackee_core::log::info!("the first frame is drawn");
         }
         // What the frame shows as text, for a screen reader if one is listening.
         #[cfg(not(target_arch = "wasm32"))]
@@ -407,6 +510,10 @@ impl Runner {
                 .is_some()
         {
             event_loop.exit();
+            #[cfg(target_os = "ios")]
+            if limit_reached {
+                self.end_ios_process(true);
+            }
             return;
         }
         // The frame rate limit, last of all: after the present and before the next
@@ -421,18 +528,32 @@ impl ApplicationHandler for Runner {
             return;
         }
         let config = &self.app.window;
+        // Cmd+Q closes the window, so the game hears it as the close button.
+        ackee_platform::app_menu::install(&config.title);
         let showing = Showing::of(
             self.app.hidden_window,
             std::env::var("ACKEE_WINDOW").ok().as_deref(),
         );
         let attributes = Window::default_attributes()
             .with_title(config.title.clone())
-            .with_inner_size(LogicalSize::new(config.width, config.height))
             .with_resizable(config.resizable)
             // A window shown in the background leaves the keyboard where it is.
             .with_active(showing == Showing::Shown)
             // Shown once the screen reader's adapter is on it, as AccessKit asks.
             .with_visible(false);
+        // On a phone or tablet the window is the screen (Phase 100A7): `[window]`'s size is
+        // a desktop window's, and winit would make the view that size.
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        let attributes = attributes.with_inner_size(LogicalSize::new(config.width, config.height));
+        // The status bar and the home indicator stay out of a game's way; the indicator comes
+        // back when the player touches the bottom edge.
+        #[cfg(target_os = "ios")]
+        let attributes = {
+            use winit::platform::ios::WindowAttributesExtIOS;
+            attributes
+                .with_prefers_status_bar_hidden(true)
+                .with_prefers_home_indicator_hidden(true)
+        };
         // The mode and monitor `[window]` asks for (ABI 1.20).
         let attributes = self.displays.attributes(event_loop, config, attributes);
         let window = match event_loop.create_window(attributes) {
@@ -477,13 +598,29 @@ impl ApplicationHandler for Runner {
         let size = window.inner_size();
         let vsync = self.app.window.vsync;
         let hdr = self.app.window.hdr;
-        let future = Box::pin(Renderer::with_surface_hdr(
+        // The web has one thread, which the whole build runs on.
+        #[cfg(target_arch = "wasm32")]
+        let future: RendererFuture = Box::pin(Renderer::with_surface_hdr(
             window.clone(),
             size.width,
             size.height,
             vsync,
             hdr,
         ));
+        // Elsewhere the pipelines build on a thread of their own, with the splash on the
+        // window, while this one goes back to the window's events: iOS ends an app whose main
+        // thread stops answering (ten seconds where the game opened behind the lock screen),
+        // and a desktop calls a window that stops answering hung (Phase 100A8).
+        #[cfg(not(target_arch = "wasm32"))]
+        let future: RendererFuture = {
+            let target = window.clone();
+            Box::pin(async move {
+                let start =
+                    Renderer::start_with_surface_hdr(target, size.width, size.height, vsync, hdr)
+                        .await?;
+                Ok(on_own_thread(move || start.finish()).await)
+            })
+        };
         self.pending = Some((window, future));
         self.poll_renderer(event_loop);
     }
@@ -560,8 +697,12 @@ impl ApplicationHandler for Runner {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
-                    renderer.resize(size.width, size.height);
+                match self.app.world.resource_mut::<Renderer>() {
+                    Some(renderer) => renderer.resize(size.width, size.height),
+                    None => self.resized_meanwhile = Some(size),
+                }
+                if let Some(window) = &self.window {
+                    publish_safe_area(window, &mut self.app.world);
                 }
                 self.note_refresh_rate();
                 // A captured mouse is confined to the window's old rectangle until it is
@@ -608,8 +749,97 @@ impl ApplicationHandler for Runner {
     }
 }
 
+/// The device's safe area, as insets in pixels, for the UI anchored to it and the on-screen
+/// controls (Phase 100A15/16), published when the window is made, when it is resized and on
+/// iOS each frame. On iOS winit gives the window's safe area as its inner rectangle and the
+/// screen as its outer one; a desktop window's is all of it.
+fn publish_safe_area(window: &Window, world: &mut ackee_ecs::World) {
+    #[cfg(target_os = "ios")]
+    let insets = match (window.inner_position(), window.outer_position()) {
+        (Ok(inner), Ok(outer)) => {
+            let (inner_size, outer_size) = (window.inner_size(), window.outer_size());
+            let left = (inner.x - outer.x).max(0) as f32;
+            let top = (inner.y - outer.y).max(0) as f32;
+            [
+                left,
+                top,
+                (outer_size.width as f32 - inner_size.width as f32 - left).max(0.0),
+                (outer_size.height as f32 - inner_size.height as f32 - top).max(0.0),
+            ]
+        }
+        _ => [0.0; 4],
+    };
+    #[cfg(not(target_os = "ios"))]
+    let insets = {
+        let _ = window;
+        [0.0; 4]
+    };
+    if world.resource::<ackee_platform::device::Device>().is_none() {
+        world.insert_resource(ackee_platform::device::Device::default());
+    }
+    if let Some(device) = world.resource_mut::<ackee_platform::device::Device>()
+        && device.safe_area != insets
+    {
+        ackee_core::log::info!(
+            left = insets[0],
+            top = insets[1],
+            right = insets[2],
+            bottom = insets[3],
+            "the screen's safe area, in pixels"
+        );
+        device.safe_area = insets;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Polls `future` as the runner does, with no waker, until it is ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_until_ready<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the job never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_job_on_its_own_thread_leaves_this_one_free_and_returns_its_value() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let mut job = std::pin::pin!(super::on_own_thread(move || {
+            wait.recv().unwrap();
+            std::thread::current().name().map(str::to_owned)
+        }));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        // The job is waiting, and the poll comes straight back rather than waiting with it.
+        assert!(job.as_mut().poll(&mut context).is_pending());
+        release.send(()).unwrap();
+        assert_eq!(
+            poll_until_ready(job).as_deref(),
+            Some("ackee-renderer-build")
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_panic_on_the_job_s_thread_carries_on_here() {
+        let caught = std::panic::catch_unwind(|| {
+            poll_until_ready(super::on_own_thread(|| -> u32 {
+                panic!("the build failed")
+            }))
+        });
+        let panic = caught.unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"the build failed"));
+    }
     use super::*;
 
     /// A window is shown and focused unless a test hides it or `ACKEE_WINDOW` says otherwise.

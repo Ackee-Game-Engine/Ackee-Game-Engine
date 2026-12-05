@@ -18,19 +18,32 @@
 /// `<exe> --crash-monitor <socket> <crash dir>`.
 pub const MONITOR_FLAG: &str = "--crash-monitor";
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub(crate) use imp::{context_changed, frame_changed, panics_changed};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub use imp::{run_monitor, start_monitor};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
 pub(crate) fn context_changed() {}
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
 pub(crate) fn frame_changed(_frame: u64, _uptime_secs: f64) {}
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
 pub(crate) fn panics_changed(_count: u64, _recent: &[String]) {}
 
-#[cfg(not(target_arch = "wasm32"))]
+/// iOS starts no second process (Phase 100A7): native crashes there go to the system's crash
+/// logs, which Xcode's Organizer and TestFlight collect. Panics are still reported.
+#[cfg(target_os = "ios")]
+pub fn start_monitor(_exe: &std::path::Path) -> Result<(), String> {
+    Err("iOS starts no crash monitor; native crashes go to the system's crash logs".into())
+}
+
+/// See [`start_monitor`]: there is no monitor to run on iOS.
+#[cfg(target_os = "ios")]
+pub fn run_monitor(_args: &[String]) -> Result<(), String> {
+    Err("iOS starts no crash monitor".into())
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 mod imp {
     use std::path::{Path, PathBuf};
     use std::process::Child;

@@ -1,4 +1,5 @@
-use alloc::{borrow::ToOwned as _, sync::Arc, vec::Vec};
+// Ackee: `format` and `String` for force_early_fragment_tests (third_party/PATCHES.md, wgpu-hal entry 10).
+use alloc::{borrow::ToOwned as _, format, string::String, sync::Arc, vec::Vec};
 use core::{mem::align_of, ptr::NonNull};
 
 use bytemuck::TransparentWrapper;
@@ -158,6 +159,23 @@ const fn convert_vertex_format_to_naga(format: wgt::VertexFormat) -> nt::VertexF
     }
 }
 
+/// Ackee: puts `[[early_fragment_tests]]` on the line before the fragment function
+/// `entry_point` in `source`, naga's MSL (third_party/PATCHES.md, wgpu-hal entry 10): the first
+/// top-level `fragment` line that names the function and opens its parameter list.
+fn force_early_fragment_tests(source: String, entry_point: &str) -> String {
+    let opening = format!(" {entry_point}(");
+    let mut out = String::with_capacity(source.len() + 32);
+    let mut done = false;
+    for line in source.split_inclusive('\n') {
+        if !done && line.starts_with("fragment ") && line.contains(&opening) {
+            out.push_str("[[early_fragment_tests]]\n");
+            done = true;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 impl super::Device {
     fn load_shader(
         &self,
@@ -261,6 +279,21 @@ impl super::Device {
                     &pipeline_options,
                 )
                 .map_err(|e| crate::PipelineError::Linkage(stage_bit, format!("MSL: {e:?}")))?;
+                // Ackee: naga's MSL back end drops `@early_depth_test(force)`; the fragment
+                // function gets `[[early_fragment_tests]]` in front of it here
+                // (third_party/PATCHES.md, wgpu-hal entry 10).
+                let source = match (naga_stage, info.entry_point_names.first()) {
+                    (naga::ShaderStage::Fragment, Some(Ok(name)))
+                        if module.entry_points.iter().any(|ep| {
+                            ep.stage == naga::ShaderStage::Fragment
+                                && ep.name == stage.entry_point
+                                && ep.early_depth_test == Some(naga::EarlyDepthTest::Force)
+                        }) =>
+                    {
+                        force_early_fragment_tests(source, name)
+                    }
+                    _ => source,
+                };
 
                 log::debug!(
                     "Naga generated shader for entry point '{}' and stage {:?}\n{}",
@@ -276,7 +309,6 @@ impl super::Device {
                 if available!(macos = 11.0, ios = 13.0, tvos = 14.0, visionos = 1.0) {
                     options.setPreserveInvariance(true);
                 }
-
                 let library = self
                     .shared
                     .device

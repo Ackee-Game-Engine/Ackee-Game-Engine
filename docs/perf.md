@@ -5539,8 +5539,8 @@ run without the heat controller stepping the preset down.
 |---|---|---|---|
 | iPhone 14 (A15, 6 GB) | The platformer, Downlevel, Mobile Low | 16.67 ms (60 fps) | not yet (100A23) |
 | iPad Pro 11-inch (M2, 8 GB) | The villa, Full, Mobile High | 33.3 ms (30 fps) | not yet (100A23) |
-| MacBook Pro (Apple silicon, 8 GB) | The villa at 1080p, Full, High | 16.67 ms (60 fps) | not yet (100A23) |
-| MacBook Pro (Apple silicon, 8 GB) | Dynamic GI (Phase 13) at 1080p, its passes alone | 6 ms | not yet (100A23) |
+| MacBook Pro (Apple silicon, 8 GB) | The villa at 1080p, Full, High | 16.67 ms (60 fps) | **missed**: 140.3 ms mean, 158.7 ms p99 on an M2 (below) |
+| MacBook Pro (Apple silicon, 8 GB) | Dynamic GI (Phase 13) at 1080p, its passes alone | 6 ms | **not measurable yet**; the whole frame is 57.1 ms on an M2 (below) |
 
 The frame budget is the whole frame at the preset's target rate, as the player's report
 counts it, with the render scale the preset starts at (0.75 on Mobile Low). The 6 ms is the
@@ -5554,7 +5554,7 @@ measured row says which it was taken on.
 |---|---|---|
 | iPhone 14 | 1.5 GB resident | iOS ends an app above roughly 3 GB on a 6 GB phone; half of that leaves the system and the GPU driver room. Mobile Low's texture budget is 384 MB of it. |
 | iPad Pro 11-inch (M2) | 3 GB resident | The same share of 8 GB; Mobile High's texture budget is 1.5 GB of it. |
-| MacBook Pro (Apple silicon, 8 GB) | 4 GB resident | Unified memory: what the game takes the editor, Xcode and the build cannot have. |
+| MacBook Pro (Apple silicon, 8 GB) | 4 GB resident | Unified memory: what the game takes the editor, Xcode and the build cannot have. **Met**: the villa peaks at 1.3 GB, the GI tour at 0.9 GB (below). |
 
 Resident is the process's physical footprint, as Xcode's memory gauge and the player's report
 give it, the GPU's allocations included (on Apple silicon they are the same memory).
@@ -5565,5 +5565,44 @@ give it, the GPU's allocations included (on Apple silicon they are the same memo
 |---|---|---|
 | The platformer's IPA | 200 MB | Above it the App Store asks before downloading over a phone's data. |
 | The villa's IPA, installed | 4 GB, the rest as on-demand resources | The App Store's limit for the app itself; `ackee package --chunk` (100A24) moves the rest to on-demand packs. |
-| The platformer's `.app`, notarized | 200 MB | The same game as the IPA; Metal shaders and the player are the same. |
+| The platformer's `.app`, notarized | 200 MB | The same game as the IPA; Metal shaders and the player are the same. **Met** at 75 MB, signed ad hoc and not yet notarized (below). |
 | An asset or graph edit, saved to shown on the iPhone | 2 s | Part A's "done" for the live link (100A21). |
+
+### Measured on the Mac (Phase 100A23)
+
+Taken 2026-12-04 on a 13-inch MacBook Pro (M2, 2022, 8 GB) on macOS 26, Metal, with the
+packaged release players (`ackee package --static`).
+The window is headless at 1920×1080, which the Mac's compositor does not pace, so these are
+the GPU's own frame times.
+
+```bash
+target/debug/ackee package samples/villa_rust --static --out out/villa
+/usr/bin/time -l out/villa/villa_rust --mute --headless-size 1920x1080 \
+    --frames 400 --frame-times 200
+target/debug/ackee package samples/gi_rust --static --out out/gi
+/usr/bin/time -l out/gi/gi_rust --mute --headless-size 1920x1080 \
+    --replay samples/gi_assets/replays/tour.ron --frames 900 --frame-times 600
+```
+
+| Run | Mean | Median | 99th percentile | Peak footprint |
+|---|---|---|---|---|
+| The villa, Full, High (200 frames after 200) | 140.33 ms (7 fps) | 143.99 ms | 158.71 ms | 1.22–1.30 GB |
+| The GI tour, Full (600 frames after 300) | 57.13 ms (17 fps) | 57.62 ms | 70.05 ms | 0.91 GB |
+
+Peak footprint is `time -l`'s, which on Apple silicon counts the GPU's allocations. The
+platformer's `.app` (`ackee package samples/platformer_rust --target macos`) is 75 MB.
+
+Both frame budgets are missed by a wide margin, the villa's by more than eight times. They
+are left as they were set: they are what a Mac should do, and this is where the work is.
+
+- **Where the villa's frame goes.** Apple's GPUs take no timestamps inside a pass, so
+  `--perf-report` has no per-pass times on Metal and the 6 ms GI row cannot be read off it.
+  An Instruments trace (`xcrun xctrace record --template 'Metal System Trace'`), taken while
+  the Metal work was under way with a build that compiled its shaders without fast math, put
+  most of the villa's frame in two places: the forward pass's fragment shading and the froxel
+  fog's compute. Those two are where the Mac's first optimisation goes, and a per-pass split
+  through Metal's counter sample buffers at stage boundaries is what would let the GI row be
+  measured.
+- **Not yet measured:** ten minutes at a time, as the rows ask; the heat controller's steps
+  over such a run; and a window on screen, paced by the display.
+

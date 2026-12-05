@@ -25,6 +25,18 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   `Info.plist` from the new `[macos]` section of `ackee.toml` (`bundle_id`, `version`,
   `build`, `category`), an `.icns` from `[package] icon`, signed ad hoc or with
   `--sign <identity> [--entitlements file]` for the hardened runtime.
+- `ackee package --target macos --notarize <keychain profile>` (Phase 100A24) has Apple
+  notarize a Developer ID build, staples the ticket and checks it with Gatekeeper; a refusal
+  fails the package with the issues from Apple's log. You store the credentials once with
+  `xcrun notarytool store-credentials`; Ackee only names the profile.
+- `ackee package --target macos --mac-app-store` (Phase 100A24) makes a sandboxed `.app` and
+  its installer `.pkg` for the Mac App Store, with `--installer-sign <identity>` and
+  `--provisioning-profile <file>`. Entitlements of your own must turn the App Sandbox on.
+- Heat and battery on macOS and iOS (Phase 100A12): the window reads the thermal state and
+  Low Power Mode once a second and lowers the resolution ceiling as the device warms (85%,
+  70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
+  back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
+  heat.
 - `ackee doctor macos` and `ackee doctor ios [--remote <mac>]` (Phase 100A6) check a Mac, this
   one or one over SSH, for a build: the macOS and Xcode versions, the iOS SDKs, the Rust
   targets, free disk and memory (and how many compile jobs that memory allows).
@@ -166,6 +178,13 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- The Rust demo builds again with ABI 1.54's touch input: a player on a touch screen is shown
+  the pad's controls, as the C++ demo shows them.
+- Metal on Apple silicon (Phase 100A2) draws the frames the other backends draw: meshlets use
+  the compute cull rather than wgpu's mesh shaders, which drew models missing on an M2;
+  texture streaming's feedback keeps the early depth test; and a level-of-detail crossfade
+  decides its dither before the shading, where the M2's compiler sometimes drew the finer level
+  whole and the coarser one not at all.
 - A GPU with too few sampled textures a shader stage for the Full tier (32), or without cube
   map arrays or comparison samplers, runs the Downlevel tier instead of failing to build the
   forward pass; the iOS Simulator's GPU is one.

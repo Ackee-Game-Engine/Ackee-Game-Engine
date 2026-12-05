@@ -49,18 +49,76 @@ category = "public.app-category.action-games"
 ```
 
 The bundle is signed ad hoc, which runs on your own Mac. To give it to anyone else, sign it
-with your Developer ID for the hardened runtime and have Apple notarize it:
+with your Developer ID for the hardened runtime and have Apple notarize it. This is the
+default way to ship a Mac game:
 
 ```bash
-ackee package my_game --target macos --sign "Developer ID Application: Studio (TEAMID)"
-ditto -c -k --keepParent "dist/my_game-macos/My Game.app" my_game.zip
-xcrun notarytool submit my_game.zip --keychain-profile <profile> --wait
-xcrun stapler staple "dist/my_game-macos/My Game.app"
+xcrun notarytool store-credentials ackee     # once: you sign in here, not Ackee
+ackee package my_game --target macos \
+    --sign "Developer ID Application: Studio (TEAMID)" --notarize ackee
 ```
 
-`--entitlements <file>` adds entitlements to the signature. Your certificates and the
-notary credentials stay in your keychain; Ackee never reads them and never signs in to an
+`--notarize <profile>` zips the app, sends it with `notarytool submit --keychain-profile
+<profile> --wait`, staples the ticket to the app and has Gatekeeper (`spctl --assess`) check
+it. If Apple refuses it, the package fails with the issues from Apple's log. `--entitlements
+<file>` adds entitlements to the signature. Your certificates and the notary credentials stay
+in your keychain; Ackee only names the profile, never reads them and never signs in to an
 Apple account.
+
+### The Mac App Store
+
+```bash
+ackee package my_game --target macos --mac-app-store \
+    --sign "Apple Distribution: Studio (TEAMID)" \
+    --installer-sign "3rd Party Mac Developer Installer: Studio (TEAMID)" \
+    --provisioning-profile ~/Downloads/My_Game_Mac_App_Store.provisionprofile
+```
+
+makes `dist/my_game-mac-app-store/<Title>.app` in the App Sandbox and, beside it,
+`<Title>.pkg`, the installer package App Store Connect takes (upload it with Transporter or
+`xcrun altool`). The store build is not notarized: the store signs what it ships. Without
+`--entitlements` it has the sandbox alone (`com.apple.security.app-sandbox`); a file of your
+own must turn the sandbox on too, or the package is refused. The provisioning profile is
+copied into the bundle as `embedded.provisionprofile` without being read.
+
+Without the identities the build is signed ad hoc and its package left unsigned, which
+installs and runs only on your own Mac. That is the way to try the sandbox before you send a
+build: the game's files then live in its container, `~/Library/Containers/<bundle id>/Data`,
+where the paths below point inside a sandboxed app.
+
+## Metal on Apple silicon
+
+Every Apple GPU draws with the Full tier. What each adds on top of it is asked of the device
+when the renderer starts; `cargo test -p ackee_render --test metal -- --nocapture` prints it.
+An Apple M2 (macOS 26) reports:
+
+| Capability | M2 | What it decides |
+|---|---|---|
+| Full tier | yes | forward and deferred, clustered lights, dynamic GI, GPU particles |
+| GPU-driven meshlets | yes | compute culling and indirect draws |
+| Mesh shaders | offered, not used | Metal's meshlets use the compute cull (below) |
+| 64-bit atomics | yes | virtual geometry rasterized in one pass |
+| Ray queries | yes | traced shadows, reflections and GI |
+| Bindless materials | yes | a traced hit reads the material it lands on |
+| Forced early depth | yes | texture streaming's feedback keeps the depth test first |
+| ASTC and BC textures | yes | cooked textures upload as they are |
+| Opacity micromaps, DLSS, Mega Geometry | no | NVIDIA's; the portable paths draw instead |
+
+Three things make Metal draw what the other backends draw (Phase 100A2), each held by the
+renderer's tests on the M2:
+
+- **Mesh shaders are not used on Metal.** wgpu offers them on an M2, but the frames it drew
+  with them lost every model drawn through meshlets. The compute cull draws the same frame, so
+  Metal takes it, and the log says why.
+- **`[[early_fragment_tests]]` reaches Metal**, so texture streaming's feedback keeps the depth
+  test before the shader there as on Vulkan and D3D12 (a change to the engine's copy of wgpu,
+  `third_party/PATCHES.md`).
+- **A crossfade's dither is decided before the shading.** A model crossing between two levels
+  of detail draws both, each keeping its share of a 4×4 dither. Tested after the lighting, as
+  it was, the M2's Metal compiler answered as if the draw were not fading, in some builds and
+  not others: the finer level drew whole and the coarser one not at all, in the forward pass
+  and over the pre-pass's depth alike. Each entry point now asks first and discards where it
+  always did, which changes nothing on the other backends.
 
 ## Where a game keeps things
 

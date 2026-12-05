@@ -494,6 +494,9 @@ impl RenderCaps {
         if forced_off {
             return Some("ACKEE_MESH_SHADERS or ACKEE_GPU_DRIVEN asks for the fallback");
         }
+        if backend == wgpu::Backend::Metal {
+            return Some(METAL_MESH_SHADERS);
+        }
         if features.contains(Self::MESH_SHADER_FEATURES) {
             return (!Self::mesh_shader_limits(limits))
                 .then_some("the adapter's mesh shader limits are below the renderer's floor");
@@ -614,7 +617,8 @@ impl RenderCaps {
                 && storage_buffers
                 && indirect_draws
                 && features.contains(Self::MESH_SHADER_FEATURES)
-                && Self::mesh_shader_limits(limits),
+                && Self::mesh_shader_limits(limits)
+                && backend != wgpu::Backend::Metal,
             wide_atomics: full
                 && compute_shaders
                 && storage_buffers
@@ -645,6 +649,14 @@ pub(crate) fn why(error: &ackee_upscale::UpscaleError) -> String {
 /// Whether an environment variable asks for a capability's fallback. Anything but `off`, `0`
 /// or `false` leaves the answer to the adapter.
 /// Whether console variable `name` (Phase 85b; its old `ACKEE_*` name still works) is `off`.
+/// Why Metal draws meshlets with the compute cull (Phase 100A2). wgpu offers task and mesh
+/// shaders on Apple GPUs from the M2 on, but the frames it draws with them on an M2 are wrong:
+/// the clustered lights' market (`tests/clustered.rs`) loses every meshlet-drawn model and its
+/// lighting, where the compute cull draws the frame the Downlevel tier does. Until that is
+/// found in the vendored wgpu, Metal takes the compute path, which draws the same frame.
+const METAL_MESH_SHADERS: &str = "wgpu's mesh shaders on Metal draw wrong frames (Phase 100A2); \
+                                  the compute cull draws Metal's meshlets";
+
 fn forced_off(name: &str) -> bool {
     ackee_core::cvar::forced_off(name)
 }
@@ -865,6 +877,22 @@ mod tests {
             why(mesh, &big, wgpu::Backend::Dx12, true)
                 .is_some_and(|w| w.contains("ACKEE_MESH_SHADERS"))
         );
+    }
+
+    /// An Apple GPU offers mesh shaders, but Metal draws meshlets with the compute cull until
+    /// wgpu's Metal mesh shaders draw the right frame (Phase 100A2).
+    #[test]
+    fn metal_draws_meshlets_with_the_compute_cull() {
+        let big = RenderCaps::full_test_limits().using_recommended_minimum_mesh_shader_values();
+        let mesh = RenderCaps::MESH_SHADER_FEATURES;
+        let full = wgpu::DownlevelCapabilities::default();
+        let metal = RenderCaps::from_parts(&full, &big, mesh, wgpu::Backend::Metal, None);
+        assert!(metal.gpu_driven && !metal.mesh_shaders, "{metal:?}");
+        let vulkan = RenderCaps::from_parts(&full, &big, mesh, wgpu::Backend::Vulkan, None);
+        assert!(vulkan.mesh_shaders);
+        let why =
+            RenderCaps::why_no_mesh_shaders_from_parts(mesh, &big, wgpu::Backend::Metal, false);
+        assert!(why.is_some_and(|w| w.contains("Metal")), "{why:?}");
     }
 
     /// DLSS is an axis on top of Full like the others: the override and the tier come first,

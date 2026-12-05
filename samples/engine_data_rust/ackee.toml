@@ -1,0 +1,9 @@
+[project]
+name = "engine_data_rust"
+language = "rust"
+
+[game]
+scene = "../engine_data_assets/level.ron"
+
+[window]
+title = "Ackee Engine Data (Rust)"

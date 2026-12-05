@@ -7326,6 +7326,50 @@ protected:
         return names;
     }
 
+    /// Whether the host has the ABI 1.57 engine components and their schemas (ADR 0157).
+    [[nodiscard]] bool has_engine_data() const { return api().abi_minor >= ACKEE_ENGINE_DATA_MINOR; }
+    /// The names of every engine component a query can name.
+    [[nodiscard]] std::vector<std::string> engine_components() const {
+        std::vector<std::string> names;
+        if (!has_engine_data()) {
+            return names;
+        }
+        const std::uint32_t count = api().engine_component_count(context().host);
+        names.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            std::string name(api().engine_component_name(context().host, i, nullptr, 0), '\0');
+            api().engine_component_name(context().host, i, name.data(), name.size());
+            names.push_back(std::move(name));
+        }
+        return names;
+    }
+    /// One field of an engine component's schema.
+    struct ComponentField {
+        std::string name;
+        /// An `ACKEE_PROPERTY_*` constant.
+        std::uint32_t type = 0;
+        std::uint32_t offset = 0;
+    };
+    /// The fields of the engine component `name`, empty for no such component.
+    [[nodiscard]] std::vector<ComponentField> component_fields(std::string_view name) const {
+        std::vector<ComponentField> fields;
+        AckeeComponentSchema schema{};
+        if (!has_engine_data() ||
+            !api().component_schema(context().host, name.data(), name.size(), &schema)) {
+            return fields;
+        }
+        for (std::uint32_t i = 0; i < schema.field_count; ++i) {
+            AckeeComponentField field{};
+            const std::size_t length = api().component_field(context().host, name.data(), name.size(), i,
+                                                             &field, nullptr, 0);
+            std::string text(length, '\0');
+            api().component_field(context().host, name.data(), name.size(), i, nullptr, text.data(),
+                                  text.size());
+            fields.push_back({std::move(text), field.type_, field.offset});
+        }
+        return fields;
+    }
+
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }
     /// Asks the engine to preload each of `paths` (relative to the asset directory) on its I/O
     /// workers. Returns how many it took; a path already asked for counts.

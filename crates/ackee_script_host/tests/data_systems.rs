@@ -146,6 +146,7 @@ fn add_crowd_agent_term(host: &mut ScriptHost) {
         size: size_of::<FakeAgent>(),
         register: |world| world.register_component::<FakeAgent>(),
         lookup: |world| world.component_id::<FakeAgent>(),
+        fields: &[],
     });
 }
 

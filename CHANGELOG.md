@@ -15,6 +15,12 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Engine components as query data (ABI 1.57): systems query and write `Velocity`, `PointLight`,
+  `SpotLight`, `DirectionalLight` and `Camera` beside their own data, and the engine carries
+  the writes to the physics and the renderer. Each engine component a query can name
+  publishes a schema (`component_schema`, `component_field`). `samples/engine_data_rust` rolls
+  balls by their velocity ([Data and systems](docs/book/src/data-and-systems.md#engine-components)).
+
 - Rules (ABI 1.56): every labelled system of the schedule, the engine's and the modules', is a
   rule entity that can be switched off and on again, keeping its place in the order. A module
   system declared `replaces = "physics"` runs in place of an engine rule. `[rules] disabled` in
@@ -98,6 +104,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- A parallel layer whose systems were out of insertion order ran some of them with another
+  system's view of the world, which a debug build caught as an undeclared access.
 - A transform set on a spawned prefab in the frame it was spawned now takes. It used to be
   replaced by the spawn's own transform when the prefab was attached at the end of the frame.
 - macOS (Metal): lit surfaces no longer draw black. wgpu's Metal mesh shaders lose what the

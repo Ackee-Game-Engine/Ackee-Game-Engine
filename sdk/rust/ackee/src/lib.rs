@@ -74,6 +74,7 @@ mod debug;
 mod destruction;
 mod display;
 pub mod ease;
+mod engine_data;
 mod entity_materials;
 mod far_field;
 mod full_body;
@@ -153,6 +154,9 @@ pub use data::{
 pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
+pub use engine_data::{
+    Camera, ComponentField, ComponentSchema, DirectionalLight, PointLight, SpotLight, Velocity,
+};
 pub use far_field::GridCell;
 pub use functions::OwnedValue;
 pub use fx_channels::ChannelStats;
@@ -231,6 +235,7 @@ pub mod prelude {
         Added, Changed, Commands, CrowdAgentData, Data, GlobalTransform, Marked, Mut, Parent,
         Query, Res, ResMut, Resource, SystemCtx, With, Without, system,
     };
+    pub use crate::{Camera, DirectionalLight, PointLight, SpotLight, Velocity};
     pub use crate::{MaterialRef, MeshData, MeshFlags, MeshHandle, RuntimeMaterial, Submesh};
     pub use crate::{Sculpt, SculptTool, TerrainClear};
 }

@@ -129,8 +129,41 @@ pub fn engine_term() -> ackee_script_host::EngineTerm {
         size: size_of::<CrowdAgent>(),
         register: |world| world.register_component::<CrowdAgent>(),
         lookup: |world| world.component_id::<CrowdAgent>(),
+        fields: CROWD_AGENT_FIELDS,
     }
 }
+
+const CROWD_AGENT_FIELDS: &[ackee_script_host::EngineField] = {
+    use ackee_script_api::*;
+    use ackee_script_host::EngineField as F;
+    use std::mem::offset_of;
+    &[
+        F::new(
+            "crowd",
+            ACKEE_PROPERTY_ENTITY,
+            offset_of!(CrowdAgent, crowd),
+        ),
+        F::new(
+            "position",
+            ACKEE_PROPERTY_VEC2,
+            offset_of!(CrowdAgent, position),
+        ),
+        F::new(
+            "velocity",
+            ACKEE_PROPERTY_VEC2,
+            offset_of!(CrowdAgent, velocity),
+        ),
+        F::new("goal", ACKEE_PROPERTY_VEC2, offset_of!(CrowdAgent, goal)),
+        F::new("radius", ACKEE_PROPERTY_F32, offset_of!(CrowdAgent, radius)),
+        F::new("slot", ACKEE_PROPERTY_U32, offset_of!(CrowdAgent, slot)),
+        F::new("band", ACKEE_PROPERTY_U32, offset_of!(CrowdAgent, band)),
+        F::new(
+            "arrived",
+            ACKEE_PROPERTY_U32,
+            offset_of!(CrowdAgent, arrived),
+        ),
+    ]
+};
 
 /// A crowd that walks: what is not per agent, and which entity holds each of its slots.
 #[derive(Debug, Clone)]

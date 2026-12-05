@@ -49,6 +49,7 @@ mod display_macos;
 mod display_windows;
 pub mod effects;
 pub mod engine_components;
+pub mod engine_data;
 pub mod entity_materials;
 pub mod env_query;
 mod error;

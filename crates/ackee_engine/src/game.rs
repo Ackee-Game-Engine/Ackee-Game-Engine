@@ -357,6 +357,8 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     // its name. Asking whether the world is drawn at all is `ackee_render::is_headless`, which
     // needs no renderer.
     schedule.guard_resource::<Renderer>();
+    // Engine components as query data (ABI 1.57): pulled first, applied last.
+    crate::engine_data::add_systems(schedule);
     schedule.add_system(
         Stage::PostUpdate,
         system(|world: &mut World| {

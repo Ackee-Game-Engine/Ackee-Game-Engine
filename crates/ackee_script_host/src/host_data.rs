@@ -34,7 +34,48 @@ pub struct EngineTerm {
     pub register: fn(&mut World) -> ComponentId,
     /// Its id, if registered.
     pub lookup: fn(&World) -> Option<ComponentId>,
+    /// Its fields, as `component_field` gives them (ABI 1.57).
+    pub fields: &'static [EngineField],
 }
+
+/// One field of an [`EngineTerm`]'s C layout (ABI 1.57).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineField {
+    pub name: &'static str,
+    /// An `ACKEE_PROPERTY_*` constant.
+    pub ty: u32,
+    pub offset: u32,
+}
+
+impl EngineField {
+    pub const fn new(name: &'static str, ty: u32, offset: usize) -> Self {
+        Self {
+            name,
+            ty,
+            offset: offset as u32,
+        }
+    }
+}
+
+const TRANSFORM_FIELDS: &[EngineField] = &[
+    EngineField::new(
+        "translation",
+        ACKEE_PROPERTY_VEC3,
+        std::mem::offset_of!(AckeeTransformData, translation),
+    ),
+    EngineField::new(
+        "rotation",
+        ACKEE_PROPERTY_QUAT,
+        std::mem::offset_of!(AckeeTransformData, rotation),
+    ),
+    EngineField::new(
+        "scale",
+        ACKEE_PROPERTY_VEC3,
+        std::mem::offset_of!(AckeeTransformData, scale),
+    ),
+];
+
+const PARENT_FIELDS: &[EngineField] = &[EngineField::new("entity", ACKEE_PROPERTY_ENTITY, 0)];
 
 /// The transforms a module reads as `AckeeTransformData`: offered only by a build that lays
 /// the engine's `Transform` out that way ([`ackee_scene::TRANSFORM_HAS_C_LAYOUT`]).
@@ -51,6 +92,7 @@ pub(crate) fn builtin_engine_terms() -> Vec<EngineTerm> {
             size: size_of::<Transform>(),
             register: |world| world.register_component::<Transform>(),
             lookup: |world| world.component_id::<Transform>(),
+            fields: TRANSFORM_FIELDS,
         });
         terms.push(EngineTerm {
             name: "GlobalTransform",
@@ -59,6 +101,7 @@ pub(crate) fn builtin_engine_terms() -> Vec<EngineTerm> {
             size: size_of::<GlobalTransform>(),
             register: |world| world.register_component::<GlobalTransform>(),
             lookup: |world| world.component_id::<GlobalTransform>(),
+            fields: TRANSFORM_FIELDS,
         });
     }
     terms.push(EngineTerm {
@@ -68,6 +111,7 @@ pub(crate) fn builtin_engine_terms() -> Vec<EngineTerm> {
         size: size_of::<Parent>(),
         register: |world| world.register_component::<Parent>(),
         lookup: |world| world.component_id::<Parent>(),
+        fields: PARENT_FIELDS,
     });
     terms
 }
@@ -222,11 +266,22 @@ impl ScriptHost {
 
     /// The engine term of this name.
     pub(crate) fn engine_term(&self, name: &str) -> Option<(usize, EngineTerm)> {
+        let name = name.strip_prefix("engine.").unwrap_or(name);
         self.engine_terms
             .iter()
             .enumerate()
             .find(|(_, t)| t.name == name)
             .map(|(i, t)| (i, *t))
+    }
+
+    /// The `index`th engine term, in the order they were added.
+    pub fn engine_term_at(&self, index: usize) -> Option<EngineTerm> {
+        self.engine_terms.get(index).copied()
+    }
+
+    /// The engine term called `name`.
+    pub fn engine_term_named(&self, name: &str) -> Option<EngineTerm> {
+        self.engine_term(name).map(|(_, t)| t)
     }
 
     /// The names of the engine terms, in the order they were added.
@@ -236,6 +291,13 @@ impl ScriptHost {
 
     /// The handle (`ComponentId` index + 1) for a data component or an engine term.
     pub(crate) fn data_handle(&self, world: &World, name: &str) -> u32 {
+        // A data component wins over an engine component of the same name (see
+        // `resolve_system`); `engine.` always names the engine's.
+        if !name.starts_with("engine.")
+            && let Some(i) = self.resolve_data(name, None)
+        {
+            return self.data_types[i].component_id.index() + 1;
+        }
         if let Some((_, term)) = self.engine_term(name) {
             return (term.lookup)(world).map_or(0, |id| id.index() + 1);
         }
@@ -696,7 +758,15 @@ impl ScriptHost {
             let mut dynamic = Vec::with_capacity(terms.len());
             let mut text = Vec::new();
             for (name, term_access) in terms {
-                let (id, writable) = if let Some((_, term)) = self.engine_term(name) {
+                // A module's own data component wins over an engine component of the same name
+                // (ABI 1.57 added engine terms a module may already use as names); `engine.`
+                // always names the engine's.
+                let own = !name.contains('.')
+                    && self
+                        .resolve_data(&format!("{module_name}.{name}"), None)
+                        .is_some();
+                let engine_term = (!own).then(|| self.engine_term(name)).flatten();
+                let (id, writable) = if let Some((_, term)) = engine_term {
                     ((term.register)(world), term.writable)
                 } else if !ackee_scene::TRANSFORM_HAS_C_LAYOUT
                     && TRANSFORM_TERMS.contains(&name.as_str())

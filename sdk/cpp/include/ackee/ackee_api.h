@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 56
+#define ACKEE_API_VERSION_MINOR 57
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -544,6 +544,17 @@
 // system of the schedule, the engine's and the modules', is a rule that gameplay can switch
 // off or replace with a system of its own.
 #define ACKEE_RULES_MINOR 56
+
+// The first minor version where engine components publish schemas and more of them are query
+// terms (ABI 1.57, ADR 0157): `Velocity`, `PointLight`, `SpotLight`, `DirectionalLight` and
+// `Camera`, with [`AckeeApi::engine_component_count`] and the calls after it.
+#define ACKEE_ENGINE_DATA_MINOR 57
+
+// [`AckeeComponentSchema::flags`]: systems may write it.
+#define ACKEE_COMPONENT_WRITABLE (1 << 0)
+
+// [`AckeeComponentSchema::flags`]: commands may insert it.
+#define ACKEE_COMPONENT_INSERTABLE (1 << 1)
 
 // [`AckeeApi::rule_state`] and [`AckeeApi::rule_stage`]: no rule has that name.
 #define ACKEE_RULE_UNKNOWN -1
@@ -1711,6 +1722,9 @@
 // The size of [`AckeeApi`] as ABI 1.55 laid it out, which is where the 1.56 entries begin.
 #define ACKEE_API_1_55_SIZE 4800
 
+// The size of [`AckeeApi`] as ABI 1.56 laid it out, which is where the 1.57 entries begin.
+#define ACKEE_API_1_56_SIZE 4840
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -2650,6 +2664,26 @@ typedef struct {
     // Noise's seed.
     uint32_t seed;
 } AckeeTerrainSculpt;
+
+// An engine component's schema ([`AckeeApi::component_schema`], ABI 1.57).
+typedef struct {
+    // The size of one value, as a query column holds it.
+    uint32_t size;
+    // Its layout's version: 1 for every component published so far.
+    uint32_t version;
+    uint32_t field_count;
+    // `ACKEE_COMPONENT_*` flags.
+    uint32_t flags;
+} AckeeComponentSchema;
+
+// One field of an engine component ([`AckeeApi::component_field`], ABI 1.57).
+typedef struct {
+    // An `ACKEE_PROPERTY_*` constant: `F32`, `U32`, `VEC2`, `VEC3`, `QUAT` or `ENTITY`. Flags
+    // stored as `U32` are 0 or 1.
+    uint32_t type_;
+    // Byte offset from the start of the value.
+    uint32_t offset;
+} AckeeComponentField;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5750,6 +5784,26 @@ typedef struct {
     // Switches the rule `name` on or off (ABI 1.56). False for an unknown name, and for
     // switching on a rule a module system replaces.
     bool (*rule_set_enabled)(void *host, const char *name, size_t name_len, bool enabled);
+    // How many engine components a query can name.
+    uint32_t (*engine_component_count)(void *host);
+    // The `index`th engine component's name, written to `out` (up to `capacity` bytes, not
+    // NUL-terminated); returns its full length, 0 past the end.
+    size_t (*engine_component_name)(void *host, uint32_t index, char *out, size_t capacity);
+    // Fills `out` with the schema of the engine component `name`; false for no such component.
+    bool (*component_schema)(void *host,
+                             const char *name,
+                             size_t name_len,
+                             AckeeComponentSchema *out);
+    // The `index`th field of the engine component `name`: fills `out` (may be null) with its
+    // type and offset and writes its name to `field_name` (up to `capacity` bytes, not
+    // NUL-terminated). Returns the name's full length; 0 past the end or for no such component.
+    size_t (*component_field)(void *host,
+                              const char *name,
+                              size_t name_len,
+                              uint32_t index,
+                              AckeeComponentField *out,
+                              char *field_name,
+                              size_t capacity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -6143,6 +6197,66 @@ typedef struct {
     // 1 when within arrival distance of its goal.
     uint32_t arrived;
 } AckeeCrowdAgentData;
+
+// A rigid body's velocity as a query column holds it (ABI 1.57): the query term `"Velocity"`.
+// The engine copies it out of the physics after every step and back in before the next, so a
+// system's write moves the body. Bodies without a `RigidBody` have none.
+typedef struct {
+    // Metres per second.
+    AckeeVec3 linear;
+    // Radians per second about each world axis.
+    AckeeVec3 angular;
+} AckeeVelocityData;
+
+// A point light as a query column holds it (ABI 1.57): the query term `"PointLight"`.
+typedef struct {
+    // Linear RGB.
+    AckeeVec3 color;
+    // Lumens.
+    float intensity;
+    float range;
+    // Kelvin; 6500 is white.
+    float temperature;
+    float radius;
+    // 0 or 1.
+    uint32_t shadows;
+} AckeePointLightData;
+
+// A spot light as a query column holds it (ABI 1.57): the query term `"SpotLight"`.
+typedef struct {
+    AckeeVec3 color;
+    // Candela along the axis.
+    float intensity;
+    float range;
+    // Half-angles in radians.
+    float inner_angle;
+    float outer_angle;
+    float temperature;
+    float radius;
+    float volumetric;
+    uint32_t shadows;
+} AckeeSpotLightData;
+
+// A directional light as a query column holds it (ABI 1.57): the query term
+// `"DirectionalLight"`.
+typedef struct {
+    AckeeVec3 color;
+    // Kilolux.
+    float intensity;
+    AckeeVec3 ambient;
+    float temperature;
+    float angular_diameter;
+    uint32_t shadows;
+} AckeeDirectionalLightData;
+
+// A camera as a query column holds it (ABI 1.57): the query term `"Camera"`.
+typedef struct {
+    float fov_y_radians;
+    float near;
+    float far;
+    // 0 or 1: the first active camera draws the frame.
+    uint32_t active;
+} AckeeCameraData;
 
 #define ACKEE_OK 0
 

@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 56;
+pub const ACKEE_API_VERSION_MINOR: u32 = 57;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -468,6 +468,15 @@ pub const ACKEE_TERRAIN_CLEAR_GRASS: u32 = 2;
 /// system of the schedule, the engine's and the modules', is a rule that gameplay can switch
 /// off or replace with a system of its own.
 pub const ACKEE_RULES_MINOR: u32 = 56;
+
+/// The first minor version where engine components publish schemas and more of them are query
+/// terms (ABI 1.57, ADR 0157): `Velocity`, `PointLight`, `SpotLight`, `DirectionalLight` and
+/// `Camera`, with [`AckeeApi::engine_component_count`] and the calls after it.
+pub const ACKEE_ENGINE_DATA_MINOR: u32 = 57;
+/// [`AckeeComponentSchema::flags`]: systems may write it.
+pub const ACKEE_COMPONENT_WRITABLE: u32 = 1 << 0;
+/// [`AckeeComponentSchema::flags`]: commands may insert it.
+pub const ACKEE_COMPONENT_INSERTABLE: u32 = 1 << 1;
 /// [`AckeeApi::rule_state`] and [`AckeeApi::rule_stage`]: no rule has that name.
 pub const ACKEE_RULE_UNKNOWN: i32 = -1;
 /// [`AckeeApi::rule_state`]: the rule is switched off.
@@ -6151,6 +6160,133 @@ pub struct AckeeApi {
         name_len: usize,
         enabled: bool,
     ) -> bool,
+
+    // ABI 1.57 (ADR 0157): engine components a query can name, each with a schema: its size,
+    // version, flags and fields (name, `ACKEE_PROPERTY_*` type and byte offset). A layout is
+    // frozen once published; a changed one gets a new name. `ACKEE_ENGINE_DATA_MINOR`.
+    /// How many engine components a query can name.
+    pub engine_component_count: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// The `index`th engine component's name, written to `out` (up to `capacity` bytes, not
+    /// NUL-terminated); returns its full length, 0 past the end.
+    pub engine_component_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        index: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Fills `out` with the schema of the engine component `name`; false for no such component.
+    pub component_schema: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_len: usize,
+        out: *mut AckeeComponentSchema,
+    ) -> bool,
+    /// The `index`th field of the engine component `name`: fills `out` (may be null) with its
+    /// type and offset and writes its name to `field_name` (up to `capacity` bytes, not
+    /// NUL-terminated). Returns the name's full length; 0 past the end or for no such component.
+    pub component_field: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_len: usize,
+        index: u32,
+        out: *mut AckeeComponentField,
+        field_name: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+}
+
+/// An engine component's schema ([`AckeeApi::component_schema`], ABI 1.57).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeComponentSchema {
+    /// The size of one value, as a query column holds it.
+    pub size: u32,
+    /// Its layout's version: 1 for every component published so far.
+    pub version: u32,
+    pub field_count: u32,
+    /// `ACKEE_COMPONENT_*` flags.
+    pub flags: u32,
+}
+
+/// One field of an engine component ([`AckeeApi::component_field`], ABI 1.57).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeComponentField {
+    /// An `ACKEE_PROPERTY_*` constant: `F32`, `U32`, `VEC2`, `VEC3`, `QUAT` or `ENTITY`. Flags
+    /// stored as `U32` are 0 or 1.
+    pub type_: u32,
+    /// Byte offset from the start of the value.
+    pub offset: u32,
+}
+
+/// A rigid body's velocity as a query column holds it (ABI 1.57): the query term `"Velocity"`.
+/// The engine copies it out of the physics after every step and back in before the next, so a
+/// system's write moves the body. Bodies without a `RigidBody` have none.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVelocityData {
+    /// Metres per second.
+    pub linear: AckeeVec3,
+    /// Radians per second about each world axis.
+    pub angular: AckeeVec3,
+}
+
+/// A point light as a query column holds it (ABI 1.57): the query term `"PointLight"`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeePointLightData {
+    /// Linear RGB.
+    pub color: AckeeVec3,
+    /// Lumens.
+    pub intensity: f32,
+    pub range: f32,
+    /// Kelvin; 6500 is white.
+    pub temperature: f32,
+    pub radius: f32,
+    /// 0 or 1.
+    pub shadows: u32,
+}
+
+/// A spot light as a query column holds it (ABI 1.57): the query term `"SpotLight"`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeSpotLightData {
+    pub color: AckeeVec3,
+    /// Candela along the axis.
+    pub intensity: f32,
+    pub range: f32,
+    /// Half-angles in radians.
+    pub inner_angle: f32,
+    pub outer_angle: f32,
+    pub temperature: f32,
+    pub radius: f32,
+    pub volumetric: f32,
+    pub shadows: u32,
+}
+
+/// A directional light as a query column holds it (ABI 1.57): the query term
+/// `"DirectionalLight"`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDirectionalLightData {
+    pub color: AckeeVec3,
+    /// Kilolux.
+    pub intensity: f32,
+    pub ambient: AckeeVec3,
+    pub temperature: f32,
+    pub angular_diameter: f32,
+    pub shadows: u32,
+}
+
+/// A camera as a query column holds it (ABI 1.57): the query term `"Camera"`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeCameraData {
+    pub fov_y_radians: f32,
+    pub near: f32,
+    pub far: f32,
+    /// 0 or 1: the first active camera draws the frame.
+    pub active: u32,
 }
 
 /// A circular sculpt of the ground ([`AckeeApi::terrain_sculpt`], ABI 1.55). A versioned
@@ -7493,7 +7629,18 @@ const _: () = {
     // ABI 1.56 (ADR 0156): five rule calls, from `rule_count` to `rule_set_enabled`.
     assert!(std::mem::offset_of!(AckeeApi, rule_count) == ACKEE_API_1_55_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, rule_set_enabled) == ACKEE_API_1_55_SIZE + 4 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_55_SIZE + 5 * 8);
+    assert!(ACKEE_API_1_56_SIZE == ACKEE_API_1_55_SIZE + 5 * 8);
+    // ABI 1.57 (ADR 0157): four schema calls, from `engine_component_count` to `component_field`.
+    assert!(std::mem::offset_of!(AckeeApi, engine_component_count) == ACKEE_API_1_56_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, component_field) == ACKEE_API_1_56_SIZE + 3 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_56_SIZE + 4 * 8);
+    assert!(size_of::<AckeeComponentSchema>() == 16);
+    assert!(size_of::<AckeeComponentField>() == 8);
+    assert!(size_of::<AckeeVelocityData>() == 24);
+    assert!(size_of::<AckeePointLightData>() == 32);
+    assert!(size_of::<AckeeSpotLightData>() == 44);
+    assert!(size_of::<AckeeDirectionalLightData>() == 40);
+    assert!(size_of::<AckeeCameraData>() == 16);
     assert!(size_of::<AckeeTerrainSculpt>() == 48);
     assert!(std::mem::offset_of!(AckeeTerrainSculpt, center) == 12);
     assert!(std::mem::offset_of!(AckeeTerrainSculpt, seed) == 44);
@@ -7730,6 +7877,10 @@ pub const ACKEE_API_1_54_SIZE: usize = 4776;
 /// The size of [`AckeeApi`] as ABI 1.55 laid it out, which is where the 1.56 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_55_SIZE: usize = 4800;
+
+/// The size of [`AckeeApi`] as ABI 1.56 laid it out, which is where the 1.57 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_56_SIZE: usize = 4840;
 
 #[cfg(test)]
 mod tests {

@@ -1053,4 +1053,11 @@ ackee_abi_core::abi_table! {
     rule_stage(name: Str) -> i32 = ACKEE_RULE_UNKNOWN; host => crate::api_rules::rule_stage;
     rule_set_enabled(name: Str, enabled: bool) -> bool = false;
         host => crate::api_rules::rule_set_enabled;
+    engine_component_count() -> u32 = 0; host => crate::api_components::engine_component_count;
+    engine_component_name(index: u32, out: TextOut) -> usize = 0;
+        host => crate::api_components::engine_component_name;
+    component_schema(name: Str, out: OptOut<AckeeComponentSchema>) -> bool = false;
+        host => crate::api_components::component_schema;
+    component_field(name: Str, index: u32, out: OptOut<AckeeComponentField>, field_name: TextOut) -> usize = 0;
+        host => crate::api_components::component_field;
 }

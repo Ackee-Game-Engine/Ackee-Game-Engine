@@ -1,0 +1,55 @@
+// The engine data sample (ABI 1.57), for samples/engine_data_rust.
+//
+// Two balls on a floor and a lamp over them. The module's systems query the engine's own
+// components by name: `push` writes each ball's `Velocity` (a rigid body's), so they roll along
+// x; `dim` writes the lamp's `PointLight`, so it fades to half.
+(
+    environment: (exposure: 1.0, seed: 157),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-50.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.0, ambient: (0.05, 0.05, 0.06))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 5.0, 12.0), look_at: Some((0.0, 1.0, 0.0))),
+            camera: Some((fov_degrees: 55.0, far: 120.0, clear_color: (0.3, 0.35, 0.45, 1.0))),
+        ),
+        (
+            name: Some("Floor"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0)))),
+            children: [
+                (
+                    name: Some("Floor Mesh"),
+                    transform: (scale: (40.0, 1.0, 40.0)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.3, 0.3, 0.32, 1.0), roughness: 0.9)),
+                ),
+            ],
+        ),
+        (
+            name: Some("Ball A"),
+            transform: (translation: (-2.0, 0.5, 0.0)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.85, 0.3, 0.2, 1.0), roughness: 0.4)),
+            rigid_body: Some((kind: Dynamic)),
+            collider: Some((shape: Ball(radius: 0.5))),
+        ),
+        (
+            name: Some("Ball B"),
+            transform: (translation: (2.0, 0.5, 0.0)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.2, 0.55, 0.85, 1.0), roughness: 0.4)),
+            rigid_body: Some((kind: Dynamic)),
+            collider: Some((shape: Ball(radius: 0.5))),
+        ),
+        (
+            name: Some("Lamp"),
+            transform: (translation: (0.0, 4.0, 0.0)),
+            point_light: Some((color: (1.0, 0.9, 0.7), intensity: 1600.0, range: 20.0)),
+        ),
+    ],
+)

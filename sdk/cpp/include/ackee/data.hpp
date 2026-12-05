@@ -116,6 +116,92 @@ struct TermTraits<CrowdAgentData> {
     static constexpr bool insertable = false;
 };
 
+// Engine components as query data (ABI 1.57, ADR 0157). The engine keeps each in step with its
+// source: lights and cameras are read at the start of a frame and written back at its end; a
+// body's velocity goes into the physics before each step and comes out after it. Writes are
+// checked before they reach the engine. Each term is `engine.<Name>`, so a module's own data
+// component of the same name is never confused with it; commands cannot insert them.
+
+/// A rigid body's velocity (`AckeeVelocityData`).
+struct Velocity {
+    /// Metres per second.
+    Vec3 linear{};
+    /// Radians per second about each world axis.
+    Vec3 angular{};
+};
+static_assert(sizeof(Velocity) == sizeof(AckeeVelocityData));
+static_assert(offsetof(Velocity, angular) == offsetof(AckeeVelocityData, angular));
+
+/// A point light's runtime values (`AckeePointLightData`).
+struct PointLight {
+    Vec3 color{};
+    /// Lumens.
+    float intensity = 0.0f;
+    float range = 0.0f;
+    /// Kelvin; 6500 is white.
+    float temperature = 0.0f;
+    float radius = 0.0f;
+    /// 0 or 1.
+    std::uint32_t shadows = 0;
+};
+static_assert(sizeof(PointLight) == sizeof(AckeePointLightData));
+static_assert(offsetof(PointLight, shadows) == offsetof(AckeePointLightData, shadows));
+
+/// A spot light's runtime values (`AckeeSpotLightData`).
+struct SpotLight {
+    Vec3 color{};
+    /// Candela along the axis.
+    float intensity = 0.0f;
+    float range = 0.0f;
+    /// Half-angles in radians.
+    float inner_angle = 0.0f;
+    float outer_angle = 0.0f;
+    float temperature = 0.0f;
+    float radius = 0.0f;
+    float volumetric = 0.0f;
+    std::uint32_t shadows = 0;
+};
+static_assert(sizeof(SpotLight) == sizeof(AckeeSpotLightData));
+static_assert(offsetof(SpotLight, shadows) == offsetof(AckeeSpotLightData, shadows));
+
+/// A directional light's runtime values (`AckeeDirectionalLightData`).
+struct DirectionalLight {
+    Vec3 color{};
+    /// Kilolux.
+    float intensity = 0.0f;
+    Vec3 ambient{};
+    float temperature = 0.0f;
+    float angular_diameter = 0.0f;
+    std::uint32_t shadows = 0;
+};
+static_assert(sizeof(DirectionalLight) == sizeof(AckeeDirectionalLightData));
+static_assert(offsetof(DirectionalLight, shadows) == offsetof(AckeeDirectionalLightData, shadows));
+
+/// A camera's runtime values (`AckeeCameraData`).
+struct Camera {
+    float fov_y_radians = 0.0f;
+    float near_plane = 0.0f;
+    float far_plane = 0.0f;
+    /// 0 or 1: the first active camera draws the frame.
+    std::uint32_t active = 0;
+};
+static_assert(sizeof(Camera) == sizeof(AckeeCameraData));
+static_assert(offsetof(Camera, active) == offsetof(AckeeCameraData, active));
+
+#define ACKEE_DETAIL_ENGINE_TERM(Type, Name)                                                       \
+    template <>                                                                                    \
+    struct TermTraits<Type> {                                                                      \
+        static constexpr std::string_view name = Name;                                             \
+        static constexpr bool writable = true;                                                     \
+        static constexpr bool insertable = false;                                                  \
+    };
+ACKEE_DETAIL_ENGINE_TERM(Velocity, "engine.Velocity")
+ACKEE_DETAIL_ENGINE_TERM(PointLight, "engine.PointLight")
+ACKEE_DETAIL_ENGINE_TERM(SpotLight, "engine.SpotLight")
+ACKEE_DETAIL_ENGINE_TERM(DirectionalLight, "engine.DirectionalLight")
+ACKEE_DETAIL_ENGINE_TERM(Camera, "engine.Camera")
+#undef ACKEE_DETAIL_ENGINE_TERM
+
 namespace detail {
 /// Whether a command may add a `T`: every writable term but the engine's that say otherwise.
 template <class T>

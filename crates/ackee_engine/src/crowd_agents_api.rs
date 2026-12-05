@@ -22,6 +22,8 @@ pub fn install(host: &mut ScriptHost) {
     }
     // The agents as data (Phase 67a): module systems name `CrowdAgent` as a query term.
     host.add_engine_term(crowds::engine_term());
+    // Engine components as query data (ABI 1.57).
+    crate::engine_data::install(host);
 }
 
 fn ground([x, z]: [f32; 2]) -> Vec2 {

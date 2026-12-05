@@ -165,7 +165,7 @@ Refusals go to the log and the editor's Problems panel.
 
 ### Engine components
 
-Three engine components can be query terms:
+These engine components can be query terms:
 
 - `Transform` (`TransformData` in C++), read or written;
 - `GlobalTransform` (`GlobalTransformData`), read only;
@@ -174,8 +174,42 @@ Three engine components can be query terms:
   [Crowds](crowds.md#agents-as-data)); never spawned or inserted by a command.
 
 They share the engine's own layout byte for byte, so a query walks them in place. Parenting
-still goes through the hierarchy calls. State that lives outside the ECS, such as a body's
-velocity inside the physics engine, stays behind its own calls.
+still goes through the hierarchy calls.
+
+Since ABI 1.57 ([ADR 0157](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0157-engine-components-as-data.md))
+these can be query terms too, read or written, with the same name in both SDKs:
+
+| Term | Fields | Kept in step |
+|---|---|---|
+| `Velocity` | `linear`, `angular` | written into the physics before each step, read back after it |
+| `PointLight` | `color`, `intensity`, `range`, `temperature`, `radius`, `shadows` | read at the start of a frame, written back at its end |
+| `SpotLight` | the point light's, plus `inner_angle`, `outer_angle`, `volumetric` | the same |
+| `DirectionalLight` | `color`, `intensity`, `ambient`, `temperature`, `angular_diameter`, `shadows` | the same |
+| `Camera` | `fov_y_radians`, `near`, `far` (C++: `near_plane`, `far_plane`), `active` | the same |
+
+Each is the engine's copy of the runtime values of a component whose own layout isn't
+frozen: rigid bodies get a `Velocity`, lights and cameras their data component, and both go
+when their source does. A write is checked before it reaches the engine (a negative range
+becomes zero, a non-finite velocity is ignored). Commands cannot insert them. The rules that
+copy them are `engine data.pull`, `engine data.apply`, `engine data.velocity in` and
+`engine data.velocity out`, and each can be switched off like any other rule.
+
+```rust
+#[system(stage = update, parallel)]
+fn push(mut bodies: Query<&mut Velocity>) {
+    for velocity in bodies.iter() {
+        velocity.linear.x = 2.0;
+    }
+}
+```
+
+The SDKs name them `engine.Velocity` and so on, so a module's own data component called
+`Velocity` stays its own: a module's own data always wins over an engine component of the
+same name, and `engine.` always means the engine's. `engine_components()` lists every term a
+query can name, and `component_schema(name)` (C++: `component_fields(name)`) gives a term's
+size, version and fields with their types and offsets, for tools and other languages. A
+published layout never changes; a different one would get a new name.
+`samples/engine_data_rust` rolls balls by their velocity and dims a lamp.
 
 An engine built with the `deterministic` feature keeps its transforms in a narrower layout
 (its physics switches the maths library's SIMD off, and the rotation is no longer aligned to

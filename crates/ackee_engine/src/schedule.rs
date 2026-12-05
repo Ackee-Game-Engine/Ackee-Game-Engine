@@ -555,12 +555,12 @@ impl StageSystems {
         // through its command queue), so the world's structure does not change here.
         let mut views = unsafe { world.system_views(views) };
 
-        let mut bodies: Vec<&mut ParallelFn> = self
-            .bodies
-            .iter_mut()
-            .enumerate()
-            .filter(|(i, _)| indices.contains(i))
-            .filter_map(|(_, body)| match body {
+        // In `indices`' order, the views' order: a layer's indices need not be sorted (a
+        // replacing system sits where the rule it replaces did).
+        let mut slots: Vec<Option<&mut SystemBody>> = self.bodies.iter_mut().map(Some).collect();
+        let mut bodies: Vec<&mut ParallelFn> = indices
+            .iter()
+            .filter_map(|&i| match slots[i].take()? {
                 SystemBody::Parallel(run) => Some(run),
                 SystemBody::Exclusive(_) => None,
             })
@@ -1443,6 +1443,51 @@ mod tests {
         for i in 0..count {
             world.spawn_bundle((Left(i), Right(i)));
         }
+    }
+
+    /// A layer whose systems sit out of insertion order (one ordered before an earlier one)
+    /// still runs each with its own view: each body writes only what it declared.
+    #[test]
+    fn a_layer_out_of_insertion_order_runs_each_system_with_its_own_view() {
+        let mut schedule = Schedule::new();
+        schedule
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().writes::<Left>(), |view| {
+                    for left in view.query::<&mut Left>() {
+                        left.0 += 1;
+                    }
+                })
+                .label("left"),
+            )
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().writes::<Right>(), |view| {
+                    for right in view.query::<&mut Right>() {
+                        right.0 += 10;
+                    }
+                })
+                .label("right"),
+            )
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().reads::<Left>(), |view| {
+                    assert_eq!(view.query::<&Left>().count(), 2);
+                })
+                .label("reads left first")
+                .before("left"),
+            );
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        spawn_pairs(&mut world, 2);
+        let layers = schedule.run_order(Stage::Update, &mut world);
+        assert_eq!(layers[0].len(), 2, "{layers:?}");
+        assert_eq!(layers[0][0], "reads left first", "{layers:?}");
+        schedule.run(&mut world);
+        let left: Vec<u32> = world.query_ref::<&Left>().map(|l| l.0).collect();
+        let right: Vec<u32> = world.query_ref::<&Right>().map(|r| r.0).collect();
+        assert_eq!(left, [1, 2]);
+        assert_eq!(right, [10, 11]);
     }
 
     #[test]

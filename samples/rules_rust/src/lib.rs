@@ -92,10 +92,7 @@ fn controls(ctx: &SystemCtx, mut listed: ResMut<Listed>) {
             format!("{} rules: {}", rules.len(), rules.join(", ")),
         );
         let physics = engine.rule_state("physics");
-        engine.log(
-            LogLevel::Info,
-            format!("the engine's physics: {physics:?}"),
-        );
+        engine.log(LogLevel::Info, format!("the engine's physics: {physics:?}"));
     }
     if engine.key_pressed(Key::Space) {
         let on = engine.rule_state("rules_rust.fall") != Some(RuleState::On);

@@ -1244,3 +1244,7 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `rule_count` | listing the schedule's rules is for tools, debug screens and code that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and `native.rule_state` |
 | `rule_name` | listing the schedule's rules is for tools, debug screens and code that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and `native.rule_state` |
 | `rule_stage` | listing the schedule's rules is for tools, debug screens and code that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and `native.rule_state` |
+| `engine_component_count` | engine component schemas are for SDKs, tools and languages that lay out query columns; a graph reaches an engine component's values by its property nodes |
+| `engine_component_name` | engine component schemas are for SDKs, tools and languages that lay out query columns; a graph reaches an engine component's values by its property nodes |
+| `component_schema` | engine component schemas are for SDKs, tools and languages that lay out query columns; a graph reaches an engine component's values by its property nodes |
+| `component_field` | engine component schemas are for SDKs, tools and languages that lay out query columns; a graph reaches an engine component's values by its property nodes |

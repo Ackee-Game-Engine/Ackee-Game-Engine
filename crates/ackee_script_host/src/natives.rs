@@ -381,9 +381,16 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("rule_count", RULE_LISTING),
     ("rule_name", RULE_LISTING),
     ("rule_stage", RULE_LISTING),
+    ("engine_component_count", SCHEMAS),
+    ("engine_component_name", SCHEMAS),
+    ("component_schema", SCHEMAS),
+    ("component_field", SCHEMAS),
 ];
 
 /// Why the ABI 1.56 rule listing has no node.
+const SCHEMAS: &str = "engine component schemas are for SDKs, tools and languages that lay out \
+                       query columns; a graph reaches an engine component's values by its \
+                       property nodes";
 const RULE_LISTING: &str = "listing the schedule's rules is for tools, debug screens and code \
      that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and \
      `native.rule_state`";

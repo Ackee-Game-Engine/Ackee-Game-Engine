@@ -313,6 +313,28 @@ moves to, and drops a change only when a release does the same thing. In either 
   reports the feature, the adapter half.
 - **Drop when:** a wgpu release supports `SHADER_EARLY_DEPTH_TEST` on Metal.
 
+### 11. Metal presents with a minimum duration (the engine's own, 100A12)
+
+- **Files:** `Cargo.toml` (objc2-metal's `objc2-core-foundation` feature, which the method
+  needs); `src/metal/mod.rs` (`Surface::min_present_duration`, an atomic; `SurfaceTexture`
+  carries it from the acquire; `Queue::present` calls
+  `presentDrawable:afterMinimumDuration:` where it is above 0, and `presentDrawable:` as before
+  otherwise); `src/metal/surface.rs` (`Surface::set_min_present_duration` and
+  `min_present_duration`, which the engine reaches through `wgpu::Surface::as_hal`).
+- **Reason:** a frame rate limit below the display's rate (30 on 60 Hz) started every frame on
+  the display link's tick, yet reached the screen in pairs one refresh and three apart: Metal
+  shows a drawable at the first refresh after its command buffer completes, and the GPU
+  finished either side of a refresh from one frame to the next. Asking each frame to stay on
+  screen at least the limit's interval less half a refresh keeps every frame on the refresh the
+  limit means it for. wgpu 30 has no way to ask for a minimum duration.
+- **Test:** `crates/ackee_engine/src/frame_pacing.rs`
+  (`a_frame_stays_on_screen_the_refreshes_the_limit_gives_it_less_half_of_one`) for the
+  duration the engine asks; the measured run on the Mac is in `docs/perf.md`, under *Frame
+  pacing on the Mac*.
+- **Rebase notes:** the field and the branch in `Queue::present` are all of it; a present with
+  a transaction (`presentsWithTransaction`) is untouched.
+- **Drop when:** wgpu lets a surface ask for a minimum present duration or a present time.
+
 ## naga 30.0.1
 
 - **Source:** the crates.io package `naga` 30.0.1 (upstream commit

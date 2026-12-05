@@ -37,6 +37,11 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
   back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
   heat.
+- Frame pacing to the display on macOS and iOS (Phase 100A12): a frame rate limit below the
+  display's rate waits for a `CADisplayLink`'s refreshes rather than the clock (macOS 14 and
+  later, iOS), and on Metal each frame stays on screen the refreshes the limit gives it, so
+  30 fps on a 60 Hz screen is two refreshes a frame instead of pairs of one and three.
+  `ACKEE_DISPLAY_LINK=off` leaves the limit to the clock.
 - `ackee doctor macos` and `ackee doctor ios [--remote <mac>]` (Phase 100A6) check a Mac, this
   one or one over SSH, for a build: the macOS and Xcode versions, the iOS SDKs, the Rust
   targets, free disk and memory (and how many compile jobs that memory allows).

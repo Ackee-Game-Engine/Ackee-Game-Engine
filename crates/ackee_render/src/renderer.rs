@@ -2662,6 +2662,9 @@ pub(crate) enum FrameCommand {
     SetTextureFeedback(bool),
     /// [`Renderer::shift_origin`]: the world moved by `-delta` under the camera.
     ShiftOrigin(Vec3),
+    /// [`Renderer::set_min_present_duration`]: the least time a presented frame stays on
+    /// screen, in seconds (Phase 100A12).
+    SetMinPresentDuration(f64),
 }
 
 /// A command can go to another thread with the packet (not on the web, where there is no
@@ -4080,7 +4083,31 @@ impl RenderFrame {
                 Ok(())
             }
             FrameCommand::SetTextureFeedback(on) => self.set_texture_feedback(on),
+            FrameCommand::SetMinPresentDuration(seconds) => {
+                self.apply_min_present_duration(seconds);
+                Ok(())
+            }
         }
+    }
+
+    /// The window's surface keeps each frame it presents on screen at least `seconds`, where
+    /// the back end can (Metal's `presentDrawable:afterMinimumDuration:`, through the patched
+    /// wgpu-hal); elsewhere, and without a window, nothing changes.
+    fn apply_min_present_duration(&mut self, seconds: f64) {
+        let Target::Surface { surface, .. } = &self.target else {
+            return;
+        };
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            // SAFETY: the surface is only read to set a value it keeps behind an atomic; the
+            // guard is dropped here and no hal resource is destroyed through it.
+            if let Some(hal) = unsafe { surface.as_hal::<wgpu::hal::api::Metal>() } {
+                hal.set_min_present_duration(seconds);
+                tracing::debug!(seconds, "the window presents with a minimum duration");
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let _ = (surface, seconds);
     }
 }
 
@@ -10099,6 +10126,17 @@ impl Renderer {
     /// The present modes the window's surface offers; empty without one.
     pub fn supported_present_modes(&self) -> &[wgpu::PresentMode] {
         &self.frame.published().present_modes
+    }
+
+    /// Keeps each frame the window presents on screen at least `seconds` before the next
+    /// replaces it; 0 presents each at the refresh after it is drawn, as by default. The windowed
+    /// runner sets it while the display link paces a frame rate limit (Phase 100A12), so that a
+    /// limit of a whole number of refreshes shows every frame for the same number of them. Only
+    /// Metal acts on it; every other back end, and a renderer without a window, ignores it.
+    pub fn set_min_present_duration(&mut self, seconds: f64) {
+        let _ = self
+            .frame
+            .command(FrameCommand::SetMinPresentDuration(seconds));
     }
 
     /// Asks for a frame rate limit in frames a second, 0 for none (`frame_rate_limit` by name).

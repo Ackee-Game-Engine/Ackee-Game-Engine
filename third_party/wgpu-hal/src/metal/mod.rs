@@ -644,6 +644,9 @@ pub struct Surface {
     render_layer: Mutex<Retained<CAMetalLayer>>,
     swapchain_format: RwLock<Option<wgt::TextureFormat>>,
     extent: RwLock<wgt::Extent3d>,
+    /// The least time each presented frame stays on screen, in seconds as `f64` bits; 0 presents
+    /// at the next refresh (the engine's own, 100A12).
+    min_present_duration: atomic::AtomicU64,
 }
 
 unsafe impl Send for Surface {}
@@ -656,6 +659,8 @@ pub struct SurfaceTexture {
     // window resizing.
     drawable: Retained<ProtocolObject<dyn MTLDrawable>>,
     present_with_transaction: bool,
+    /// The surface's minimum present duration when this texture was acquired (100A12).
+    min_present_duration: f64,
 }
 
 impl crate::DynSurfaceTexture for SurfaceTexture {}
@@ -812,7 +817,14 @@ impl crate::Queue for Queue {
 
             // https://developer.apple.com/documentation/quartzcore/cametallayer/1478157-presentswithtransaction?language=objc
             if !texture.present_with_transaction {
-                command_buffer.presentDrawable(&texture.drawable);
+                if texture.min_present_duration > 0.0 {
+                    command_buffer.presentDrawable_afterMinimumDuration(
+                        &texture.drawable,
+                        texture.min_present_duration,
+                    );
+                } else {
+                    command_buffer.presentDrawable(&texture.drawable);
+                }
             }
 
             command_buffer.commit();

@@ -5603,6 +5603,40 @@ are left as they were set: they are what a Mac should do, and this is where the 
   fog's compute. Those two are where the Mac's first optimisation goes, and a per-pass split
   through Metal's counter sample buffers at stage boundaries is what would let the GI row be
   measured.
-- **Not yet measured:** ten minutes at a time, as the rows ask; the heat controller's steps
-  over such a run; and a window on screen, paced by the display.
+- **Not yet measured:** ten minutes at a time, as the rows ask; and the heat controller's
+  steps over such a run.
+
+### Frame pacing on the Mac (Phase 100A12)
+
+The spinner (`samples/spinner_rust`) in a 1280 × 720 window under a frame rate limit, on the
+M2's built-in display at 60 Hz, traced with Instruments' Display, Frame Lifetimes and Hitches
+instruments. A frame counts as shown when WindowServer first reads the drawable the player
+wrote, from the trace's `metal-io-surface-access` table. Nothing else in the trace separates
+the game's frames: Frame Lifetimes lists the screen's composited frames, and the iOS Simulator,
+running beside it, redrew those at 60 Hz throughout.
+
+```bash
+cargo build -p ackee_player -p spinner_rust
+ACKEE_DISPLAY_LINK=on xcrun xctrace record --instrument Display --instrument 'Frame Lifetimes' \
+  --instrument Hitches --output on.trace --launch -- target/debug/ackee_player \
+  --module target/debug/libspinner_rust.dylib --component Spinner --window-size 1280x720 \
+  --frame-rate-limit 30 --frames 300 --mute --no-hot-reload
+```
+
+| Limit | Paced by | Minimum present duration | Frames shown for the limit's refreshes | 1 | 3 | 4+ |
+|---|---|---|---|---|---|---|
+| 30 | the clock | none (before) | 161 of 212 (75.9%) | 26 | 25 | 0 |
+| 30 | the display link | none | 171 of 216 (79.2%) | 24 | 18 | 3 |
+| 30 | the display link | 25 ms | **270 of 274 (98.5%)** | 2 | 1 | 1 |
+| 30 | the clock (`ACKEE_DISPLAY_LINK=off`) | 25 ms | **273 of 273 (100%)** | 0 | 0 | 0 |
+| 60 | V-Sync (the limit stands aside) | none | **369 of 371 (99.5%)** | – | 0 | 1 (a 5-refresh stall) |
+
+The columns 1, 3 and 4+ count frames shown for that many refreshes instead (at 60, the 2 is
+one frame shown for two). The link alone started every frame on its tick, 33.3 ± 0.1 ms
+apart, and the frames still bunched: the drawable is shown at the first refresh after the GPU
+finishes, which fell either side of a refresh from one frame to the next. The minimum
+duration (third_party/PATCHES.md, wgpu-hal 11) is what keeps them two refreshes each, with
+the link or without it. The link is kept for what the clock cannot know: a ProMotion screen's
+rate and the moment each refresh comes. The iPhone 14 run the roadmap asks for is not done
+yet.
 

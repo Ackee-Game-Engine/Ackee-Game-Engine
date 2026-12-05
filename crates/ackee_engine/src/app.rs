@@ -626,7 +626,7 @@ impl App {
     /// is presented, before the next reads its input (`frame_pacing.rs`).
     pub(crate) fn limit_frame_rate(&mut self) {
         if let (Some(pacer), Some(renderer)) =
-            (self.pacer.as_mut(), self.world.resource::<Renderer>())
+            (self.pacer.as_mut(), self.world.resource_mut::<Renderer>())
         {
             pacer.limit_frame_rate(renderer);
         }

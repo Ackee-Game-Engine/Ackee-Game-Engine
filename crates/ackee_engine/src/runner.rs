@@ -324,7 +324,15 @@ impl Runner {
         if let Err(e) = renderer.set_pipelined(self.app.window.pipelined_rendering) {
             return self.fail(event_loop, e.into());
         }
-        self.app.pacer = Some(FramePacer::default());
+        let mut pacer = FramePacer::default();
+        // A window on a screen keeps its frame rate limit on the display's refreshes (Phase
+        // 100A12); one that is not on any is paced by nothing, as before.
+        if !self.hidden
+            && let Some(link) = ackee_platform::display_link::DisplayLink::start(&window)
+        {
+            pacer.set_display_link(link);
+        }
+        self.app.pacer = Some(pacer);
         ackee_render::insert_renderer(&mut self.app.world, renderer);
         publish_safe_area(&window, &mut self.app.world);
         self.app.run_startup();

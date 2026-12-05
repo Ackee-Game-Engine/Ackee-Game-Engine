@@ -5119,6 +5119,11 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - simulated thermal events step resolution and preset down and back with hysteresis;
     - pacing holds 16.67 ms (60 fps) or 33.3 ms (30 fps) frames without bunching on the iPhone 14.
+  - *As built so far:*
+    - **Frame pacing** (`ackee_platform::display_link`, `ackee_engine::frame_pacing`). A limit below the display's rate starts each frame on a `CADisplayLink`'s tick: the link runs on its own thread, from the window's `NSView` on macOS 14 and later and from `CADisplayLink` on iOS, and is asked for the limit's rate through `preferredFrameRateRange`. The clock keeps the limit where the link cannot: no link, a hidden window, a limit that is not a whole number of ticks, or the driver's low latency mode.
+    - **Even frames on screen.** On Metal each frame is presented to stay up the limit's interval less half a refresh (`presentDrawable:afterMinimumDuration:`, a wgpu-hal patch, third_party/PATCHES.md 11). On the M2 at 60 Hz, the link alone left 30 fps frames in pairs of one and three refreshes (79% even). With the minimum, 98.5% were even with the link and 100% with the clock. At 60 fps, 99.5% were one refresh each (`docs/perf.md`, *Frame pacing on the Mac*).
+    - **Heat and battery** on macOS and iOS: the thermal state and Low Power Mode step the resolution ceiling and the frame rate down and back (`docs/book/src/mobile.md`).
+    - **Still to do:** the iPhone 14 run of the pacing test, and the preset steps, which are logged but not applied.
 
 - [ ] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
   - Pipelines used by a level are recorded on a test run and compiled at load (wgpu's pipeline cache where the backend has one), so the first explosion does not hitch.

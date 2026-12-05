@@ -123,10 +123,25 @@ logged but not yet applied: a preset is chosen at start. A replay or a run with 
 step is never stepped down, so it still reproduces itself. To try a game hot without heating
 the device, set `ACKEE_THERMAL_STATE` to `fair`, `serious` or `critical`.
 
-A window on screen is paced by the swapchain's vsync, and a 30 fps limit by the player's
-frame limiter; a window that is not on screen is not paced at all. Pacing to the display
-through `CADisplayLink`, which knows a ProMotion screen's rate and holds a 30 fps frame to
-every other refresh, is not built yet (Phase 100A12).
+### Frame pacing
+
+A frame rate limit at or above the display's rate is left to V-Sync. Below it, on macOS 14 and
+later and on iOS, a window on screen waits for the display's refreshes rather than the clock:
+a `CADisplayLink` on a thread of its own, asked for the limit's rate (on a ProMotion screen,
+the system picks the refreshes that make it), starts each frame on the link's tick. Each
+frame is also presented to stay on screen at least the limit's interval less half a refresh
+(Metal's `presentDrawable:afterMinimumDuration:`). That second half is what keeps 30 frames a
+second at two refreshes each. Without it, a frame the GPU finishes just before a refresh and
+the next just after are shown one refresh and three apart, though they started evenly.
+
+Where the link cannot hold the limit, the clock does, as on every other platform: a limit
+that is not a whole number of the link's ticks (45 on a 60 Hz screen), a window that is
+hidden or on no screen, and the driver's low latency mode. A replay or a fixed time step is
+paced by nothing, as before. `ACKEE_DISPLAY_LINK=off` turns the link off, to compare.
+
+On a 60 Hz MacBook Pro (M2), the spinner at 30 frames a second showed 270 of 274 frames for
+exactly two refreshes, against 171 of 216 before. At 60, 369 of 371 frames were shown for
+one refresh each. The figures are in `docs/perf.md`.
 
 The budgets each reference device is held to are in `docs/perf.md`, under *Phones, tablets
 and the Mac*.

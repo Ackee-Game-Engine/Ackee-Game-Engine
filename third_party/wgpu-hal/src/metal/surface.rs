@@ -40,7 +40,28 @@ impl super::Surface {
             render_layer: Mutex::new(layer),
             swapchain_format: RwLock::new(None),
             extent: RwLock::new(wgt::Extent3d::default()),
+            min_present_duration: core::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// Sets the least time, in seconds, each frame presented from now on stays on screen before
+    /// the next replaces it (`presentDrawable:afterMinimumDuration:`); 0, negative or non-finite
+    /// presents at the next refresh, as wgpu does unpatched. A frame rate limit that is a whole
+    /// number of refreshes gives each frame the same number of them this way, where presenting
+    /// at the next refresh after the GPU finishes lets one frame catch a refresh its neighbour
+    /// missed (the engine's own, 100A12).
+    pub fn set_min_present_duration(&self, seconds: f64) {
+        let seconds = if seconds.is_finite() && seconds > 0.0 { seconds } else { 0.0 };
+        self.min_present_duration
+            .store(seconds.to_bits(), core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What [`Self::set_min_present_duration`] last set.
+    pub fn min_present_duration(&self) -> f64 {
+        f64::from_bits(
+            self.min_present_duration
+                .load(core::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     pub fn from_layer(layer: &CAMetalLayer) -> Self {
@@ -397,6 +418,7 @@ impl crate::Surface for super::Surface {
             },
             drawable: ProtocolObject::from_retained(drawable),
             present_with_transaction: render_layer.presentsWithTransaction(),
+            min_present_duration: self.min_present_duration(),
         };
 
         Ok(crate::AcquiredSurfaceTexture {

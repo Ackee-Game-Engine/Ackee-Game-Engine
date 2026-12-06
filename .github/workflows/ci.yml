@@ -327,9 +327,18 @@ jobs:
       - name: An iOS build from `ackee run --device`, played in the Simulator
         if: matrix.part == 'packages'
         run: |
-          simulator=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['name'] for r,l in d.items() if 'iOS' in r for x in l if x['name'].startswith('iPhone')))")
+          # An iPhone of the newest iOS runtime, by its UDID: a hosted Mac has several runtimes,
+          # each with an iPhone of the same name.
+          simulator=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          runtimes = [r for r in devices if '.iOS-' in r and any(d['name'].startswith('iPhone') for d in devices[r])]
+          newest = max(runtimes, key=lambda r: [int(p) for p in r.rsplit('iOS-', 1)[1].split('-')])
+          print(next(d['udid'] for d in devices[newest] if d['name'].startswith('iPhone')))
+          ")
           echo "simulator: $simulator"
-          target/debug/ackee run samples/spinner_rust --device="$simulator" --frames 120
+          # A game with a scene: only those are packaged for iOS.
+          target/debug/ackee run samples/handheld_rust --device="$simulator" --frames 120
 
   # The one check main's ruleset requires (.github/rulesets/main-ci.json): it passes when every
   # job above did. Jobs and matrix rows can then be added or renamed without touching the rule.

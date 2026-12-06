@@ -21,6 +21,7 @@ pub mod display;
 pub mod display_link;
 mod gamepad;
 pub mod ios_device;
+pub mod ios_text;
 pub mod onscreen;
 #[cfg(target_os = "ios")]
 #[expect(

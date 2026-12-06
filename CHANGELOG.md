@@ -43,6 +43,11 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   says it has none), `orientation` follows the window's scene and `set_orientation` turns it,
   and `lifecycle` reads the application's state. `samples/handheld_rust` logs all of it once a
   second on a device.
+- An input method's composition on iOS (Phase 100A17): the Xcode project `ackee package
+  --target ios` writes gets a text view that adopts `UITextInput`, so Japanese, Chinese and
+  other input methods hand a game what they are composing (`input_composition`) as well as
+  what is committed, and Delete and Return arrive as Backspace and Enter. Package an iOS game
+  again to get it; an older project keeps the keyboard's committed text only.
 - On-screen controls the player arranges (Phase 100A15): `touch.opacity`, `touch.size` and
   each control's `touch.stick<n>.x`/`.y` or `touch.button<n>.x`/`.y` are player settings an
   options screen sets, kept with the player's settings, and `touch.arrange` lets the player

@@ -3,7 +3,9 @@
 //!
 //! Over its first fifteen seconds it also asks for each thing a device does:
 //!
-//! - **1 s:** a text field takes focus, so the on-screen keyboard comes up; at 5 s it lets go.
+//! - **1 s:** a text field takes focus, so the on-screen keyboard comes up; at 20 s it lets
+//!   go. What is typed, what an input method is composing (switch to a Japanese or Chinese
+//!   keyboard to see it) and Backspace and Return are logged as they come.
 //! - **2 s:** each of the seven haptics, saying which the device played.
 //! - **6 s:** the game locks to portrait, at 9 s to landscape, and at 12 s lets the device
 //!   turn freely again.
@@ -21,6 +23,8 @@ pub struct Handheld {
     second: u32,
     /// What the player typed while the field had focus.
     typed: String,
+    /// What an input method was composing at the last frame.
+    composing: Option<(String, usize)>,
 }
 
 impl Handheld {
@@ -45,7 +49,7 @@ impl Handheld {
                 .collect();
                 ctx.info(format_args!("handheld: haptics {}", played.join(" ")));
             }
-            5 => {
+            20 => {
                 ctx.set_text_capture(false);
                 ctx.info(format_args!("handheld: the text field lets go"));
             }
@@ -72,7 +76,28 @@ impl Behaviour for Handheld {
     }
 
     fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
-        self.typed.push_str(&ctx.input_text());
+        let typed = ctx.input_text();
+        if !typed.is_empty() {
+            ctx.info(format_args!("handheld: typed {typed:?}"));
+        }
+        self.typed.push_str(&typed);
+        let composing = ctx
+            .input_composition()
+            .map(|composition| (composition.text, composition.caret));
+        if composing != self.composing {
+            match &composing {
+                Some((text, caret)) => ctx.info(format_args!(
+                    "handheld: composing {text:?}, caret at byte {caret}"
+                )),
+                None => ctx.info(format_args!("handheld: composing nothing")),
+            }
+            self.composing = composing;
+        }
+        for (key, name) in [(Key::Backspace, "Backspace"), (Key::Enter, "Return")] {
+            if ctx.key_pressed(key) {
+                ctx.info(format_args!("handheld: {name}"));
+            }
+        }
         let second = ctx.elapsed() as u32;
         if second <= self.second && self.second != 0 {
             return;

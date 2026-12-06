@@ -195,6 +195,10 @@ struct Runner {
     /// 100A17), once the window is up.
     #[cfg(target_os = "ios")]
     ios_device: Option<ackee_platform::ios_device::IosDevice>,
+    /// The on-screen keyboard's text, an IME's composition included, from the Xcode project's
+    /// text view (Phase 100A17).
+    #[cfg(target_os = "ios")]
+    ios_text: ackee_platform::ios_text::IosText,
 }
 
 /// Runs `work` (a run without a window: a screenshot, a simulation, a capture) on a thread of
@@ -270,6 +274,8 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         screen_reader: None,
         #[cfg(target_os = "ios")]
         ios_device: None,
+        #[cfg(target_os = "ios")]
+        ios_text: ackee_platform::ios_text::IosText::default(),
     };
     event_loop
         .run_app(&mut runner)
@@ -445,6 +451,9 @@ impl Runner {
         if let Some(window) = self.window.clone() {
             publish_safe_area(&window, &mut self.app.world);
             self.poll_ios_device(&window);
+            if let Some(input) = self.app.world.resource_mut::<Input>() {
+                self.ios_text.drain(input);
+            }
         }
         let replaying = replaying(&self.app.world);
         #[cfg(not(target_arch = "wasm32"))]
@@ -576,7 +585,11 @@ impl Runner {
             .and_then(ackee_platform::TextCapture::take_change)
             && let Some(window) = &self.window
         {
-            window.set_ime_allowed(on);
+            // On iOS the Xcode project's text view takes the keyboard where there is one,
+            // since it hands over an IME's composition as well (Phase 100A17).
+            if !ackee_platform::ios_text::set_capture(on) {
+                window.set_ime_allowed(on);
+            }
         }
         // The IME's candidate window beside the focused field's caret (Phase 70d), in
         // the window's pixels at the player's UI scale.

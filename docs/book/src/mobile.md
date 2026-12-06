@@ -8,8 +8,7 @@ Phase 100B.
 > preview, and is tested there. On iOS the device fills it: UIKit's touches, safe area,
 > orientation, keyboard and lifecycle, Core Motion's sensors, UIKit's haptics and the thermal
 > state, checked on an iPhone 14 and a 12.9-inch iPad Pro (M2) with
-> `samples/handheld_rust`, which logs what the device says once a second. The keyboard gives
-> committed text only: an IME's composition is not taken from it on iOS yet. Purchases go through the store shim, whose
+> `samples/handheld_rust`, which logs what the device says once a second. Purchases go through the store shim, whose
 > StoreKit side is not built yet.
 
 ## Touch
@@ -88,7 +87,11 @@ a game can ask once and leave its haptics out of its options.
 
 A text field that takes focus brings up the on-screen keyboard where the device has no
 keyboard of its own, and takes it down when it lets go; the typed text arrives as the
-desktop's does. The keyboard's height is logged as it comes and goes.
+desktop's does, and so does what an input method is composing (Japanese kana before they are
+converted, a pinyin syllable), as `input_composition` with its caret, for the field to draw
+in place. Delete and Return are the Backspace and Enter keys. A field that lets go while
+something is being composed drops it, as a desktop IME that is turned off does. The
+keyboard's height is logged as it comes and goes.
 
 The microphone, the camera and notifications are asked for through one call:
 `request_permission`. Put the reason the player is shown in `ackee.toml`; it goes into the

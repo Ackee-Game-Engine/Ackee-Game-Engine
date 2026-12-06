@@ -6,6 +6,8 @@ in; iOS and iPadOS come next.
 
 ## What you need
 
+- A Mac with Apple silicon. Intel Macs are not supported: the engine and the games it
+  packages are built for Apple silicon only.
 - macOS 26 or newer. It is also the oldest macOS a packaged game runs on
   (`LSMinimumSystemVersion`); the engine, the C++ SDK and every game `ackee` builds target it.
 - Xcode 26 (or only its command-line tools, for a desktop game), Rust, CMake and Git LFS.

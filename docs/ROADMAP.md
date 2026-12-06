@@ -4988,7 +4988,7 @@ The numbers 101 to 105 are retired and not reused, so a note, commit or pull req
 - The 2D showcase (99g) joins 100A27's and 100B14's samples when Phase 99 lands; the platformer's pixel-perfect scaling (100A7) needs Phase 98's camera, and until then uses whole-number scaling of its own.
 - Recording the microphone (Phase 95) uses the permissions of 100A19 when it lands.
 
-**The minimum OS versions** are those decided on 2026-11-11: Android 10 (API 29), targeting API 36; iOS 16 and iPadOS 16. macOS 26 is the desktop minimum (the owner, 2026-12-03, replacing the proposed macOS 13): `ackee_project::MACOS_MINIMUM`, set as the deployment target of every Mac build and written into a packaged `.app`.
+**The minimum OS versions** are those decided on 2026-11-11: Android 10 (API 29), targeting API 36; iOS 16 and iPadOS 16. macOS 26 is the desktop minimum (the owner, 2026-12-03, replacing the proposed macOS 13): `ackee_project::MACOS_MINIMUM`, set as the deployment target of every Mac build and written into a packaged `.app`. **Intel Macs are not supported** (the owner, 2026-12-06): the engine and the games it packages are built for Apple silicon (`aarch64-apple-darwin`) only, with no `x86_64-apple-darwin` build and no universal2 `.app`.
 
 ### Part A: macOS, iOS and iPadOS (100A)
 Ackee follows Unreal and Unity: everything up to the Xcode project is made on Windows, and compiling and signing run on a Mac reached over SSH or on a cloud macOS runner. Apple requires macOS and Xcode to compile and sign, and since 28 April 2026 uploads must be built with Xcode 26 and the iOS 26 SDK.
@@ -4997,12 +4997,12 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
 
 #### Desktop macOS
 - [ ] **100A1 — The macOS runtime.** *(Was Phase 11's "macOS runtime".)*
-  - The player and the editor run natively on Apple silicon (`aarch64-apple-darwin`), with `x86_64-apple-darwin` built but not tested on hardware.
+  - The player and the editor run natively on Apple silicon (`aarch64-apple-darwin`). Intel Macs are not supported.
   - Shadow-copied `.dylib`s are re-signed ad hoc (`codesign -s - -f`) so hot reload works on Apple silicon.
   - Retina scale factor, Cmd shortcuts in the editor, a native app menu.
   - C++ modules build with Apple clang (C++20 and C++23, modules off) and Homebrew LLVM 18 (modules on).
   - **Tests:** the Rust test suite on the Mac; a C++ and a Rust module hot-reload in a running player and keep their state as on Windows.
-  - *Still to do (audited 2026-12-06):* nothing builds `x86_64-apple-darwin`; hot reload of a C++ and a Rust module in a running player on the Mac is not recorded (the script host's hot-reload tests pass there, and Apple clang's C++ modules ran all 68 `cpp_modules` tests on an M1, LLVM 18's with modules on not yet); the whole Rust suite on the Mac is not recorded (GitHub's macOS job runs the crates that need no GPU).
+  - *Still to do (audited 2026-12-06):* hot reload of a C++ and a Rust module in a running player on the Mac is not recorded (the script host's hot-reload tests pass there, and Apple clang's C++ modules ran all 68 `cpp_modules` tests on an M1, LLVM 18's with modules on not yet); the whole Rust suite on the Mac is not recorded (GitHub's macOS job runs the crates that need no GPU).
 
 - [x] **100A2 — Metal.** *(Was 104c, with the Mac added.)*
   - wgpu's Metal backend is verified for both tiers' passes on Apple GPUs:
@@ -5018,13 +5018,13 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - **Not covered:** the parity rows that are `[demo]` projects (the spinner), which are not packaged for iOS; the demo, a scene with the rest of the Full tier's passes, stands for them on the devices.
 
 - [ ] **100A3 — macOS packaging:** `ackee package --target macos`. *(Was Phase 11's "macOS packaging".)*
-  - The Phase 5 package layout (player, module, `<project>.ackpak`, `game.toml`) wrapped in a `.app` bundle: Info.plist, `.icns`, pack and `game.toml` under `Contents/Resources`. Optional universal2 build via `lipo`.
+  - The Phase 5 package layout (player, module, `<project>.ackpak`, `game.toml`) wrapped in a `.app` bundle: Info.plist, `.icns`, pack and `game.toml` under `Contents/Resources`, for Apple silicon only.
   - Saves go to `~/Library/Application Support/<game>`, next to the existing `%APPDATA%` and `$XDG_DATA_HOME` locations.
   - Shipped builds link modules statically (Phase 6), so the hardened runtime needs no library-validation exceptions.
   - `--sign <identity> --entitlements <file>`; notarization with `notarytool` is documented, with the user supplying credentials.
   - Built locally on the Mac, or from Windows through the remote builds of 100A6.
   - **Tests:** the `.app` starts from a double-click and plays the recorded Blaster session with the same report as on Windows.
-  - *Still to do (audited 2026-12-06):* no universal2 `.app` (`lipo`); the `.app` smoke run compares its report with the Mac's own desktop package, not Windows'; a build from Windows waits for 100A6. Done beyond the plan: `--notarize` and `--mac-app-store` (100A24).
+  - *Still to do (audited 2026-12-06):* the `.app` smoke run compares its report with the Mac's own desktop package, not Windows'; a build from Windows waits for 100A6. Done beyond the plan: `--notarize` and `--mac-app-store` (100A24).
 
 - [x] **100A4 — macOS CI.** *(Was Phase 11's "macOS CI".)*
   - A macOS job: the Rust tests, Metal rendering, spinner and demo parity (C++ against Rust), editor screenshots, the C++ SDK with Apple clang and Homebrew LLVM 18, and a `.app` smoke run.

@@ -107,6 +107,10 @@ The system's prompt goes up only the first time. Afterwards the call answers whe
 permission stands, so a game can ask where the player reaches what needs it, every frame if
 that is simplest, and the player still sees one prompt. A desktop grants everything.
 
+> **Not yet on iOS.** The reasons go into Info.plist today, but the iOS side that puts up the
+> system's prompt is not built (Phase 100A19): on an iPhone or iPad `request_permission`
+> answers granted without asking, as a desktop does, so do not rely on it there yet.
+
 `lifecycle()` says whether the app is in front. `Inactive` (a call, the app switcher, a system
 sheet over the game) is the moment to pause.
 
@@ -115,9 +119,11 @@ sheet over the game) is the moment to pause.
 A phone draws with one of three presets, Mobile Low, Mid and High, each a full set of
 [scalability](scalability.md) values: forward lighting only, baked GI rather than dynamic,
 no ray tracing, smaller shadows, and virtual geometry only on High. GLES 3 phones draw with the
-Downlevel tier, and every Apple GPU with the Full tier. Which preset a device starts on comes
-from `content/devices.ron`, rules matched against the GPU's name and the device's memory, and a
-game can put rules of its own in front.
+Downlevel tier, and every Apple GPU with the Full tier. Which preset a device should start on
+is in `content/devices.ron`, rules matched against the GPU's name and the device's memory, which
+a game can put rules of its own in front of. **Not applied yet** (Phase 100A9): the table and
+the presets are there and tested, but a game starts with its own settings on every device, and
+the heat controller below takes the game for High.
 
 As the device warms, the engine steps the cost down in order: the render scale, then the
 preset, then 30 frames a second. It steps back up one step at a time once the device has stayed

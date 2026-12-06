@@ -5002,6 +5002,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - Retina scale factor, Cmd shortcuts in the editor, a native app menu.
   - C++ modules build with Apple clang (C++20 and C++23, modules off) and Homebrew LLVM 18 (modules on).
   - **Tests:** the Rust test suite on the Mac; a C++ and a Rust module hot-reload in a running player and keep their state as on Windows.
+  - *Still to do (audited 2026-12-06):* nothing builds `x86_64-apple-darwin`; hot reload of a C++ and a Rust module in a running player on the Mac is not recorded (the script host's hot-reload tests pass there, and Apple clang's C++ modules ran all 68 `cpp_modules` tests on an M1, LLVM 18's with modules on not yet); the whole Rust suite on the Mac is not recorded (GitHub's macOS job runs the crates that need no GPU).
 
 - [x] **100A2 — Metal.** *(Was 104c, with the Mac added.)*
   - wgpu's Metal backend is verified for both tiers' passes on Apple GPUs:
@@ -5023,6 +5024,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - `--sign <identity> --entitlements <file>`; notarization with `notarytool` is documented, with the user supplying credentials.
   - Built locally on the Mac, or from Windows through the remote builds of 100A6.
   - **Tests:** the `.app` starts from a double-click and plays the recorded Blaster session with the same report as on Windows.
+  - *Still to do (audited 2026-12-06):* no universal2 `.app` (`lipo`); the `.app` smoke run compares its report with the Mac's own desktop package, not Windows'; a build from Windows waits for 100A6. Done beyond the plan: `--notarize` and `--mac-app-store` (100A24).
 
 - [x] **100A4 — macOS CI.** *(Was Phase 11's "macOS CI".)*
   - A macOS job: the Rust tests, Metal rendering, spinner and demo parity (C++ against Rust), editor screenshots, the C++ SDK with Apple clang and Homebrew LLVM 18, and a `.app` smoke run.
@@ -5032,12 +5034,13 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - **On GitHub Actions** (`.github/workflows/ci.yml`): clippy on a hosted `macos-26` runner with `cargo check --target aarch64-apple-ios` for the engine and the player, and a `macos` job in three parts: the tests that need no GPU, the C++ SDK on Apple clang and Homebrew LLVM 18, and the packages (the `.app` smoke run, and an iOS game built by `ackee run --device` for the Simulator and played to 120 frames). Metal rendering, parity and the editor's screenshots need the Mac's own GPU and stay on `ci-local.sh`. All of it passed on the pull request's run for `09fdbc7e` (the packages part in 40 minutes, the Simulator run included).
 
 #### iOS and iPadOS
-- [ ] **100A5 — The Xcode project.** *(Was 104a.)*
+- [x] **100A5 — The Xcode project.** *(Was 104a.)*
   - `ackee package --target ios` generates an Xcode project around a static library: the player and statically linked modules for `aarch64-apple-ios` (and the simulator).
   - One app for iPhone and iPad (a universal target), with both device families' icons and launch screens.
   - C++ modules are compiled with Apple clang (C++20 and C++23).
   - Info.plist, icons, the launch screen, orientation, permission strings and the deployment target (iOS 16 by default, and the lowest accepted) come from `ackee.toml`'s `[ios]`.
   - **Tests:** the project's files against a recorded set; it builds for the simulator on a macOS runner.
+  - *Checked 2026-12-06:* the project against the recorded set (`cargo test -p ackee_cli --bin ackee ios_project`, which now includes `main.m`'s text view) and a Simulator build on GitHub's hosted Mac (`macOS / packages`, `ackee run --device`). A C++ game packaged for iOS is built by the same path (`static_player.rs`, CMake for iOS) and has not been run yet.
 
 - [ ] **100A6 — Remote builds.** *(Was 104b; now also for macOS.)*
   - `ackee package --target ios --remote <mac>` and `--target macos --remote <mac>` copy the project to a Mac over SSH, run `xcodebuild` (or `cargo` for a `.app`) and bring back the `.ipa` or `.app` and the log.
@@ -5080,10 +5083,11 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - a pack with a graph mod is refused on iOS with a clear reason;
     - a save made before a kill loads after restart.
 
-- [ ] **100A8 — Run on the device.** *(New; the iOS side of the old 100e.)*
+- [x] **100A8 — Run on the device.** *(New; the iOS side of the old 100e.)*
   - `ackee run --device` and the editor's **Play on Device** install a development build on a connected iPhone or iPad through the Mac (`xcrun devicectl`), launch it and stream its log into the editor's console.
   - The device picker of 100B5 lists Apple devices beside Android ones.
   - **Tests:** `run --device` on the simulator reaches the game's first frame and returns its log.
+  - *Checked 2026-12-06:* `ackee run --device` on the iPhone 14, the 12.9-inch iPad Pro and the Simulator (the samples, parity and traces of 100A2, A16, A17 and A22), on a hosted Mac in CI to the first frame, and the CLI's and the editor's tests (`device_run`, `ackee_editor_core` `build`). The device picker lists Apple devices; Android's join it with 100B5.
 
 #### Shared work, built on Apple first
 - [ ] **100A9 — Mobile presets.** *(Was 101a.)*
@@ -5103,6 +5107,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - each preset's settings against a recorded table;
     - a frame from each preset on Full and Downlevel on the desktop as references;
     - the device table picks the expected preset for listed GPUs.
+  - *Still to do (audited 2026-12-06):* the presets and `content/devices.ron` are built and tested (`ackee_render::mobile`), but nothing applies them at run time: a game starts with its own settings on every device, and the heat controller takes it for High. A reference frame from each preset on Full and Downlevel has no test.
 
 - [ ] **100A10 — Tile-friendly passes.** *(Was 101b.)*
   - An audit of every pass's load and store operations:
@@ -5114,8 +5119,9 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - the render graph test fails on a pass that stores an unread attachment;
     - frames are unchanged on the desktop.
+  - *Still to do (audited 2026-12-06):* the render graph's checker is built (`graph.rs`: `set_attachments`, `tile_audit`, with tests on a made-up graph), but no pass of the renderer declares its attachments, so none is audited and nothing warns; no Apple GPU is measured.
 
-- [ ] **100A11 — ASTC in the cook.** *(Was 101c's ASTC half; ETC2 is 100B7.)*
+- [x] **100A11 — ASTC in the cook.** *(Was 101c's ASTC half; ETC2 is 100B7.)*
   - The cook encodes per target:
     - BC as today on Windows, Linux and macOS;
     - ASTC (4×4 to 8×8 by texture kind) on iOS and Android.
@@ -5124,6 +5130,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - each format decodes back within its error budget (PSNR per texture kind);
     - the cook's output is byte-identical in every run;
     - a desktop cook is unchanged.
+  - *Checked 2026-12-06:* `cargo test -p ackee_asset --test astc_cook` (every kind within its PSNR budget, byte-identical cooks, a desktop cook unchanged), the encoder's own tests, and `ackee_render`'s `astc_decode` on the M2's GPU with ASTC required. [ADR 0134](adr/0134-astc-in-the-cook.md).
 
 - [ ] **100A12 — Heat, pacing and resolution.** *(Was 101d's shared and iOS half; Android's is 100B8.)*
   - **Frame pacing** to the display through CADisplayLink on iOS and macOS.
@@ -5138,10 +5145,11 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - **Heat and battery** on macOS and iOS: the thermal state and Low Power Mode step the resolution ceiling and the frame rate down and back (`docs/book/src/mobile.md`).
     - **Still to do:** the iPhone 14 run of the pacing test, and the preset steps, which are logged but not applied.
 
-- [ ] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
+- [x] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
   - Pipelines used by a level are recorded on a test run and compiled at load (wgpu's pipeline cache where the backend has one), so the first explosion does not hitch.
   - Phase 92's precompiled shaders cover the text side.
   - **Tests:** a recorded level's first frames create no pipelines after load.
+  - *Checked 2026-12-06:* `pipeline_warming` (a recorded level's first frames build no pipelines after load) on Metal with a GPU required, and the warm list's tests.
 
 - [ ] **100A14 — Touch.** *(Was 102a.)*
   - Multi-touch events through `ackee_platform` (winit's touch events), with pressure where the device reports it.
@@ -5151,6 +5159,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - scripted touch sequences produce the expected gestures and actions;
     - a touch replay plays back identically in both languages.
+  - *Still to do (audited 2026-12-06):* touch, gestures, actions and recording are built and tested (`touch.rs`, `actions.rs`); a touch replay played back in both languages has no test (the script host compares Rust and C++ reading the same scripted touches, not a replay).
 
 - [x] **100A15 — On-screen controls.** *(Was 102b.)*
   - Virtual sticks (fixed and floating), buttons and swipe areas as widgets in UI layouts (ABI 1.51's layouts).
@@ -5188,16 +5197,18 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - **GameController** pads on macOS and iOS (`apple_pads.rs`).
     - **Tests:** sensor and haptic calls against a mock platform (`api_mobile.rs`); UIKit's orientation and lifecycle numbers (`ios_device.rs`); UIKit's caret as bytes and the keyboard's events reaching `Input` (`ios_text.rs`); `main.m` against the recorded project, compiled for iOS 16; `samples/handheld_rust` on the iPhone 14, the iPad Pro and the Simulator, which focuses a field for 19 seconds, logs what is typed and composed, plays the haptics and logs the sensors once a second.
 
-- [ ] **100A18 — The editor's device preview.** *(Was 102f.)*
+- [x] **100A18 — The editor's device preview.** *(Was 102f.)*
   - Play in the editor inside a phone frame: resolution and density presets for the iPhone 14, the iPad Pro and common Android sizes, the notch and safe area drawn, touch simulated with the mouse (two-finger gestures with a modifier), and orientation flips.
   - **Tests:** editor-core tests of simulated gestures and of the preview's safe area.
+  - *Checked 2026-12-06:* `cargo test -p ackee_editor_core --lib device_preview`: simulated gestures, the preview's safe area, and a game's UI kept in it as the preview turns.
 
 - [ ] **100A19 — Permissions.** *(Was 102e's API and iOS half; Android's is 100B10.)*
   - The microphone (voice chat, Phase 95's recording), notifications and other runtime permissions.
   - Requested through one API, with the reason text from `ackee.toml`, written into Info.plist on iOS and the manifest on Android.
   - **Tests:** a refused permission is reported to the game and never retried in a loop.
+  - *Still to do (audited 2026-12-06):* the API, its refused-once behaviour and the Info.plist reasons are built and tested, but there is no iOS side (AVAudioSession, AVCaptureDevice, UNUserNotificationCenter) and the engine does not put a `Permissions` in the world, so on a device `request_permission` answers granted without a prompt.
 
-- [ ] **100A20 — ABI and graphs.** *(Was 102g.)*
+- [x] **100A20 — ABI and graphs.** *(Was 102g.)*
   - **ABI:**
     - `touch_count` and `touch`;
     - `gesture_next`;
@@ -5209,6 +5220,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - `app_lifecycle_state`.
   - Graph nodes under Input|Touch and Platform|Mobile.
   - **ADR 0135.**
+  - *Checked 2026-12-06:* the calls (`api_mobile`), Rust gameplay code reading touch and the phone and a frozen ABI 1.53 module still loading (`rust_modules`), and the same from C++ with the C++ tests required (`cpp_modules`). [ADR 0135](adr/0135-touch-and-the-phone.md). The permission calls answer granted on iOS until 100A19 has its iOS side.
 
 - [ ] **100A21 — Live link.** *(Was 103a.)*
   - The editor connects to a development build on a phone or tablet over Wi-Fi or USB (through the Mac for Apple devices, `adb reverse` for Android in 100B11).
@@ -5248,12 +5260,14 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - In-app purchases (StoreKit 2 here, Google Play Billing in 100B13), ads and push notifications go through an extension shim, like the audio middleware shim, so no store SDK is in the engine's core.
   - A null backend for desktop and tests.
   - **Tests:** the null backend's purchase and restore flows in both SDKs.
+  - *Still to do (audited 2026-12-06):* `ackee_platform_services::purchases` has the interface, the null backend and a test store; there is no shim loader or StoreKit 2 shim, no ads or push, and purchases are not in the ABI or either SDK, so the two-SDK test cannot be written yet.
 
-- [ ] **100A26 — App assets.** *(Was 105b.)*
+- [x] **100A26 — App assets.** *(Was 105b.)*
   - Icons in every size from one source image: the iOS and iPadOS sets and `.icns` for macOS (Android's adaptive icons are 100B13).
   - Splash and launch screens.
   - Store screenshots from the editor's device preview.
   - **Tests:** the generated icon sets have every required size.
+  - *Checked 2026-12-06:* `cargo test -p ackee_cli --bin ackee app_icons` (every macOS, iOS and iPadOS size from one image); store screenshots from the device preview (`ackee edit --screenshot --device N --store`); the launch screen is a black storyboard, which the game's first frame replaces, and the window's splash is `[window.splash]`.
 
 - [ ] **100A27 — Samples on Apple.** *(Was 105c, Apple side.)*
   - The platformer, the top-down starter and a 3D starter template on macOS, iOS and iPadOS, in Rust and C++; the 2D showcase (99g) joins when Phase 99 lands.

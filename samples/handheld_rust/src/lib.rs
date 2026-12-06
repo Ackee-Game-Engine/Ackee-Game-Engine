@@ -1,0 +1,108 @@
+//! What a phone or tablet tells a game (Phases 100A16 and 100A17), written to the log once a
+//! second so a run on the device can be read back: `ackee run samples/handheld_rust --device`.
+//!
+//! Over its first fifteen seconds it also asks for each thing a device does:
+//!
+//! - **1 s:** a text field takes focus, so the on-screen keyboard comes up; at 5 s it lets go.
+//! - **2 s:** each of the seven haptics, saying which the device played.
+//! - **6 s:** the game locks to portrait, at 9 s to landscape, and at 12 s lets the device
+//!   turn freely again.
+//!
+//! Each second's line has the safe area, which way up the device is, the lifecycle, the
+//! accelerometer (g) and the gyroscope (radians a second), and the text typed so far.
+
+use ackee::prelude::*;
+use ackee::{Haptic, OrientationLock, Sensor};
+
+/// Logs the device once a second, and asks for its keyboard, haptics and orientations.
+#[derive(Component, Debug, Default)]
+pub struct Handheld {
+    /// The whole seconds logged so far.
+    second: u32,
+    /// What the player typed while the field had focus.
+    typed: String,
+}
+
+impl Handheld {
+    fn ask(&mut self, ctx: &mut Context<'_>, second: u32) {
+        match second {
+            1 => {
+                ctx.set_text_capture(true);
+                ctx.info(format_args!("handheld: a text field has focus"));
+            }
+            2 => {
+                let played: Vec<String> = [
+                    Haptic::Light,
+                    Haptic::Medium,
+                    Haptic::Heavy,
+                    Haptic::Success,
+                    Haptic::Warning,
+                    Haptic::Error,
+                    Haptic::Selection,
+                ]
+                .into_iter()
+                .map(|haptic| format!("{haptic:?}={}", ctx.haptic(haptic, 0.8)))
+                .collect();
+                ctx.info(format_args!("handheld: haptics {}", played.join(" ")));
+            }
+            5 => {
+                ctx.set_text_capture(false);
+                ctx.info(format_args!("handheld: the text field lets go"));
+            }
+            6 | 9 | 12 => {
+                let lock = match second {
+                    6 => OrientationLock::Portrait,
+                    9 => OrientationLock::Landscape,
+                    _ => OrientationLock::Free,
+                };
+                let took = ctx.set_orientation(lock);
+                ctx.info(format_args!("handheld: lock {lock:?} taken={took}"));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Behaviour for Handheld {
+    fn on_begin_play(&mut self, ctx: &mut Context<'_>) {
+        ctx.info(format_args!(
+            "handheld: started (mobile calls: {})",
+            ctx.has_mobile()
+        ));
+    }
+
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.typed.push_str(&ctx.input_text());
+        let second = ctx.elapsed() as u32;
+        if second <= self.second && self.second != 0 {
+            return;
+        }
+        if second == 0 {
+            return;
+        }
+        self.second = second;
+        self.ask(ctx, second);
+        let safe = ctx.safe_area();
+        let accelerometer = ctx.sensor(Sensor::Accelerometer);
+        let gyroscope = ctx.sensor(Sensor::Gyroscope);
+        let reading = |value: Option<Vec3>| match value {
+            Some(v) => format!("{:.3},{:.3},{:.3}", v.x, v.y, v.z),
+            None => "none".to_owned(),
+        };
+        ctx.info(format_args!(
+            "handheld: t={second} safe=[{:.0},{:.0},{:.0},{:.0}] orientation={:?} lifecycle={:?} \
+             accelerometer={} gyroscope={} typed={:?}",
+            safe.left,
+            safe.top,
+            safe.right,
+            safe.bottom,
+            ctx.orientation(),
+            ctx.lifecycle(),
+            reading(accelerometer),
+            reading(gyroscope),
+            self.typed
+        ));
+    }
+}
+
+ackee::module!("handheld_rust", [Handheld]);

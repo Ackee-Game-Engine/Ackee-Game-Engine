@@ -999,17 +999,18 @@ mod tests {
             )"#,
         )
         .unwrap();
-        let controls = || TouchControls {
-            sticks: vec![(
-                VirtualStick::new([0.0, 300.0, 300.0, 300.0], StickMode::Fixed, 100.0),
-                PadStick::Left,
-            )],
-            buttons: vec![(
-                VirtualButton::new([1000.0, 500.0, 200.0, 200.0]),
-                PadButton::South,
-            )],
-            swipes: Vec::new(),
-            layout: None,
+        let controls = || {
+            TouchControls::custom(
+                vec![(
+                    VirtualStick::new([0.0, 300.0, 300.0, 300.0], StickMode::Fixed, 100.0),
+                    PadStick::Left,
+                )],
+                vec![(
+                    VirtualButton::new([1000.0, 500.0, 200.0, 200.0]),
+                    PadButton::South,
+                )],
+                Vec::new(),
+            )
         };
         // (frame, id, phase, x, y) in the 1280x720 window's pixels.
         let script: &[(u64, u64, TouchPhase, f32, f32)] = &[

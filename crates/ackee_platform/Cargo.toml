@@ -31,6 +31,9 @@ arboard = { workspace = true }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CADisplayLink", "CAFrameRateRange", "objc2-core-foundation"] }
+# The process's memory footprint through Mach's task_info (Phase 100A22); already in the build
+# through winit and the standard library's own users.
+libc = "0.2"
 
 # The application menu (Phase 100A1): AppKit's menu classes, through the same objc2 crates
 # winit and wgpu already build on a Mac.

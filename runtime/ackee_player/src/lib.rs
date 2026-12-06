@@ -2243,7 +2243,16 @@ static ALLOCATOR: ackee_engine::core::memory::TrackingAllocator =
 ///
 /// A panic that ends the run leaves a crash report (Phase 29) and a failing exit code rather
 /// than unwinding out of `main`.
-pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
+pub fn main_with(static_modules: &'static [StaticModule]) -> ExitCode {
+    // An iOS app starts in the read-only root of the system. Files the command line names
+    // relative to where the player runs (a screenshot, a trace, a report) go to the app's
+    // Documents instead, from which `ackee run --device --pull` copies them back (Phase 100A2).
+    #[cfg(target_os = "ios")]
+    if let Some(home) = std::env::var_os("HOME") {
+        let documents = Path::new(&home).join("Documents");
+        let _ = std::fs::create_dir_all(&documents);
+        let _ = std::env::set_current_dir(&documents);
+    }
     // The crash monitor is this executable started again (Phase 29b); it opens no window and
     // touches nothing of the engine's.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2261,13 +2270,32 @@ pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
             }
         };
     }
+    // iOS lets only the app in front use the GPU, and an app is in front only once UIKit runs:
+    // a run without a window (a screenshot, a simulation, a capture) runs on a thread of its
+    // own beside a plain window UIKit shows, and the process ends with it (Phase 100A2).
+    #[cfg(target_os = "ios")]
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--screenshot" | "--simulate" | "--capture"))
+    {
+        ackee_engine::run_beside_a_window(Box::new(move || run_and_report(static_modules)));
+    }
+    if run_and_report(static_modules) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Runs the game, says why it failed if it did, and whether it ended well.
+fn run_and_report(static_modules: &[StaticModule]) -> bool {
     let finished = ackee_engine::report::run_guarded(|| run(static_modules));
     ackee_engine::report::end_telemetry_session();
     match finished {
-        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Ok(())) => true,
         Ok(Err(message)) => {
             eprintln!("error: {message}");
-            ExitCode::FAILURE
+            false
         }
         Err(crash) => {
             match crash.report {
@@ -2278,7 +2306,7 @@ pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
                 ),
                 None => eprintln!("the game crashed: {}", crash.message),
             }
-            ExitCode::FAILURE
+            false
         }
     }
 }

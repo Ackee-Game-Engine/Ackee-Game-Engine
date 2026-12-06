@@ -5606,6 +5606,36 @@ are left as they were set: they are what a Mac should do, and this is where the 
 - **Not yet measured:** ten minutes at a time, as the rows ask; and the heat controller's
   steps over such a run.
 
+### Measured on the iPad Pro (Phases 100A2, 100A17, 100A22)
+
+The 12.9-inch iPad Pro (6th generation, M2, 8 GB, iPadOS 26.6.2), running
+`samples/handheld_rust` (a lit cube on a floor, the Full tier, at the screen's own 2732 × 2048,
+no frame rate limit) from `ackee run --device`, with `--trace` and the trace pulled back:
+
+```bash
+ackee run samples/handheld_rust --device=<UDID> --team <team> --frames 1500 \
+  --pull handheld.ackt -- --trace handheld.ackt
+ackee trace info samples/handheld_rust/dist/handheld_rust-ios/pulled/handheld.ackt
+```
+
+| What | Measured |
+|---|---|
+| Frame time (the trace's last 10 s, 373 frames) | 26.70 ms mean (37.4 fps), 25.02 ms median, 29.95 ms 99th percentile |
+| Where the frame goes | `acquire` 26 ms: waiting for a drawable, so the GPU is the limit at the screen's full resolution |
+| Startup, first launch of a build | 24.6 s building the pipelines (Metal compiles every shader), the first frame after it |
+| Startup, later launches | 0.31 s building the pipelines from Metal's cache; the first frame 0.6 s after the process starts |
+| Memory footprint | 674 MB in the trace's last 10 s; 1,541 MB at its peak, while the pipelines built |
+| Memory budget (half of what iPadOS lets the app have) | 2,560 MB: **met** |
+| Thermal state, Low Power Mode, battery | nominal, off, 100% (the trace's counters) |
+
+The iPad's frame time budget is the villa's at Mobile High, still to be run (100A23).
+
+**Building it on the 8 GB Mac.** `ackee run --device` after a change to two engine crates
+(`ackee_core` and `ackee_platform`, so 35 crates compiled again for `aarch64-apple-ios`, then
+Xcode's link and signing, the install and a 25-second run): 6 minutes in all, the largest
+process at 1.34 GB resident, with `-j 2`. A first build for a device target, with nothing
+compiled yet, is still to be timed.
+
 ### Frame pacing on the Mac (Phase 100A12)
 
 The spinner (`samples/spinner_rust`) in a 1280 × 720 window under a frame rate limit, on the

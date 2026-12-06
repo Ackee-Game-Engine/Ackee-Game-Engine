@@ -26,7 +26,7 @@
 //! ackee package [project-dir] --target macos|ios --remote <mac> [...]
 //! ackee token new-key <file>
 //! ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
-//! ackee parity [name...] [--samples dir] [--out dir]
+//! ackee parity [name...] [--samples dir] [--out dir] [--device[=<name>] [--team ID]]
 //! ackee perf [project-dir] (--replay r.ron | --sequence s.ron) [--baseline b.json]
 //! ackee trace info|export|compare <file.ackt>...
 //! ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
@@ -110,13 +110,18 @@ USAGE:
         Build, then run the project's scene in the dedicated server (no window), on the
         project's [net] port unless --listen says otherwise.
     ackee run [project-dir] --device[=<name or UDID>] [--team ID] [--frames N]
+              [--push file]... [--pull file]... [-- game arguments]
         Run a development build on an iPhone, an iPad or the Simulator, through this Mac:
         package it, build it with Xcode, install it, launch it and stream its log here
         until the game ends or you stop the run. --device alone picks the one connected
         device, else the one booted simulator. A device build is signed by Xcode for
         --team, `[ios] team` or ACKEE_IOS_TEAM, with the account signed in to Xcode; a game
         with the `com.example.` bundle id gets a development one. --frames N ends it after
-        N frames.
+        N frames. What follows `--` goes to the game (`-- --screenshot shot.png`); it runs
+        in its app's Documents: --push puts a file there first (a replay to play), and
+        --pull copies a file it wrote there back to dist/<name>-ios/pulled/ once it ends.
+        ACKEE_LOG, ACKEE_RENDER_TIER, ACKEE_GRAPHICS and the engine's other switches set
+        here reach the game.
     ackee devices [--json]
         The iPhones, iPads and simulators `ackee run --device` can reach from this Mac.
     ackee edit [project-dir] [--scene level.ron] [--mute] [--mcp [--allow list]]
@@ -321,6 +326,11 @@ USAGE:
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
+    ackee parity [sample...] --device[=<name or UDID>] [--team ID]
+        Draw each sample's Rust project on an iPhone, an iPad or the Simulator and here,
+        with the same tier (the Simulator's is Downlevel), and check the device's frame is
+        within the tolerance of this machine's. Results go to <out> as <name>_device.png
+        and <name>_host.png.
     ackee mcp [--stdio] [project-dir] [--scene level.ron]
               [--allow read,edit,code,build,run,live,network] [--module built-module]...
         Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude
@@ -531,6 +541,15 @@ impl Parsed {
             .rev()
             .find(|(n, _)| n == name)
             .and_then(|(_, v)| v.as_deref())
+    }
+
+    /// Every value of an option given more than once, in order.
+    fn values(&self, name: &str) -> Vec<String> {
+        self.options
+            .iter()
+            .filter(|(n, _)| n == name)
+            .filter_map(|(_, v)| v.clone())
+            .collect()
     }
 
     fn has(&self, name: &str) -> bool {
@@ -2522,7 +2541,12 @@ pub(crate) fn write_ios_package(
 /// `ackee run --device`: what a desktop run takes that a device run does too, `--frames`, and
 /// the team that signs a device build.
 fn run_on_device(args: &[String], device: Option<String>) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--frames", "--team"])?;
+    // Everything after `--` is the game's: `-- --screenshot shot.png --play 300`.
+    let (args, rest) = match args.iter().position(|arg| arg == "--") {
+        Some(at) => (&args[..at], &args[at + 1..]),
+        None => (args, &[][..]),
+    };
+    let parsed = parse(args, &[], &["--frames", "--team", "--pull", "--push"])?;
     let project = Project::load(&parsed.project_dir()?)?;
     let mut game_args = Vec::new();
     if let Some(frames) = parsed.value("--frames") {
@@ -2531,12 +2555,19 @@ fn run_on_device(args: &[String], device: Option<String>) -> Result<(), String> 
             .map_err(|_| format!("--frames takes a number of frames, not `{frames}`"))?;
         game_args.extend(["--frames".to_owned(), frames.to_owned()]);
     }
+    game_args.extend(rest.iter().cloned());
     device_run::run(
         &project,
         &device_run::RunOptions {
             device: device.filter(|name| !name.is_empty()),
             team: parsed.value("--team").map(str::to_owned),
             game_args,
+            pull: parsed.values("--pull"),
+            push: parsed
+                .values("--push")
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
         },
     )
 }
@@ -2559,7 +2590,25 @@ fn require_deterministic_player(player: &std::path::Path) -> Result<(), String> 
 }
 
 fn cmd_parity(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--samples", "--out", "--pipeline"])?;
+    // `--device` alone, or `--device=<name or UDID>` (Phase 100A2): frames drawn on an iPhone,
+    // an iPad or the Simulator against this machine's.
+    let mut device = None;
+    let args: Vec<String> = args
+        .iter()
+        .filter(|arg| match arg.strip_prefix("--device") {
+            Some("") => {
+                device = Some(None);
+                false
+            }
+            Some(named) if named.starts_with('=') => {
+                device = Some(Some(named[1..].to_owned()));
+                false
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    let parsed = parse(&args, &[], &["--samples", "--out", "--pipeline", "--team"])?;
     // `--pipeline deferred` (or `ACKEE_RENDER_PIPELINE`) runs every sample in that pipeline
     // (ADR 0069); its frames are compared C++ against Rust like forward's.
     let pipeline = parsed
@@ -2578,6 +2627,10 @@ fn cmd_parity(args: &[String]) -> Result<(), String> {
         out: PathBuf::from(parsed.value("--out").unwrap_or("target/parity")),
         only: parsed.positional.clone(),
         pipeline,
+        device: device.map(|device| parity::DeviceParity {
+            device: device.filter(|name| !name.is_empty()),
+            team: parsed.value("--team").map(str::to_owned),
+        }),
     };
     for line in parity::run(&options)? {
         println!("{line}");

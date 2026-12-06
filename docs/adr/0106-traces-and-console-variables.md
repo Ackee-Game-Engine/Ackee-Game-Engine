@@ -49,7 +49,7 @@ a long capture wants, but the profiler's frames are already the unit every tool 
 panel, the overlay, the stream, `--frame-times`), and a ring of frames is what hitch capture
 needs. A streamed writer can be added under the same format later.
 
-### The format: `ACKTRACE`, version 1
+### The format: `ACKTRACE`, version 2
 
 Little-endian, varints (LEB128) and zig-zag for signed values, times in nanoseconds:
 
@@ -63,13 +63,17 @@ Little-endian, varints (LEB128) and zig-zag for signed values, times in nanoseco
   - `0x13` a memory tag: name, live bytes (zig-zag), live allocations (zig-zag), allocations.
   - `0x14` an asset load: path, thread, start relative to its frame, duration, bytes, a flag.
   - `0x15` a network message: direction, peer, channel, time relative to its frame, bytes.
+  - `0x16` a counter (version 2, Phase 100A22): name, value (zig-zag), filed under the frame
+    in which it changed. The device's thermal state, Low Power Mode, battery and memory
+    footprint are counters, named with their unit (`device.footprint_bytes`).
   - `0x00` the end.
 
 A reader refuses an unknown tag, a string id it has not seen and a version above its own; a
 later version may add tags. Scopes keep their order within a frame, so a capture read back is
 equal to the one written (tested). The Chrome trace JSON writer (`chrome://tracing`, Perfetto)
 reads a capture too, with loads on their thread, messages as instants on a `net` track and
-memory as counters.
+memory and the counters as counters. Version 2 added the counter record; a version 1 file reads
+as one without counters.
 
 ### Hitch capture
 

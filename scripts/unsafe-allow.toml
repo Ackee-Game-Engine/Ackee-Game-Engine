@@ -95,3 +95,18 @@ reason = "frame pacing through CADisplayLink (Phase 100A12): the link's target i
 crate = "crates/ackee_render"
 extra = 1
 reason = "the window's Metal surface reached through wgpu's as_hal to set its minimum present duration (Phase 100A12, third_party/PATCHES.md wgpu-hal 11), one block with its safety comment, in src/renderer.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 14
+reason = "the phone's and tablet's own motion, haptics, orientation, keyboard and lifecycle (Phases 100A16 and 100A17): Core Motion, Core Haptics and UIKit's feedback generators, keyboard layout guide, window scene and application are reached by Objective-C messages, which objc2 cannot check without their framework crates; each block with its safety comment, in src/ios_device.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 4
+reason = "the game's memory footprint and the battery for device traces (Phase 100A22): Mach's task_info, iOS's os_proc_available_memory, sysctl's hw.memsize and UIDevice's batteryLevel, each a foreign call with its safety comment, in src/power.rs"
+
+[[allow]]
+crate = "crates/ackee_render"
+extra = 4
+reason = "a frame captured to a .gputrace for Xcode (Phase 100A22): Metal's shared capture manager (twice) and the descriptor's capture object, in src/gpu_capture.rs, and the device reached through wgpu's as_hal, in src/renderer.rs; each block with its safety comment"

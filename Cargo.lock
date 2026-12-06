@@ -695,6 +695,7 @@ dependencies = [
  "ackee_vfs",
  "arboard",
  "gilrs",
+ "libc",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -789,6 +790,9 @@ dependencies = [
  "icu_segmenter",
  "libloading",
  "naga",
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
  "pollster",
  "ron",
  "rustybuzz",
@@ -3110,6 +3114,13 @@ dependencies = [
  "crunchy",
  "num-traits",
  "zerocopy",
+]
+
+[[package]]
+name = "handheld_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

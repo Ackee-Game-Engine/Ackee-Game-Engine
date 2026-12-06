@@ -260,11 +260,14 @@ fn draw(ui: &mut egui::Ui, capture: &Capture, view: &mut TimelineView, hits: &[H
     if net {
         tracks.push(("net".into(), u64::MAX, 1));
     }
+    // The device's counters (Phase 100A22), each a line under the tracks.
+    let counters = trace::counter_ranges(capture);
     let height: f32 = 18.0
         + tracks
             .iter()
             .map(|(_, _, depth)| *depth as f32 * ROW + TRACK_GAP)
-            .sum::<f32>();
+            .sum::<f32>()
+        + counters.len() as f32 * (ROW * 1.5 + TRACK_GAP);
     let width = ui.available_width();
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, height.max(80.0)), Sense::click_and_drag());
@@ -407,6 +410,45 @@ fn draw(ui: &mut egui::Ui, capture: &Capture, view: &mut TimelineView, hits: &[H
                     }
                 }
             }
+        }
+        y += track_height + TRACK_GAP;
+    }
+    for (name, range) in &counters {
+        let (low, high, _) = *range;
+        let track_height = ROW * 1.5;
+        painter.text(
+            Pos2::new(rect.left() + 4.0, y + 2.0),
+            Align2::LEFT_TOP,
+            name.strip_prefix("device.").unwrap_or(name),
+            FontId::proportional(11.0),
+            ui.visuals().text_color(),
+        );
+        let y_of = |value: i64| {
+            let share = (value - low) as f32 / (high - low).max(1) as f32;
+            y + track_height - 2.0 - share * (track_height - 4.0)
+        };
+        let stroke = Stroke::new(1.5, color_of(name));
+        let mut last: Option<Pos2> = None;
+        for frame in &capture.frames {
+            for counter in frame.counters.iter().filter(|c| &c.name == name) {
+                let x = x_of(frame.frame.start.as_secs_f64()).clamp(lane.left(), lane.right());
+                let at = Pos2::new(x, y_of(counter.value));
+                if let Some(before) = last {
+                    painter.line_segment([before, Pos2::new(x, before.y)], stroke);
+                    painter.line_segment([Pos2::new(x, before.y), at], stroke);
+                }
+                last = Some(at);
+            }
+        }
+        if let Some(before) = last {
+            painter.line_segment([before, Pos2::new(lane.right(), before.y)], stroke);
+        }
+        let row = Rect::from_min_max(
+            Pos2::new(lane.left(), y),
+            Pos2::new(lane.right(), y + track_height),
+        );
+        if pointer.is_some_and(|p| row.contains(p)) {
+            tooltip = Some(trace::describe_counter(name, *range));
         }
         y += track_height + TRACK_GAP;
     }

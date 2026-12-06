@@ -20,6 +20,7 @@ pub mod device;
 pub mod display;
 pub mod display_link;
 mod gamepad;
+pub mod ios_device;
 pub mod onscreen;
 #[cfg(target_os = "ios")]
 #[expect(
@@ -257,6 +258,11 @@ impl Input {
     /// The on-screen controls in force, to draw them.
     pub fn touch_controls(&self) -> Option<&onscreen::TouchControls> {
         self.touch_controls.as_ref()
+    }
+
+    /// The controls, to change what the player chose of them (Phase 100A15).
+    pub fn touch_controls_mut(&mut self) -> Option<&mut onscreen::TouchControls> {
+        self.touch_controls.as_mut()
     }
 
     /// What the on-screen controls hold, as a pad would.

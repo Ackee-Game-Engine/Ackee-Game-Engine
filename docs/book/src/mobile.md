@@ -4,11 +4,13 @@ What a game needs to be played on a phone or a tablet, and how to try it on a de
 setup, the Xcode project and the builds are in [macOS, iPhone and iPad](macos.md); Android is
 Phase 100B.
 
-> **Where this stands.** Everything on this page runs today on a desktop and in the editor's
-> device preview, and is tested there. The iOS runtime that fills it from the device (UIKit's
-> touches and safe area, Core Motion, Core Haptics, the thermal state, StoreKit) needs an
-> iPhone or iPad to verify, and is not done yet. A game written against what is here runs
-> unchanged when it is.
+> **Where this stands.** Everything on this page runs on a desktop and in the editor's device
+> preview, and is tested there. On iOS the device fills it: UIKit's touches, safe area,
+> orientation, keyboard and lifecycle, Core Motion's sensors, UIKit's haptics and the thermal
+> state, checked on a 12.9-inch iPad Pro (M2) and the iPhone Simulator with
+> `samples/handheld_rust`, which logs what the device says once a second (haptics, which no
+> iPad has, are still to be felt on an iPhone). Purchases go through the store shim, whose
+> StoreKit side is not built yet.
 
 ## Touch
 
@@ -31,7 +33,10 @@ keeps inside them on every device and orientation ([UI](ui.md)).
 
 `orientation()` says which way up the device is held, and `set_orientation` locks the game to
 portrait or landscape within what `[ios] orientation` in `ackee.toml` allows. On a desktop the
-window's shape is the orientation.
+window's shape is the orientation. On iOS the orientation is the window's scene's, and the lock
+is asked of the scene as it changes. An iPad turns as the system says while the game may share
+its screen with another app, which every app does on iPadOS, so a lock there holds only on an
+iPhone; lay a game out for both shapes on an iPad.
 
 ## Trying it in the editor
 
@@ -74,6 +79,16 @@ ackee edit samples/blaster_rust --screenshot store-ipad.png --play 300 --device 
 (a pad's is `pad_motion`), and `haptic(kind, intensity)` plays one of seven haptics: light,
 medium and heavy impacts, success, warning and error, and a picker's tick. A desktop has
 neither, and says so.
+
+On iOS the sensors are Core Motion's, at 60 readings a second, in the device's own axes: x to
+the right of the screen held upright, y to its top and z out of it, so a phone lying on its
+back reads about (0, 0, -1) g. The haptics are UIKit's feedback generators, the impacts at the
+intensity asked for. No iPad has haptics: there `haptic` answers false and plays nothing, and
+a game can ask once and leave its haptics out of its options.
+
+A text field that takes focus brings up the on-screen keyboard where the device has no
+keyboard of its own, and takes it down when it lets go; the typed text arrives as the
+desktop's does. The keyboard's height is logged as it comes and goes.
 
 The microphone, the camera and notifications are asked for through one call:
 `request_permission`. Put the reason the player is shown in `ackee.toml`; it goes into the

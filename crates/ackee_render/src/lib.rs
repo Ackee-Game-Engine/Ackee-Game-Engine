@@ -44,6 +44,8 @@ mod frame_generation;
 mod frame_meshes;
 mod geometry;
 pub mod gpu_breadcrumbs;
+#[cfg(target_vendor = "apple")]
+mod gpu_capture;
 mod gpu_scene;
 mod gpu_timing;
 pub mod grading;

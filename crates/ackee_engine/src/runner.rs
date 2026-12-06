@@ -185,9 +185,69 @@ struct Runner {
     /// The device's heat and Low Power Mode, stepping the game down (Phase 100A12).
     #[cfg(not(target_arch = "wasm32"))]
     heat: crate::heat::HeatControl,
+    /// The device's heat, battery and memory, for a trace and the log (Phase 100A22).
+    #[cfg(not(target_arch = "wasm32"))]
+    device_counters: crate::device_counters::DeviceCounters,
     /// The UI's text and captions for a screen reader (Phase 59e).
     #[cfg(not(target_arch = "wasm32"))]
     screen_reader: Option<crate::screen_reader::ScreenReader>,
+    /// The phone's or tablet's motion, haptics, orientation and lifecycle (Phases 100A16 and
+    /// 100A17), once the window is up.
+    #[cfg(target_os = "ios")]
+    ios_device: Option<ackee_platform::ios_device::IosDevice>,
+}
+
+/// Runs `work` (a run without a window: a screenshot, a simulation, a capture) on a thread of
+/// its own while UIKit runs on this one with a plain window, and ends the process when `work`
+/// does: 0 if it ended well, 1 if not (Phase 100A2).
+///
+/// iOS lets only the app in front use the GPU, and an app is in front only once
+/// `UIApplicationMain` has run and put a window on its scene; without one, Metal refuses the
+/// first frame's command buffer. `work` starts once the app is launched, and the window shows
+/// nothing but black.
+#[cfg(target_os = "ios")]
+pub fn run_beside_a_window(work: Box<dyn FnOnce() -> bool + Send>) -> ! {
+    struct Shell {
+        window: Option<Window>,
+        work: Option<Box<dyn FnOnce() -> bool + Send>>,
+    }
+    impl ApplicationHandler for Shell {
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            if self.window.is_none() {
+                match event_loop.create_window(Window::default_attributes()) {
+                    Ok(window) => self.window = Some(window),
+                    Err(error) => {
+                        ackee_core::log::error!(%error, "no window to keep the app in front")
+                    }
+                }
+            }
+            if let Some(work) = self.work.take() {
+                // The engine runs on a desktop's main thread, whose stack is 8 MB.
+                let spawned = std::thread::Builder::new()
+                    .name("main".into())
+                    .stack_size(16 << 20)
+                    .spawn(move || std::process::exit(if work() { 0 } else { 1 }));
+                if let Err(error) = spawned {
+                    ackee_core::log::error!(%error, "cannot start the run");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    }
+    let event_loop = match EventLoop::new() {
+        Ok(event_loop) => event_loop,
+        Err(error) => {
+            eprintln!("error: no event loop for the app: {error}");
+            std::process::exit(1);
+        }
+    };
+    let _ = event_loop.run_app(&mut Shell {
+        window: None,
+        work: Some(work),
+    });
+    std::process::exit(0)
 }
 
 pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
@@ -205,7 +265,11 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         #[cfg(not(target_arch = "wasm32"))]
         heat: crate::heat::HeatControl::default(),
         #[cfg(not(target_arch = "wasm32"))]
+        device_counters: crate::device_counters::DeviceCounters::default(),
+        #[cfg(not(target_arch = "wasm32"))]
         screen_reader: None,
+        #[cfg(target_os = "ios")]
+        ios_device: None,
     };
     event_loop
         .run_app(&mut runner)
@@ -217,6 +281,8 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
 impl Runner {
     /// Runs the shutdown systems once the event loop is done.
     fn shut_down(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device_counters.report();
         // The render thread stops before the shutdown systems run: they read what only the
         // frame half knows (the presents, dynamic resolution's timings), which stopping it
         // gives back, with the last frame drawn and presented.
@@ -235,6 +301,24 @@ impl Runner {
         event_loop.exit();
         #[cfg(target_os = "ios")]
         self.end_ios_process(false);
+    }
+
+    /// Reads the device's sensors, orientation and lifecycle into [`Device`], and asks the
+    /// screen for the orientation lock the game last set (Phases 100A16 and 100A17).
+    ///
+    /// [`Device`]: ackee_platform::device::Device
+    #[cfg(target_os = "ios")]
+    fn poll_ios_device(&mut self, window: &Window) {
+        let (Some(ios), Some(device)) = (
+            self.ios_device.as_mut(),
+            self.app
+                .world
+                .resource_mut::<ackee_platform::device::Device>(),
+        ) else {
+            return;
+        };
+        ios.poll(device, window);
+        ios.request_orientation(device.orientation_lock, window);
     }
 
     /// Ends the process where the event loop cannot stop. iOS ignores a loop's exit (an app
@@ -335,6 +419,11 @@ impl Runner {
         self.app.pacer = Some(pacer);
         ackee_render::insert_renderer(&mut self.app.world, renderer);
         publish_safe_area(&window, &mut self.app.world);
+        #[cfg(target_os = "ios")]
+        {
+            self.ios_device = Some(ackee_platform::ios_device::IosDevice::start());
+            self.poll_ios_device(&window);
+        }
         self.app.run_startup();
         window.request_redraw();
         self.window = Some(window);
@@ -355,8 +444,11 @@ impl Runner {
         #[cfg(target_os = "ios")]
         if let Some(window) = self.window.clone() {
             publish_safe_area(&window, &mut self.app.world);
+            self.poll_ios_device(&window);
         }
         let replaying = replaying(&self.app.world);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device_counters.tick();
         // A warm device or Low Power Mode steps the drawing down, except in a run that must
         // reproduce itself, which draws as it would anywhere.
         #[cfg(not(target_arch = "wasm32"))]
@@ -414,6 +506,16 @@ impl Runner {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(reader) = &mut self.screen_reader {
             reader.frame(&mut self.app.world, &self.app.window.title);
+        }
+        // The haptics gameplay asked of the device this frame.
+        #[cfg(target_os = "ios")]
+        if let (Some(ios), Some(device)) = (
+            self.ios_device.as_mut(),
+            self.app
+                .world
+                .resource_mut::<ackee_platform::device::Device>(),
+        ) {
+            ios.play(device.take_haptics());
         }
         // The rumble gameplay asked for this frame.
         if let Some(input) = self.app.world.resource_mut::<Input>() {

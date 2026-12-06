@@ -346,23 +346,46 @@ pub fn development_bundle_id(project: &str, team: &str) -> String {
     )
 }
 
-/// `xcodebuild`'s arguments for the project `ackee package` wrote.
-pub fn xcodebuild_args(project_file: &Path, target: &str, sdk: IosSdk) -> Vec<String> {
-    let mut args: Vec<String> = vec![
-        "-project".into(),
-        project_file.display().to_string(),
-        "-target".into(),
-        target.into(),
-        "-sdk".into(),
-        sdk.xcode_name().into(),
-        "-configuration".into(),
-        "Release".into(),
-    ];
-    // Xcode registers the device and makes the profile for the signed-in account; without
-    // this it only uses what it already has.
+/// `xcodebuild`'s arguments for the project `ackee package` wrote, building into `out`'s
+/// `build` folder. A build for a device (`udid`) names it as the destination, so that Xcode, with
+/// the Apple account signed in to it, registers a device the team does not have yet and makes a
+/// profile that includes it, as its own Run does; that takes the target's scheme, which Xcode
+/// makes for it.
+pub fn xcodebuild_args(
+    project_file: &Path,
+    target: &str,
+    sdk: IosSdk,
+    out: &Path,
+    udid: Option<&str>,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec!["-project".into(), project_file.display().to_string()];
+    match (sdk, udid) {
+        (IosSdk::Device, Some(udid)) => args.extend([
+            "-scheme".into(),
+            target.into(),
+            "-sdk".into(),
+            sdk.xcode_name().into(),
+            "-configuration".into(),
+            "Release".into(),
+            "-destination".into(),
+            format!("id={udid}"),
+        ]),
+        _ => args.extend([
+            "-target".into(),
+            target.into(),
+            "-sdk".into(),
+            sdk.xcode_name().into(),
+            "-configuration".into(),
+            "Release".into(),
+        ]),
+    }
     if sdk == IosSdk::Device {
         args.push("-allowProvisioningUpdates".into());
+        if udid.is_some() {
+            args.push("-allowProvisioningDeviceRegistration".into());
+        }
     }
+    args.push(format!("SYMROOT={}", out.join("build").display()));
     args
 }
 
@@ -501,8 +524,160 @@ pub struct RunOptions {
     /// `--device=<name or UDID>`; `None` for `--device` alone.
     pub device: Option<String>,
     pub team: Option<String>,
-    /// Arguments for the game: `--frames N`.
+    /// Arguments for the game: `--frames N`, and whatever follows `--`.
     pub game_args: Vec<String>,
+    /// `--pull <file>`: files the game wrote, relative to its working directory (the app's
+    /// `Documents`), copied back once it ends.
+    pub pull: Vec<String>,
+    /// `--push <file>`: files put in the game's `Documents` before it starts, under their own
+    /// names: a replay it is to play.
+    pub push: Vec<PathBuf>,
+}
+
+/// The engine's switches a run on a device hands the game when they are set here: its log,
+/// its tier, graphics and pipeline, a stand-in heat, the display link and a GPU capture.
+pub const FORWARDED_ENV: [&str; 9] = [
+    "ACKEE_LOG",
+    "ACKEE_RENDER_TIER",
+    "ACKEE_GRAPHICS",
+    "ACKEE_RENDER_PIPELINE",
+    "ACKEE_THERMAL_STATE",
+    "ACKEE_DISPLAY_LINK",
+    "ACKEE_GPU_CAPTURE",
+    "ACKEE_GPU_CAPTURE_FRAME",
+    "MTL_CAPTURE_ENABLED",
+];
+
+/// `xcrun`'s arguments to copy `file` into the game's `Documents` on a device.
+pub fn push_args(device: &AppleDevice, bundle_id: &str, file: &Path) -> Vec<String> {
+    let name = file
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    vec![
+        "devicectl".into(),
+        "device".into(),
+        "copy".into(),
+        "to".into(),
+        "--device".into(),
+        device.udid.clone(),
+        "--domain-type".into(),
+        "appDataContainer".into(),
+        "--domain-identifier".into(),
+        bundle_id.into(),
+        "--source".into(),
+        file.display().to_string(),
+        "--destination".into(),
+        format!("Documents/{name}"),
+    ]
+}
+
+/// The simulator's data container of `bundle_id`.
+fn simulator_container(device: &AppleDevice, bundle_id: &str) -> Result<PathBuf, String> {
+    let output = std::process::Command::new("xcrun")
+        .args([
+            "simctl",
+            "get_app_container",
+            &device.udid,
+            bundle_id,
+            "data",
+        ])
+        .output()
+        .map_err(|e| format!("cannot run xcrun: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "the simulator has no container for {bundle_id}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(PathBuf::from(
+        String::from_utf8_lossy(&output.stdout).trim(),
+    ))
+}
+
+/// Puts each of `files` in the game's `Documents`.
+fn push(device: &AppleDevice, bundle_id: &str, files: &[PathBuf]) -> Result<(), String> {
+    for file in files {
+        if !file.is_file() {
+            return Err(format!("`{}` is not a file to push", file.display()));
+        }
+        match device.kind {
+            Kind::Device => xcrun(
+                &push_args(device, bundle_id, file),
+                &format!("copy `{}` to the device", file.display()),
+            )?,
+            Kind::Simulator => {
+                let documents = simulator_container(device, bundle_id)?.join("Documents");
+                std::fs::create_dir_all(&documents)
+                    .map_err(|e| format!("cannot create `{}`: {e}", documents.display()))?;
+                let name = file.file_name().unwrap_or_default();
+                std::fs::copy(file, documents.join(name))
+                    .map_err(|e| format!("cannot copy `{}`: {e}", file.display()))?;
+            }
+        }
+        println!("ackee: pushed {}", file.display());
+    }
+    Ok(())
+}
+
+/// `xcrun`'s arguments to copy `file`, relative to the game's working directory (its app
+/// container's `Documents`), from a device to `to`. A simulator's container is a folder on this
+/// Mac, which [`pull`] copies itself.
+pub fn pull_args(device: &AppleDevice, bundle_id: &str, file: &str, to: &Path) -> Vec<String> {
+    vec![
+        "devicectl".into(),
+        "device".into(),
+        "copy".into(),
+        "from".into(),
+        "--device".into(),
+        device.udid.clone(),
+        "--domain-type".into(),
+        "appDataContainer".into(),
+        "--domain-identifier".into(),
+        bundle_id.into(),
+        "--source".into(),
+        format!("Documents/{}", file.trim_start_matches('/')),
+        "--destination".into(),
+        to.display().to_string(),
+    ]
+}
+
+/// Where a pulled file lands: `pulled/<file>` beside the Xcode project, keeping its folders.
+pub fn pulled_path(out: &Path, file: &str) -> PathBuf {
+    let mut path = out.join("pulled");
+    for part in file
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != "..")
+    {
+        path.push(part);
+    }
+    path
+}
+
+/// Copies each of `files` the game wrote back to this Mac, and says where each went.
+fn pull(device: &AppleDevice, bundle_id: &str, files: &[String], out: &Path) -> Result<(), String> {
+    for file in files {
+        let to = pulled_path(out, file);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
+        }
+        match device.kind {
+            Kind::Device => xcrun(
+                &pull_args(device, bundle_id, file, &to),
+                &format!("copy `{file}` back"),
+            )?,
+            Kind::Simulator => {
+                let container = simulator_container(device, bundle_id)?;
+                let from = container
+                    .join("Documents")
+                    .join(file.trim_start_matches('/'));
+                std::fs::copy(&from, &to)
+                    .map_err(|e| format!("cannot copy `{}` back: {e}", from.display()))?;
+            }
+        }
+        println!("ackee: pulled {file} to {}", to.display());
+    }
+    Ok(())
 }
 
 /// `ackee run --device`: package, build, install, launch and stream the log.
@@ -563,7 +738,8 @@ pub fn run(project: &Project, options: &RunOptions) -> Result<(), String> {
 
     println!("ackee: building with Xcode");
     let project_file = out.join(format!("{name}.xcodeproj"));
-    xcodebuild(&project_file, &name, sdk, &out)?;
+    let udid = (device.kind == Kind::Device).then_some(device.udid.as_str());
+    xcodebuild(&project_file, &name, sdk, &out, udid)?;
     let built = built_app(&out, &name, sdk);
 
     match device.kind {
@@ -578,17 +754,28 @@ pub fn run(project: &Project, options: &RunOptions) -> Result<(), String> {
     if device.kind == Kind::Device {
         wait_for_unlock(&device)?;
     }
+    push(&device, &app.bundle_id, &options.push)?;
     println!("ackee: launching {}; its log follows", app.bundle_id);
-    let mut game_env = Vec::new();
-    if let Ok(filter) = std::env::var("ACKEE_LOG") {
-        game_env.push(("ACKEE_LOG".to_owned(), filter));
-    }
+    let game_env: Vec<(String, String)> = FORWARDED_ENV
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
+        .collect();
     let (args, env) = launch_args(&device, &app.bundle_id, &options.game_args, &game_env);
-    stream(&args, &env)
+    let ran = stream(&args, &env);
+    // What the game wrote comes back whether or not it ended well: a crash's trace is the one
+    // most worth reading.
+    let pulled = pull(&device, &app.bundle_id, &options.pull, &out);
+    ran.and(pulled)
 }
 
 /// Builds the app, with Xcode's long output in a log file and only its errors on screen.
-fn xcodebuild(project_file: &Path, target: &str, sdk: IosSdk, out: &Path) -> Result<(), String> {
+fn xcodebuild(
+    project_file: &Path,
+    target: &str,
+    sdk: IosSdk,
+    out: &Path,
+    udid: Option<&str>,
+) -> Result<(), String> {
     let log_path = out
         .join("build")
         .join(format!("xcodebuild-{}.log", sdk.xcode_name()));
@@ -602,7 +789,7 @@ fn xcodebuild(project_file: &Path, target: &str, sdk: IosSdk, out: &Path) -> Res
         .try_clone()
         .map_err(|e| format!("cannot write `{}`: {e}", log_path.display()))?;
     let status = Command::new("xcodebuild")
-        .args(xcodebuild_args(project_file, target, sdk))
+        .args(xcodebuild_args(project_file, target, sdk, out, udid))
         .current_dir(out)
         .stdout(log)
         .stderr(log_err)
@@ -940,26 +1127,66 @@ mod tests {
     }
 
     #[test]
+    fn a_file_the_game_wrote_comes_back_from_its_documents() {
+        let devices = all();
+        let phone = &devices[0];
+        let out = Path::new("/dist/game-ios");
+        let to = pulled_path(out, "shots/frame.png");
+        assert_eq!(to, Path::new("/dist/game-ios/pulled/shots/frame.png"));
+        // A path cannot climb out of the pulled folder.
+        assert_eq!(
+            pulled_path(out, "../../etc/x"),
+            Path::new("/dist/game-ios/pulled/etc/x")
+        );
+        let args = pull_args(phone, "dev.game", "shots/frame.png", &to);
+        assert_eq!(
+            args,
+            [
+                "devicectl",
+                "device",
+                "copy",
+                "from",
+                "--device",
+                phone.udid.as_str(),
+                "--domain-type",
+                "appDataContainer",
+                "--domain-identifier",
+                "dev.game",
+                "--source",
+                "Documents/shots/frame.png",
+                "--destination",
+                "/dist/game-ios/pulled/shots/frame.png"
+            ]
+        );
+    }
+
+    #[test]
     fn the_build_install_and_launch_commands() {
         let devices = all();
         let phone = &devices[0];
         let simulator = devices.iter().find(|d| d.name == "iPhone 17").unwrap();
         let out = Path::new("/dist/game-ios");
 
-        let build = xcodebuild_args(&out.join("game.xcodeproj"), "game", IosSdk::Device);
+        let project = out.join("game.xcodeproj");
+        let build = xcodebuild_args(&project, "game", IosSdk::Device, out, Some(&phone.udid));
         assert_eq!(
             build[..6],
             [
                 "-project",
                 "/dist/game-ios/game.xcodeproj",
-                "-target",
+                "-scheme",
                 "game",
                 "-sdk",
                 "iphoneos"
             ]
         );
+        // The device is the destination, which Xcode registers on the team if it must.
+        assert!(build.contains(&format!("id={}", phone.udid)));
         assert!(build.contains(&"-allowProvisioningUpdates".to_owned()));
-        let build = xcodebuild_args(&out.join("game.xcodeproj"), "game", IosSdk::Simulator);
+        assert!(build.contains(&"-allowProvisioningDeviceRegistration".to_owned()));
+        assert_eq!(build.last().unwrap(), "SYMROOT=/dist/game-ios/build");
+        let build = xcodebuild_args(&project, "game", IosSdk::Simulator, out, None);
+        assert_eq!(build[2], "-target");
         assert!(!build.contains(&"-allowProvisioningUpdates".to_owned()));
         let app = built_app(out, "game", IosSdk::Simulator);
         assert_eq!(

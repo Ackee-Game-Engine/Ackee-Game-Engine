@@ -572,6 +572,8 @@ impl App {
             // And each entity's own material parameters (Phase 74c), as they stand now.
             crate::entity_materials::update_entity_materials(&mut self.world);
             let _memory = crate::memory_report::RENDER.enter();
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::gpu_capture::before_render(&self.world, frame);
             self.world
                 .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;
             // A window generating frames has presented the generated frame; the real one

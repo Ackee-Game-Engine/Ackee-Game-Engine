@@ -61,6 +61,146 @@ impl Default for ControlLook {
     }
 }
 
+/// What the player changed of the controls an input map declares (Phase 100A15): how opaque
+/// they are, how big, and where each one sits.
+///
+/// They are kept in the player's settings ([`PlayerControls::from_settings`]), under names an
+/// options screen sets with the settings calls it already has (ABI 1.13), so they outlive every
+/// save and come back on the next run:
+///
+/// | Setting | |
+/// |---|---|
+/// | `touch.opacity` | 0 to 1; left unset, the layout's |
+/// | `touch.size` | a multiplier on every control's size, 0.5 to 2; 1 left unset |
+/// | `touch.arrange` | 1 while the player drags the controls into place, 0 to play |
+/// | `touch.stick<n>.x`, `.y` | how far the n-th stick is moved from its place, in UI units |
+/// | `touch.button<n>.x`, `.y` | the same for the n-th button |
+///
+/// While `touch.arrange` is 1 a finger that lands on a control moves it instead of pressing
+/// it, and the engine writes where it was put back to the settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerControls {
+    pub opacity: Option<f32>,
+    pub size: f32,
+    pub arrange: bool,
+    /// Each stick's offset from its declared place, in UI units, in the layout's order.
+    pub sticks: Vec<Vec2>,
+    /// Each button's, the same.
+    pub buttons: Vec<Vec2>,
+}
+
+impl Default for PlayerControls {
+    fn default() -> Self {
+        Self {
+            opacity: None,
+            size: 1.0,
+            arrange: false,
+            sticks: Vec::new(),
+            buttons: Vec::new(),
+        }
+    }
+}
+
+impl PlayerControls {
+    pub const OPACITY: &'static str = "touch.opacity";
+    pub const SIZE: &'static str = "touch.size";
+    pub const ARRANGE: &'static str = "touch.arrange";
+    /// The smallest and largest `touch.size`.
+    pub const SIZES: (f32, f32) = (0.5, 2.0);
+
+    /// The names of a control's offset: `touch.stick0.x` and `touch.stick0.y`.
+    pub fn offset_names(kind: ControlKind, index: usize) -> [String; 2] {
+        let kind = match kind {
+            ControlKind::Stick => "stick",
+            ControlKind::Button => "button",
+        };
+        [
+            format!("touch.{kind}{index}.x"),
+            format!("touch.{kind}{index}.y"),
+        ]
+    }
+
+    /// What the player's settings say, for a layout of `sticks` sticks and `buttons` buttons;
+    /// `setting` reads one by name.
+    pub fn from_settings(
+        setting: impl Fn(&str) -> Option<f64>,
+        sticks: usize,
+        buttons: usize,
+    ) -> Self {
+        let finite = |name: &str| setting(name).filter(|value| value.is_finite());
+        let offset = |kind, index| {
+            let [x, y] = Self::offset_names(kind, index);
+            Vec2::new(
+                finite(&x).unwrap_or(0.0) as f32,
+                finite(&y).unwrap_or(0.0) as f32,
+            )
+        };
+        Self {
+            opacity: finite(Self::OPACITY).map(|value| (value as f32).clamp(0.0, 1.0)),
+            size: finite(Self::SIZE).map_or(1.0, |value| {
+                (value as f32).clamp(Self::SIZES.0, Self::SIZES.1)
+            }),
+            arrange: finite(Self::ARRANGE).is_some_and(|value| value != 0.0),
+            sticks: (0..sticks).map(|i| offset(ControlKind::Stick, i)).collect(),
+            buttons: (0..buttons)
+                .map(|i| offset(ControlKind::Button, i))
+                .collect(),
+        }
+    }
+
+    /// The offsets to write back to the settings, by name.
+    pub fn offset_settings(&self) -> Vec<(String, f64)> {
+        let mut out = Vec::new();
+        for (kind, offsets) in [
+            (ControlKind::Stick, &self.sticks),
+            (ControlKind::Button, &self.buttons),
+        ] {
+            for (index, offset) in offsets.iter().enumerate() {
+                let [x, y] = Self::offset_names(kind, index);
+                out.push((x, f64::from(offset.x)));
+                out.push((y, f64::from(offset.y)));
+            }
+        }
+        out
+    }
+
+    fn offset(&self, kind: ControlKind, index: usize) -> Vec2 {
+        let offsets = match kind {
+            ControlKind::Stick => &self.sticks,
+            ControlKind::Button => &self.buttons,
+        };
+        offsets.get(index).copied().unwrap_or(Vec2::ZERO)
+    }
+
+    fn offset_mut(&mut self, kind: ControlKind, index: usize) -> &mut Vec2 {
+        let offsets = match kind {
+            ControlKind::Stick => &mut self.sticks,
+            ControlKind::Button => &mut self.buttons,
+        };
+        if offsets.len() <= index {
+            offsets.resize(index + 1, Vec2::ZERO);
+        }
+        &mut offsets[index]
+    }
+}
+
+/// A stick or a button, as the player moves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlKind {
+    Stick,
+    Button,
+}
+
+/// A control the player is dragging into place: which, with which finger, and where it was
+/// when the finger landed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Arranging {
+    kind: ControlKind,
+    index: usize,
+    finger: u64,
+    from: Vec2,
+}
+
 /// A virtual stick.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VirtualStick {
@@ -299,9 +439,31 @@ pub struct TouchControls {
     /// What the input map declared, which places the controls and draws them; `None` for
     /// controls a game built itself, which stay where it put them.
     pub layout: Option<TouchLayout>,
+    /// What the player changed of the declared controls.
+    pub player: PlayerControls,
+    /// The control a finger is moving while the player arranges them.
+    arranging: Option<Arranging>,
+    /// Whether the player moved a control since [`TouchControls::take_moved`] last asked.
+    moved: bool,
+    /// The pixels in a UI unit at the last layout.
+    unit: f32,
 }
 
 impl TouchControls {
+    /// Controls a game built itself, which stay where it put them.
+    pub fn custom(
+        sticks: Vec<(VirtualStick, PadStick)>,
+        buttons: Vec<(VirtualButton, PadButton)>,
+        swipes: Vec<SwipeArea>,
+    ) -> Self {
+        Self {
+            sticks,
+            buttons,
+            swipes,
+            ..Self::default()
+        }
+    }
+
     /// The controls an input map declares, in its order; [`TouchControls::lay_out`] places
     /// them.
     pub fn from_layout(layout: TouchLayout) -> Self {
@@ -322,6 +484,7 @@ impl TouchControls {
                 .map(|_| SwipeArea::new([0.0; 4]))
                 .collect(),
             layout: Some(layout),
+            ..Self::default()
         }
     }
 
@@ -337,13 +500,19 @@ impl TouchControls {
             screen: screen / unit,
             insets: safe_area.map(|inset| inset / unit),
         };
+        self.unit = unit;
         let to_pixels = |rect: Rect| rect.map(|v| v * unit);
-        for ((stick, _), desc) in self.sticks.iter_mut().zip(&layout.sticks) {
-            stick.area = to_pixels(frame.place(&desc.place));
-            stick.radius = desc.radius() * unit;
+        let player = &self.player;
+        let size = player.size;
+        for (index, ((stick, _), desc)) in self.sticks.iter_mut().zip(&layout.sticks).enumerate() {
+            let offset = player.offset(ControlKind::Stick, index);
+            stick.area = to_pixels(frame.adjust(frame.place(&desc.place), size, offset));
+            stick.radius = desc.radius() * size * unit;
         }
-        for ((button, _), desc) in self.buttons.iter_mut().zip(&layout.buttons) {
-            button.area = to_pixels(frame.place(&desc.place));
+        for (index, ((button, _), desc)) in self.buttons.iter_mut().zip(&layout.buttons).enumerate()
+        {
+            let offset = player.offset(ControlKind::Button, index);
+            button.area = to_pixels(frame.adjust(frame.place(&desc.place), size, offset));
         }
         for (swipe, desc) in self.swipes.iter_mut().zip(&layout.swipes) {
             swipe.area = to_pixels(frame.place(desc));
@@ -354,6 +523,9 @@ impl TouchControls {
     /// [`ShowControls`] says, given the player's last device and whether this is a touch
     /// device (a phone or a tablet); a game's own ones always.
     pub fn visible(&self, last_device: InputDevice, touch_device: bool) -> bool {
+        if self.player.arrange && self.layout.is_some() {
+            return true;
+        }
         match self.layout.as_ref().map(|layout| layout.show) {
             None | Some(ShowControls::Always) => true,
             Some(ShowControls::Never) => false,
@@ -365,10 +537,80 @@ impl TouchControls {
         }
     }
 
+    /// How opaque the declared controls are drawn: the player's choice, else the layout's.
+    pub fn opacity(&self) -> f32 {
+        self.player
+            .opacity
+            .or(self.layout.as_ref().map(|layout| layout.opacity))
+            .unwrap_or(ControlLook::default().opacity)
+            .clamp(0.0, 1.0)
+    }
+
+    /// Whether the player is arranging the controls (`touch.arrange`).
+    pub fn arranging(&self) -> bool {
+        self.player.arrange && self.layout.is_some()
+    }
+
+    /// Whether the player moved a control since the last call: the engine then writes
+    /// [`PlayerControls::offset_settings`] back to the player's settings.
+    pub fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
+    }
+
+    /// While the player arranges the controls: a finger that lands on one carries it, and
+    /// nothing is pressed.
+    fn arrange(&mut self, touches: &Touches) {
+        if let Some(held) = self.arranging
+            && !touches.iter().any(|touch| touch.id == held.finger)
+        {
+            self.arranging = None;
+        }
+        if self.arranging.is_none()
+            && let Some(touch) = touches
+                .iter()
+                .find(|touch| touches.started().contains(&touch.id))
+        {
+            let hit = self
+                .sticks
+                .iter()
+                .position(|(stick, _)| contains(stick.area, touch.start))
+                .map(|index| (ControlKind::Stick, index))
+                .or_else(|| {
+                    self.buttons
+                        .iter()
+                        .position(|(button, _)| contains(button.area, touch.start))
+                        .map(|index| (ControlKind::Button, index))
+                });
+            if let Some((kind, index)) = hit {
+                self.arranging = Some(Arranging {
+                    kind,
+                    index,
+                    finger: touch.id,
+                    from: self.player.offset(kind, index),
+                });
+            }
+        }
+        if let Some(held) = self.arranging
+            && let Some(touch) = touches.iter().find(|touch| touch.id == held.finger)
+        {
+            let moved = held.from + (touch.position - touch.start) / self.unit.max(f32::EPSILON);
+            let offset = self.player.offset_mut(held.kind, held.index);
+            if *offset != moved {
+                *offset = moved;
+                self.moved = true;
+            }
+        }
+    }
+
     pub(crate) fn update(&mut self, touches: &Touches, pad: &mut TouchPad) {
         let mut claimed = Vec::new();
         pad.axes = [0.0; 6];
         pad.buttons.clear();
+        if self.arranging() {
+            self.arrange(touches);
+            return;
+        }
+        self.arranging = None;
         for (stick, which) in &mut self.sticks {
             stick.update(touches, &mut claimed);
             let (x, y) = which.axes();
@@ -447,6 +689,27 @@ struct SafeFrame {
 }
 
 impl SafeFrame {
+    /// `rect` grown or shrunk about its centre by `size` and moved by `offset`, kept inside the
+    /// safe area: a control the player moved stays where a thumb reaches it.
+    fn adjust(&self, rect: Rect, size: f32, offset: Vec2) -> Rect {
+        let [left, top, right, bottom] = self.insets;
+        let (width, height) = (rect[2] * size, rect[3] * size);
+        let centre = Vec2::new(rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5) + offset;
+        let keep = |at: f32, low: f32, high: f32, span: f32| {
+            if high - low <= span {
+                low
+            } else {
+                at.clamp(low, high - span)
+            }
+        };
+        [
+            keep(centre.x - width * 0.5, left, self.screen.x - right, width),
+            keep(centre.y - height * 0.5, top, self.screen.y - bottom, height),
+            width,
+            height,
+        ]
+    }
+
     fn place(&self, place: &Placement) -> Rect {
         let [left, top, right, bottom] = self.insets;
         let (ax, ay) = place.anchor.along();
@@ -720,6 +983,99 @@ mod tests {
         touches.handle(1, Moved, v(300.0, 500.0), None);
         controls.update(&touches, &mut pad);
         assert_eq!(pad.axis(PadAxis::LeftStickX), 1.0);
+        assert!(pad.button_down(PadButton::South));
+    }
+
+    #[test]
+    fn the_player_makes_the_controls_bigger_fainter_and_moves_them() {
+        let settings = std::collections::BTreeMap::from([
+            ("touch.opacity".to_owned(), 0.3),
+            ("touch.size".to_owned(), 1.5),
+            ("touch.button0.x".to_owned(), -100.0),
+            ("touch.button0.y".to_owned(), -50.0),
+        ]);
+        let player = PlayerControls::from_settings(|name| settings.get(name).copied(), 1, 1);
+        assert_eq!(player.opacity, Some(0.3));
+        assert_eq!(player.size, 1.5);
+        assert!(!player.arrange);
+        assert_eq!(player.buttons, [Vec2::new(-100.0, -50.0)]);
+        assert_eq!(player.sticks, [Vec2::ZERO]);
+        // Out of range, a size is held to what a thumb can still use.
+        let huge =
+            PlayerControls::from_settings(|name| (name == "touch.size").then_some(9.0), 0, 0);
+        assert_eq!(huge.size, PlayerControls::SIZES.1);
+
+        let mut controls = TouchControls::from_layout(layout());
+        controls.lay_out(Vec2::new(1280.0, 720.0), [0.0; 4], 1.0);
+        let (stick, button) = (controls.sticks[0].0.clone(), controls.buttons[0].0.clone());
+        controls.player = player;
+        controls.lay_out(Vec2::new(1280.0, 720.0), [0.0; 4], 1.0);
+        assert_eq!(controls.opacity(), 0.3);
+        let grown = &controls.sticks[0].0;
+        assert_eq!(grown.area[2], stick.area[2] * 1.5);
+        assert_eq!(grown.radius, stick.radius * 1.5);
+        // The button is half as big again, about its centre, and moved up and left.
+        let moved = controls.buttons[0].0.area;
+        let centre = |r: Rect| Vec2::new(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        assert_eq!(
+            centre(moved),
+            centre(button.area) + Vec2::new(-100.0, -50.0)
+        );
+        assert_eq!(moved[2], button.area[2] * 1.5);
+        // Moved past the edge, a control stays inside the safe area.
+        controls.player.buttons[0] = Vec2::new(5000.0, 5000.0);
+        controls.lay_out(Vec2::new(1280.0, 720.0), [10.0, 0.0, 30.0, 20.0], 1.0);
+        let kept = controls.buttons[0].0.area;
+        assert_eq!(kept[0] + kept[2], 1280.0 - 30.0);
+        assert_eq!(kept[1] + kept[3], 720.0 - 20.0);
+    }
+
+    #[test]
+    fn while_arranging_a_finger_carries_a_control_and_presses_nothing() {
+        let mut controls = TouchControls::from_layout(layout());
+        controls.player.arrange = true;
+        controls.lay_out(Vec2::new(2560.0, 1440.0), [0.0; 4], 2.0);
+        assert!(controls.arranging());
+        assert!(
+            controls.visible(InputDevice::Gamepad, false),
+            "shown to be arranged"
+        );
+        let button = controls.buttons[0].0.area;
+        let on_button = v(button[0] + 10.0, button[1] + 10.0);
+        let mut touches = Touches::default();
+        let mut pad = TouchPad::default();
+        touches.handle(1, Started, on_button, None);
+        controls.update(&touches, &mut pad);
+        touches.end_frame();
+        // 200 pixels left and 100 up is 100 and 50 UI units at 2 pixels a unit.
+        touches.handle(1, Moved, on_button + v(-200.0, -100.0), None);
+        controls.update(&touches, &mut pad);
+        assert!(
+            !pad.button_down(PadButton::South),
+            "arranging presses nothing"
+        );
+        assert_eq!(controls.player.buttons[0], Vec2::new(-100.0, -50.0));
+        assert!(controls.take_moved());
+        assert!(!controls.take_moved());
+        assert!(
+            controls
+                .player
+                .offset_settings()
+                .contains(&("touch.button0.x".to_owned(), -100.0))
+        );
+        // Laid out again, the button is where the finger left it.
+        controls.lay_out(Vec2::new(2560.0, 1440.0), [0.0; 4], 2.0);
+        let now = controls.buttons[0].0.area;
+        assert_eq!([now[0], now[1]], [button[0] - 200.0, button[1] - 100.0]);
+        // Done arranging, the same finger presses again.
+        touches.end_frame();
+        touches.handle(1, Ended, on_button, None);
+        controls.update(&touches, &mut pad);
+        touches.end_frame();
+        controls.player.arrange = false;
+        let now = controls.buttons[0].0.area;
+        touches.handle(2, Started, v(now[0] + 10.0, now[1] + 10.0), None);
+        controls.update(&touches, &mut pad);
         assert!(pad.button_down(PadButton::South));
     }
 

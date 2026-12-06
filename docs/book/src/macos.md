@@ -221,11 +221,47 @@ under a second after that); the startup splash shows meanwhile, and the game ans
 throughout, because the shaders compile on a thread of their own.
 
 A build for a device is signed by Xcode for a team: `--team`, then `[ios] team`, then the
-`ACKEE_IOS_TEAM` environment variable, with the Apple account signed in to Xcode. A game whose
+`ACKEE_IOS_TEAM` environment variable, with the Apple account signed in to Xcode (Xcode ▸
+Settings ▸ Accounts). The device is the build's destination, so a phone or tablet the team has
+not seen yet is registered on it, as Xcode's own Run does, and the profile Xcode makes
+includes it; without an account in Xcode only a profile it already has is used, and a device
+that profile does not list refuses the install. A game whose
 bundle id is still `com.example.<name>` runs as `dev.ackee.<name>.<team>`, an id the team can
 register; set `[ios] bundle_id` to run as the game itself. The run says when the game's first
 frame is up. iOS lets no app quit itself, so a run given `--frames` ends the game's process
 when the frames are done, which only development builds are asked to do.
+
+**Files to and from the game.** What follows `--` goes to the game as its own arguments. On a
+device the game runs in its app's `Documents`, so a file it names without a folder (a
+screenshot, a trace, a report) is written there; `--pull` copies it back to
+`dist/<name>-ios/pulled/` once the game ends, and `--push` puts a file there before it starts,
+such as a replay for it to play. `ACKEE_LOG`, `ACKEE_RENDER_TIER`, `ACKEE_GRAPHICS` and the
+engine's other switches set where `ackee` runs reach the game too.
+
+```text
+ackee run games/blaster --device --push play.ron --pull shot.png \
+    -- --replay play.ron --frames 600 --screenshot shot.png
+```
+
+A run without a window (`--screenshot`, `--simulate`, `--capture`) works on a device too: iOS
+lets only the app in front use the GPU, so the game shows a plain black window while the run
+goes on beside it, and ends when the run does.
+
+**The same frame on the device.** `ackee parity --device` draws each sample of
+`samples/parity.toml` with its Rust project here and on the iPhone, the iPad or the Simulator,
+on the same tier (the Simulator's is Downlevel, so this Mac's run is too), and checks the
+device's frame against this Mac's: a mean error of at most half a level, with at most 0.5% of
+the pixels more than three levels off. Two Apple GPUs round a blend or a filtered fetch a level
+apart here and there; a pass that did not run is tens of levels over thousands of pixels. The
+frames are kept as `<name>_device.png` and `<name>_host.png`. Only a game with a scene
+(`[game] scene`) is packaged for iOS, so the parity rows of `[demo]` projects, such as the
+spinner, cannot run there. On the 12.9-inch iPad Pro (M2) the demo's frame was within 0.015
+levels of the M2 Mac's on the Full tier, no pixel more than three off; in the iPhone 17
+Simulator, 0.004 levels on the Downlevel tier, 47 of 921,600 pixels more than three off.
+
+```text
+ackee parity spinner demo --device=00008112-0008381602F8201E --team ABCDE12345
+```
 
 In the editor, **Project → Play on Device** lists the same devices: pick one, or Play on the
 Connected Device, and the build, the install and the game's log follow in the console as

@@ -1,0 +1,14 @@
+[project]
+name = "handheld_rust"
+language = "rust"
+
+# A cube carrying the Handheld component, on a floor.
+[game]
+scene = "level.ron"
+
+[window]
+title = "Ackee Handheld (Rust)"
+
+# Every way up, so the game's own lock is what turns it.
+[ios]
+orientation = "any"

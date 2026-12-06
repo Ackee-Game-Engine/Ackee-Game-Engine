@@ -123,7 +123,8 @@ step_editions() {
     bash scripts/check-rust-editions.sh || return 1
     local manifest=crates/ackee_core/Cargo.toml
     cp "$manifest" "$out/ackee_core.Cargo.toml.bak"
-    sed -i 's/^edition.workspace = true\r\?$/edition = "2021"/' "$manifest"
+    # perl, not `sed -i`: BSD sed on a Mac takes `-i`'s next word for a backup suffix (100A4).
+    perl -pi -e 's/^edition\.workspace = true\r?$/edition = "2021"/' "$manifest"
     local accepted=0
     bash scripts/check-rust-editions.sh && accepted=1
     cp "$out/ackee_core.Cargo.toml.bak" "$manifest"

@@ -32,6 +32,73 @@ pub struct Options {
     pub only: Vec<String>,
     /// The pipeline every run draws with (`--pipeline`): `None` for each project's own.
     pub pipeline: Option<String>,
+    /// `--device[=<name or UDID>]` (Phase 100A2): each sample's Rust project drawn on an
+    /// iPhone, an iPad or the Simulator and on this machine, within the tier's tolerance.
+    pub device: Option<DeviceParity>,
+}
+
+/// Where `ackee parity --device` draws, and as whom it signs.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceParity {
+    /// `--device=<name or UDID>`; `None` for the one connected device or booted simulator.
+    pub device: Option<String>,
+    pub team: Option<String>,
+}
+
+/// How far a frame drawn on another GPU may be from this machine's and still be the same
+/// frame: the mean error over every channel, in levels of 255, and the share of pixels more
+/// than [`TOLERANCE_LEVELS`] levels off in any channel. Two GPUs round a blend, a filtered
+/// fetch or a transcendental a level apart here and there; a missing pass or a wrong texture
+/// is tens of levels over thousands of pixels.
+pub const TOLERANCE_MEAN: f64 = 0.5;
+pub const TOLERANCE_LEVELS: u8 = 3;
+pub const TOLERANCE_SHARE: f64 = 0.005;
+
+/// How a frame drawn on a device compares with this machine's: the mean error, in levels,
+/// and how many pixels are more than [`TOLERANCE_LEVELS`] off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameDifference {
+    pub mean: f64,
+    pub off: usize,
+    pub pixels: usize,
+}
+
+impl FrameDifference {
+    pub fn of(
+        device: &ackee_engine::asset::ImageData,
+        host: &ackee_engine::asset::ImageData,
+    ) -> Self {
+        let off = device
+            .rgba8
+            .chunks(4)
+            .zip(host.rgba8.chunks(4))
+            .filter(|(a, b)| {
+                a[..3]
+                    .iter()
+                    .zip(&b[..3])
+                    .any(|(x, y)| x.abs_diff(*y) > TOLERANCE_LEVELS)
+            })
+            .count();
+        Self {
+            mean: ackee_engine::render::testing::mean_error(device, host),
+            off,
+            pixels: device.rgba8.len() / 4,
+        }
+    }
+
+    pub fn within_tolerance(&self) -> bool {
+        self.mean <= TOLERANCE_MEAN && self.off as f64 <= self.pixels as f64 * TOLERANCE_SHARE
+    }
+
+    pub fn describe(&self) -> String {
+        format!(
+            "mean error {:.3} levels, {} of {} pixels more than {TOLERANCE_LEVELS} off ({:.3}%)",
+            self.mean,
+            self.off,
+            self.pixels,
+            self.off as f64 * 100.0 / self.pixels.max(1) as f64
+        )
+    }
 }
 
 /// Runs the table and returns a line per check; fails if any check failed.
@@ -55,6 +122,7 @@ pub fn run(options: &Options) -> Result<Vec<String>, String> {
             .map_err(|e| format!("`{}`: {e}", options.out.display()))?,
         only: options.only.clone(),
         pipeline: options.pipeline.clone(),
+        device: options.device.clone(),
     };
     let ackee = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut lines = Vec::new();
@@ -64,7 +132,11 @@ pub fn run(options: &Options) -> Result<Vec<String>, String> {
         .iter()
         .filter(|s| options.only.is_empty() || options.only.contains(&s.name))
     {
-        for (check, result) in check_sample(&ackee, options, sample) {
+        let checks = match &options.device {
+            Some(device) => check_on_device(&ackee, options, sample, device),
+            None => check_sample(&ackee, options, sample),
+        };
+        for (check, result) in checks {
             failed |= result.is_err();
             lines.push(match result {
                 Ok(()) => format!("ok    {}: {check}", sample.name),
@@ -220,6 +292,118 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
     checks
 }
 
+/// A sample's frame drawn on a device and on this machine (Phase 100A2), with the same tier:
+/// the Simulator draws the Downlevel tier, so this machine does too for it; a device draws
+/// Full where its GPU can, as this machine does. The device's replay, if the row has one, goes
+/// to its Documents first.
+fn check_on_device(
+    ackee: &Path,
+    options: &Options,
+    sample: &ParitySample,
+    device: &DeviceParity,
+) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let dir = sample.project_dir(&options.samples, "rust");
+    let picked = crate::device_run::list().and_then(|(devices, _)| {
+        crate::device_run::pick(&devices, device.device.as_deref()).cloned()
+    });
+    let picked = match picked {
+        Ok(picked) => picked,
+        Err(error) => return vec![("find the device".into(), Err(error))],
+    };
+    let tier = match picked.kind {
+        crate::device_run::Kind::Simulator => Some("downlevel"),
+        crate::device_run::Kind::Device => None,
+    };
+    let shot = format!("{}_device.png", sample.name);
+    let host_shot = options.out.join(format!("{}_host.png", sample.name));
+    let replay = sample.replay_path(&options.samples);
+    let tiered = |command: &mut Command| {
+        graphics(command, sample, options.pipeline.as_deref());
+        match tier {
+            Some(tier) => command.env("ACKEE_RENDER_TIER", tier),
+            None => command.env_remove("ACKEE_RENDER_TIER"),
+        };
+    };
+
+    let mut host = Command::new(ackee);
+    host.arg("run")
+        .arg(&dir)
+        .args(["--mute", "--no-hot-reload", "--frames"])
+        .arg(sample.frames.to_string())
+        .arg("--screenshot")
+        .arg(&host_shot);
+    if let Some(replay) = &replay {
+        host.arg("--replay").arg(replay);
+    }
+    tiered(&mut host);
+    checks.push(("run here".to_owned(), status(&mut host)));
+
+    let mut on_device = Command::new(ackee);
+    on_device
+        .arg("run")
+        .arg(&dir)
+        .arg(format!("--device={}", picked.udid))
+        .args(["--pull", &shot]);
+    if let Some(team) = &device.team {
+        on_device.args(["--team", team]);
+    }
+    if let Some(replay) = &replay {
+        on_device.arg("--push").arg(replay);
+    }
+    on_device
+        .args(["--", "--mute", "--frames"])
+        .arg(sample.frames.to_string())
+        .args(["--screenshot", &shot]);
+    if let Some(name) = replay.as_ref().and_then(|replay| replay.file_name()) {
+        on_device.arg("--replay").arg(name);
+    }
+    tiered(&mut on_device);
+    let ran = status(&mut on_device);
+    let ran_ok = ran.is_ok();
+    checks.push((format!("run on {}", picked.name), ran));
+    if !ran_ok {
+        return checks;
+    }
+
+    let pulled = Project::load(&dir).map(|project| {
+        crate::package::default_dist(&project)
+            .join(format!("{}-ios", project.manifest.project.name))
+            .join("pulled")
+            .join(&shot)
+    });
+    let compared = pulled.and_then(|pulled| {
+        let kept = options.out.join(&shot);
+        std::fs::copy(&pulled, &kept)
+            .map_err(|e| format!("cannot copy `{}`: {e}", pulled.display()))?;
+        let load = |path: &Path| {
+            ackee_engine::asset::load_image(path).map_err(|e| format!("`{}`: {e}", path.display()))
+        };
+        let (on_device, here) = (load(&kept)?, load(&host_shot)?);
+        if (on_device.width, on_device.height) != (here.width, here.height) {
+            return Err(format!(
+                "the device drew {}x{} and this machine {}x{}",
+                on_device.width, on_device.height, here.width, here.height
+            ));
+        }
+        let difference = FrameDifference::of(&on_device, &here);
+        println!("{}: {}", sample.name, difference.describe());
+        if difference.within_tolerance() {
+            Ok(())
+        } else {
+            Err(format!("outside the tolerance: {}", difference.describe()))
+        }
+    });
+    checks.push((
+        format!(
+            "the frame matches this machine's{}",
+            tier.map_or(String::new(), |tier| format!(" ({tier} tier)"))
+        ),
+        compared,
+    ));
+    checks
+}
+
 fn status(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let output = command
@@ -243,5 +427,40 @@ fn identical(a: &Path, b: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("`{}` and `{}` differ", a.display(), b.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ackee_engine::asset::ImageData;
+
+    fn image(pixels: &[[u8; 4]]) -> ImageData {
+        ImageData {
+            width: pixels.len() as u32,
+            height: 1,
+            rgba8: pixels.iter().flatten().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn a_device_frame_a_level_off_matches_and_a_missing_pass_does_not() {
+        let here = image(&[[100, 100, 100, 255]; 1000]);
+        // Rounded a level apart here and there: the same frame.
+        let mut close = vec![[100, 100, 100, 255]; 1000];
+        for pixel in close.iter_mut().step_by(7) {
+            *pixel = [101, 99, 100, 255];
+        }
+        let difference = FrameDifference::of(&image(&close), &here);
+        assert_eq!(difference.off, 0);
+        assert!(difference.within_tolerance(), "{}", difference.describe());
+        // A pass missing over a tenth of the frame: not the same frame.
+        let mut missing = vec![[100, 100, 100, 255]; 1000];
+        for pixel in missing.iter_mut().take(100) {
+            *pixel = [20, 20, 20, 255];
+        }
+        let difference = FrameDifference::of(&image(&missing), &here);
+        assert_eq!(difference.off, 100);
+        assert!(!difference.within_tolerance(), "{}", difference.describe());
     }
 }

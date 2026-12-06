@@ -3344,6 +3344,39 @@ impl CopySchedule {
     }
 }
 
+/// How many frames drawn to an offscreen or recording target may be on the GPU at once.
+///
+/// A window's frames are paced by its drawables; nothing paces a headless run's, which can
+/// queue command buffers far faster than the GPU finishes them. An iPad gives a process only
+/// so many: the demo's headless run, recording its passes in parallel, ran out of them in its
+/// first frames (`Failed to allocate IOGPUDeviceShmem`). Three frames keep the GPU busy and
+/// the queue short; what is drawn does not change.
+const OFFSCREEN_IN_FLIGHT: usize = 3;
+
+impl RenderFrame {
+    /// Waits, after an offscreen frame's last submit, for the frame [`OFFSCREEN_IN_FLIGHT`]
+    /// frames before it to finish on the GPU.
+    fn bound_offscreen_frames(&mut self) {
+        if matches!(self.target, Target::Surface { .. }) {
+            return;
+        }
+        // An empty submit's index is reached once everything submitted before it has run.
+        let index = self.queue.submit(std::iter::empty());
+        self.offscreen_frames.push_back(index);
+        while self.offscreen_frames.len() > OFFSCREEN_IN_FLIGHT {
+            let Some(oldest) = self.offscreen_frames.pop_front() else {
+                break;
+            };
+            if let Err(error) = self.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(oldest),
+                timeout: None,
+            }) {
+                tracing::warn!(%error, "waiting for an offscreen frame");
+            }
+        }
+    }
+}
+
 /// On the web there is no render thread, and no presenter to schedule around.
 #[cfg(target_arch = "wasm32")]
 #[derive(Default)]
@@ -4496,6 +4529,10 @@ pub(crate) struct RenderFrame {
     /// A render thread's generating window's submits, around the presenter's copies, and the
     /// last real frame whose gap after its generated frame it has learnt from.
     copy_schedule: CopySchedule,
+    /// The submissions of the last frames drawn to an offscreen or recording target, which
+    /// nothing presents and so nothing paces: a frame waits for the one [`OFFSCREEN_IN_FLIGHT`]
+    /// frames before it (Phase 100A2).
+    offscreen_frames: std::collections::VecDeque<wgpu::SubmissionIndex>,
     observed_key: Option<std::time::Duration>,
     /// When a render thread's generating window's presents were finished on the GPU, where the
     /// device can say ([`crate::present_timing`]): made with the first such present.
@@ -6043,6 +6080,7 @@ impl Renderer {
                 ready_clock: None,
                 ready_pacer: Default::default(),
                 copy_schedule: CopySchedule::default(),
+                offscreen_frames: std::collections::VecDeque::new(),
                 observed_key: None,
                 pipelined: false,
                 dynamic,
@@ -10126,6 +10164,33 @@ impl Renderer {
     /// The present modes the window's surface offers; empty without one.
     pub fn supported_present_modes(&self) -> &[wgpu::PresentMode] {
         &self.frame.published().present_modes
+    }
+
+    /// Starts capturing the GPU's work into `path`, a `.gputrace` Xcode's Metal debugger opens,
+    /// with each render-graph pass a debug group named as the pass (Phase 100A22); see
+    /// `gpu_capture.rs`. Only Metal writes one, and only where `MTL_CAPTURE_ENABLED=1`.
+    pub fn start_gpu_capture(&self, path: &std::path::Path) -> Result<(), String> {
+        #[cfg(target_vendor = "apple")]
+        {
+            // SAFETY: the device is only read to name it to Metal's capture manager; the guard
+            // is dropped here and nothing of the hal's is destroyed through it.
+            let Some(hal) = (unsafe { self.assets.device.as_hal::<wgpu::hal::api::Metal>() })
+            else {
+                return Err("a GPU capture to a file is Metal's; this renderer is not".into());
+            };
+            crate::gpu_capture::start(hal.raw_device(), path)
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            let _ = path;
+            Err("a GPU capture to a file is Metal's (Xcode); elsewhere, RenderDoc or PIX".into())
+        }
+    }
+
+    /// Ends what [`Renderer::start_gpu_capture`] started, writing its file.
+    pub fn stop_gpu_capture(&self) {
+        #[cfg(target_vendor = "apple")]
+        crate::gpu_capture::stop();
     }
 
     /// Keeps each frame the window presents on screen at least `seconds` before the next
@@ -22417,6 +22482,7 @@ impl RenderFrame {
             schedule.finish_frame(&self.device, &self.queue);
             self.copy_schedule = schedule;
         }
+        self.bound_offscreen_frames();
         self.end_renderdoc_capture();
         if let Some(rays) = self.cluster_rays.as_mut() {
             rays.submitted(&self.queue);

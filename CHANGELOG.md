@@ -37,6 +37,35 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
   back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
   heat.
+- The phone's and tablet's own motion, haptics, orientation and keyboard on iOS (Phases 100A16
+  and 100A17): `sensor` reads Core Motion's accelerometer and gyroscope, `haptic` plays
+  UIKit's impacts, notifications and selection tick where the device has haptics (an iPad
+  says it has none), `orientation` follows the window's scene and `set_orientation` turns it,
+  and `lifecycle` reads the application's state. `samples/handheld_rust` logs all of it once a
+  second on a device.
+- On-screen controls the player arranges (Phase 100A15): `touch.opacity`, `touch.size` and
+  each control's `touch.stick<n>.x`/`.y` or `touch.button<n>.x`/`.y` are player settings an
+  options screen sets, kept with the player's settings, and `touch.arrange` lets the player
+  drag the controls into place.
+- Device counters in traces (Phase 100A22): on macOS and iOS a trace follows the thermal
+  state, Low Power Mode, the battery and the game's memory footprint against its budget (half
+  of what the system lets it have), shown in `ackee trace info` and the editor's timeline; the
+  log says when the footprint passes the budget. Traces are `ACKTRACE` version 2; version 1
+  files still read.
+- `ackee run --device` hands the game what follows `--`, runs it in its app's Documents,
+  and copies files to and from it with `--push` and `--pull` (Phase 100A2); `ACKEE_LOG`,
+  `ACKEE_RENDER_TIER`, `ACKEE_GRAPHICS` and the engine's other switches reach the game.
+- `ACKEE_GPU_CAPTURE=<file.gputrace>` (with `MTL_CAPTURE_ENABLED=1`) writes a few frames of
+  the GPU's work for Xcode's Metal debugger from a run Xcode did not start, on a Mac, the
+  Simulator or a device, each render-graph pass a debug group (Phase 100A22).
+- `ackee run --device` registers a device the team does not have yet, as Xcode's Run does: the
+  device is the build's destination, with the Apple account signed in to Xcode.
+- `ackee parity --device` draws each parity sample on an iPhone, an iPad or the Simulator and
+  on this Mac, on the same tier, and checks the device's frame within a tolerance (Phase
+  100A2).
+- A macOS job in CI (Phases 100A4 and 100A6): clippy on a hosted Mac with an iOS check, the
+  tests that need no GPU, the C++ SDK with Apple clang and Homebrew LLVM 18, the `.app` smoke
+  run, and an iOS build from `ackee run --device` played in the Simulator.
 - Frame pacing to the display on macOS and iOS (Phase 100A12): a frame rate limit below the
   display's rate waits for a `CADisplayLink`'s refreshes rather than the clock (macOS 14 and
   later, iOS), and on Metal each frame stays on screen the refreshes the limit gives it, so
@@ -183,6 +212,10 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- A run without a window (`--screenshot`, `--simulate`, `--capture`) on an iPhone or iPad no
+  longer ends in Metal's `Failed to allocate IOGPUDeviceShmem`: an offscreen frame waits for
+  the GPU to finish the one three before it, and on iOS such a run keeps a plain window up so
+  the app is the one in front (Phase 100A2).
 - The Rust demo builds again with ABI 1.54's touch input: a player on a touch screen is shown
   the pad's controls, as the C++ demo shows them.
 - Metal on Apple silicon (Phase 100A2) draws the frames the other backends draw: meshlets use

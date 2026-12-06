@@ -210,6 +210,10 @@ pub fn cmd_trace(args: &[String]) -> Result<(), String> {
         ("info", [path]) => {
             let capture = load(path)?;
             println!("{path}: {}", trace::describe(&capture));
+            // The device's heat, battery and memory, where the trace has them (Phase 100A22).
+            for (name, range) in trace::counter_ranges(&capture) {
+                println!("  {}", trace::describe_counter(&name, range));
+            }
             let top: usize = parsed
                 .value("--top")
                 .map_or(Ok(10), str::parse)

@@ -10,8 +10,9 @@
 use ackee_core::math::Vec2;
 use ackee_ecs::World;
 use ackee_platform::device::Device;
-use ackee_platform::onscreen::TouchControls;
+use ackee_platform::onscreen::{PlayerControls, TouchControls};
 use ackee_platform::{Input, InputMap};
+use ackee_scene::PlayerSettings;
 use ackee_scene::ui::{TextAlign, UI_HEIGHT, UiCanvas};
 
 /// Whether this is a phone or a tablet, where the controls show from the start.
@@ -48,6 +49,7 @@ fn screen(world: &World) -> Option<(Vec2, f32)> {
 /// Places the declared controls in the safe area; the engine calls it each frame before the
 /// fingers are read.
 pub fn lay_out(world: &mut World) {
+    sync_player_controls(world);
     let Some((window, unit)) = screen(world) else {
         return;
     };
@@ -56,6 +58,56 @@ pub fn lay_out(world: &mut World) {
         .map_or([0.0; 4], |device| device.safe_area);
     if let Some(input) = world.resource_mut::<Input>() {
         input.lay_out_touch_controls(window, safe_area, unit);
+    }
+}
+
+/// Keeps what the player changed of the controls (Phase 100A15) and their settings together:
+/// a control the player dragged last frame is written to `touch.<kind><n>.x` and `.y`, and
+/// otherwise the settings, which an options screen may have changed, are read into the
+/// controls. See [`PlayerControls`].
+fn sync_player_controls(world: &mut World) {
+    let moved = world
+        .resource_mut::<Input>()
+        .and_then(Input::touch_controls_mut)
+        .filter(|controls| controls.layout.is_some())
+        .and_then(|controls| {
+            controls
+                .take_moved()
+                .then(|| controls.player.offset_settings())
+        });
+    if let Some(offsets) = moved {
+        if let Some(settings) = world.resource_mut::<PlayerSettings>() {
+            for (name, value) in offsets {
+                if settings.values.get(&name) != Some(&value) {
+                    settings.values.insert(name, value);
+                    settings.dirty = true;
+                }
+            }
+        }
+        return;
+    }
+    let values = world
+        .resource::<PlayerSettings>()
+        .map(|settings| &settings.values);
+    let Some(counts) = world
+        .resource::<Input>()
+        .and_then(Input::touch_controls)
+        .and_then(|controls| controls.layout.as_ref())
+        .map(|layout| (layout.sticks.len(), layout.buttons.len()))
+    else {
+        return;
+    };
+    let player = PlayerControls::from_settings(
+        |name| values.and_then(|values| values.get(name).copied()),
+        counts.0,
+        counts.1,
+    );
+    if let Some(controls) = world
+        .resource_mut::<Input>()
+        .and_then(Input::touch_controls_mut)
+        && controls.player != player
+    {
+        controls.player = player;
     }
 }
 
@@ -76,7 +128,12 @@ pub fn touch_controls_system(world: &mut World) {
     if !controls.visible(input.last_device(), TOUCH_DEVICE) {
         return;
     }
-    let opacity = layout.opacity.clamp(0.0, 1.0);
+    // While the player arranges them, the controls are drawn fully, so each can be seen.
+    let opacity = if controls.arranging() {
+        1.0
+    } else {
+        controls.opacity()
+    };
     let white = |alpha: f32| [1.0, 1.0, 1.0, alpha * opacity];
     let mut shapes = Vec::new();
     for (stick, _) in &controls.sticks {

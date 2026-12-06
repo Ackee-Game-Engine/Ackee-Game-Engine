@@ -60,6 +60,13 @@ windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Grap
 
 # The sampler feedback probe (Phase 28i, `examples/sampler_feedback_probe.rs`) compiles its HLSL
 # with DXC and reads the DXGI adapter list itself: features wgpu-hal 30 already enables.
+# A frame captured to a `.gputrace` for Xcode (Phase 100A22), through the objc2 crates wgpu's
+# Metal backend already builds.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString", "NSURL"] }
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLCaptureManager", "MTLDevice"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Dxgi_Common"] }
 

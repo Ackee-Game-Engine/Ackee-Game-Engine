@@ -411,6 +411,59 @@ mod tests {
         );
     }
 
+    /// Phase 100A16's test: a game's UI anchored to the safe area, laid out from what the
+    /// device preview tells the game (its safe area in the pixels it draws, as gameplay reads
+    /// it through `safe_area`, in UI units), stays inside it on every device, turned every way
+    /// the preview's Turn takes it, at two UI scales.
+    #[test]
+    fn ui_anchored_to_the_safe_area_stays_inside_it_as_the_preview_turns() {
+        use ackee_scene::ui_layout::{Frame, Overrides, UiLayout, UiValues, lay_out};
+        let hud = UiLayout::template("hud").expect("the hud starter layout");
+        let score_node = hud
+            .nodes()
+            .iter()
+            .position(|(_, node)| node.id == "score")
+            .expect("the hud has a score");
+        for (screen, profile) in SCREENS.iter().enumerate() {
+            let mut preview = DevicePreview {
+                screen,
+                ..DevicePreview::default()
+            };
+            let mut seen = Vec::new();
+            for _ in 0..8 {
+                seen.push(preview.orientation);
+                let [width, height] = preview.profile().pixels(preview.orientation);
+                let device = preview.device([width as f32, height as f32]);
+                for ui_scale in [1.0, 1.5] {
+                    let mut frame = Frame::for_window(width, height, ui_scale);
+                    // What `safe_area` hands gameplay: the pixels, in UI units.
+                    let units = frame.screen[1] / height as f32;
+                    frame.safe = device.safe_area.map(|inset| inset * units);
+                    let placed = lay_out(&hud, &frame, &UiValues::default(), &Overrides::default());
+                    let score = placed
+                        .iter()
+                        .find(|p| p.node == score_node)
+                        .expect("the score is laid out");
+                    let [x, y, w, h] = score.rect;
+                    let [sw, sh] = frame.screen;
+                    let [l, t, r, b] = frame.safe;
+                    let at = format!(
+                        "{} {:?} at {ui_scale}x: {:?} in {:?}",
+                        profile.name, preview.orientation, score.rect, frame
+                    );
+                    assert!(x >= l - 1e-3 && y >= t - 1e-3, "{at}");
+                    assert!(x + w <= sw - r + 1e-3 && y + h <= sh - b + 1e-3, "{at}");
+                }
+                preview.flip();
+            }
+            // Turned round, the preview went every way the device turns (an iPhone is never
+            // upside down; a tablet is).
+            assert!(seen.contains(&Orientation::Portrait), "{seen:?}");
+            assert!(seen.contains(&Orientation::LandscapeLeft), "{seen:?}");
+            assert!(seen.contains(&Orientation::LandscapeRight), "{seen:?}");
+        }
+    }
+
     #[test]
     fn a_click_taps_and_the_modifier_pinches_and_turns() {
         let centre = Vec2::new(195.0, 422.0);

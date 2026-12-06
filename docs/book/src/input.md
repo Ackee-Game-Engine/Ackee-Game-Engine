@@ -248,6 +248,24 @@ A game written for a pad plays by touch through its own input map, two ways:
   finger touches the screen, until a key or a pad is used; `Always` and `Never` override it.
   `samples/platformer_assets/input.ron` declares a stick and a jump button.
 
+  **The player's own layout** (Phase 100A15). The player can make the controls fainter or
+  bolder, bigger or smaller, and move each one, and it is kept with their settings, so it
+  outlives every save. An options screen sets it with the settings calls it already has
+  (`set_setting`):
+
+  | Setting | |
+  |---|---|
+  | `touch.opacity` | 0 to 1; unset, the layout's `opacity` |
+  | `touch.size` | every control's size times this, 0.5 to 2; unset, 1 |
+  | `touch.arrange` | 1 while the player drags the controls into place, 0 to play |
+  | `touch.stick0.x`, `touch.stick0.y` | how far the first stick is moved, in UI units |
+  | `touch.button0.x`, `touch.button0.y` | the same for the first button; `button1` the next |
+
+  While `touch.arrange` is 1 the controls are drawn fully opaque, and a finger that lands on
+  one carries it instead of pressing it; where it is let go is written to its `touch.*`
+  settings. A control is grown about its centre and never leaves the safe area, however far it
+  is dragged. Setting the offsets back to 0 puts each where the map declared it.
+
   A game can also build its own with `Input::set_touch_controls` (`ackee_platform::onscreen`),
   with swipe areas for looking or aiming; those it places and draws itself.
 

@@ -5024,12 +5024,12 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - Built locally on the Mac, or from Windows through the remote builds of 100A6.
   - **Tests:** the `.app` starts from a double-click and plays the recorded Blaster session with the same report as on Windows.
 
-- [ ] **100A4 — macOS CI.** *(Was Phase 11's "macOS CI".)*
+- [x] **100A4 — macOS CI.** *(Was Phase 11's "macOS CI".)*
   - A macOS job: the Rust tests, Metal rendering, spinner and demo parity (C++ against Rust), editor screenshots, the C++ SDK with Apple clang and Homebrew LLVM 18, and a `.app` smoke run.
   - Run on the MacBook Pro through `scripts/ci-local.sh macos` until GitHub Actions is on for the repository, and on a cloud macOS runner after.
   - *As built:*
     - **Locally:** `scripts/ci-local.sh test parity macos` on the MacBook Pro: the `macos` step builds the C++ SDK with Apple clang (C++20 and C++23, modules off) and Homebrew LLVM 18 (modules on) and runs the `.app` smoke run; the `editions` step uses `perl -pi` where it used GNU `sed -i`, which BSD sed on a Mac misreads.
-    - **On GitHub Actions** (`.github/workflows/ci.yml`): clippy on a hosted `macos-26` runner with `cargo check --target aarch64-apple-ios` for the engine and the player, and a `macos` job in three parts: the tests that need no GPU, the C++ SDK on Apple clang and Homebrew LLVM 18, and the packages (the `.app` smoke run, and an iOS game built by `ackee run --device` for the Simulator and played to 120 frames). Metal rendering, parity and the editor's screenshots need the Mac's own GPU and stay on `ci-local.sh`.
+    - **On GitHub Actions** (`.github/workflows/ci.yml`): clippy on a hosted `macos-26` runner with `cargo check --target aarch64-apple-ios` for the engine and the player, and a `macos` job in three parts: the tests that need no GPU, the C++ SDK on Apple clang and Homebrew LLVM 18, and the packages (the `.app` smoke run, and an iOS game built by `ackee run --device` for the Simulator and played to 120 frames). Metal rendering, parity and the editor's screenshots need the Mac's own GPU and stay on `ci-local.sh`. All of it passed on the pull request's run for `09fdbc7e` (the packages part in 40 minutes, the Simulator run included).
 
 #### iOS and iPadOS
 - [ ] **100A5 — The Xcode project.** *(Was 104a.)*

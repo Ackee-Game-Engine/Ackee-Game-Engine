@@ -7,9 +7,9 @@ Phase 100B.
 > **Where this stands.** Everything on this page runs on a desktop and in the editor's device
 > preview, and is tested there. On iOS the device fills it: UIKit's touches, safe area,
 > orientation, keyboard and lifecycle, Core Motion's sensors, UIKit's haptics and the thermal
-> state, checked on a 12.9-inch iPad Pro (M2) and the iPhone Simulator with
-> `samples/handheld_rust`, which logs what the device says once a second (haptics, which no
-> iPad has, are still to be felt on an iPhone). Purchases go through the store shim, whose
+> state, checked on an iPhone 14 and a 12.9-inch iPad Pro (M2) with
+> `samples/handheld_rust`, which logs what the device says once a second. The keyboard gives
+> committed text only: an IME's composition is not taken from it on iOS yet. Purchases go through the store shim, whose
 > StoreKit side is not built yet.
 
 ## Touch

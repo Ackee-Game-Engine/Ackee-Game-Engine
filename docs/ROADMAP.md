@@ -5003,7 +5003,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - C++ modules build with Apple clang (C++20 and C++23, modules off) and Homebrew LLVM 18 (modules on).
   - **Tests:** the Rust test suite on the Mac; a C++ and a Rust module hot-reload in a running player and keep their state as on Windows.
 
-- [ ] **100A2 — Metal.** *(Was 104c, with the Mac added.)*
+- [x] **100A2 — Metal.** *(Was 104c, with the Mac added.)*
   - wgpu's Metal backend is verified for both tiers' passes on Apple GPUs:
     - every Full pass that the GPU supports;
     - Downlevel everywhere.
@@ -5012,9 +5012,9 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:** reference frames on the Mac, the iPhone 14, the iPad Pro and the simulator within the tiers' tolerances; spinner and demo parity (C++ against Rust) on the Mac.
   - *As built:*
     - **The M2 Mac:** all 33 GPU suites of `ackee_render` pass (284 tests); the fixes are wgpu-hal's early depth tests on Metal (PATCHES.md 10), a level-of-detail crossfade that decides its dither before shading, and mesh shaders left off on Metal. The Full tier's offer is recorded in `tests/metal.rs` and the book's macOS chapter.
-    - **The devices:** `ackee parity --device` draws a parity sample's Rust project on a device or the Simulator and on the Mac, on the same tier, and holds the device's frame to a mean error of half a level with at most 0.5% of its pixels more than three levels off. The demo on the 12.9-inch iPad Pro (M2, Full tier): 0.015 levels, no pixel more than three off. On the iPhone 17 Simulator (Downlevel): 0.004 levels, 47 of 921,600 pixels. The iPad Pro draws the Full tier with ray queries.
+    - **The devices:** `ackee parity --device` draws a parity sample's Rust project on a device or the Simulator and on the Mac, on the same tier, and holds the device's frame to a mean error of half a level with at most 0.5% of its pixels more than three levels off. The demo on the iPhone 14 (A15) and on the 12.9-inch iPad Pro (M2), both on the Full tier: 0.015 levels each, no pixel more than three off. On the iPhone 17 Simulator (Downlevel): 0.004 levels, 47 of 921,600 pixels. Both devices draw the Full tier with ray queries, as the M2 Mac does.
     - **Found on the iPad:** a run without a window recorded command buffers faster than the GPU finished them and Metal ran out of the process's command buffer memory in the demo's first frames (`Failed to allocate IOGPUDeviceShmem`); an offscreen frame now waits for the one three before it, and on iOS such a run shows a plain window so the app is in front.
-    - **Still to do:** the iPhone 14 (A15) run of the same check, and the rows that are `[demo]` projects (the spinner), which are not packaged for iOS.
+    - **Not covered:** the parity rows that are `[demo]` projects (the spinner), which are not packaged for iOS; the demo, a scene with the rest of the Full tier's passes, stands for them on the devices.
 
 - [ ] **100A3 — macOS packaging:** `ackee package --target macos`. *(Was Phase 11's "macOS packaging".)*
   - The Phase 5 package layout (player, module, `<project>.ackpak`, `game.toml`) wrapped in a `.app` bundle: Info.plist, `.icns`, pack and `game.toml` under `Contents/Resources`. Optional universal2 build via `lipo`.
@@ -5170,7 +5170,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:** UI anchored to the safe area stays inside it at every orientation in the editor's device preview.
   - *As built:*
     - **Safe areas** from UIKit each frame (`publish_safe_area`), in pixels to the engine and UI units to gameplay; on the 12.9-inch iPad Pro the home indicator takes 50 pixels at the bottom.
-    - **Orientation** from the window's scene, and the game's `set_orientation` asked of the scene (`requestGeometryUpdate`, with winit's supported orientations): on the iPhone 17 Simulator a portrait lock turned the screen and the safe area followed it, and landscape and free turned it back. iPadOS turns an app that may share the screen as the system says, so on the iPad the lock is asked and not held; the book says to lay out for both shapes there.
+    - **Orientation** from the window's scene, and the game's `set_orientation` asked of the scene (`requestGeometryUpdate`, with winit's supported orientations): on the iPhone 14 (and the iPhone 17 Simulator) a landscape lock turned the screen from portrait and the safe area followed it (141 pixels each side for the notch and the rounded corners), and freeing it let the phone turn back. iPadOS turns an app that may share the screen as the system says, so on the iPad the lock is asked and not held; the book says to lay out for both shapes there.
     - **Tests:** `ui_anchored_to_the_safe_area_stays_inside_it_as_the_preview_turns` (`device_preview.rs`) lays out the hud template from what the editor's device preview tells the game, on every device, turned every way the preview's Turn takes it, at two UI scales, and the score stays in the safe area; `samples/handheld_rust` logs the safe area and orientation once a second on a device.
 
 - [ ] **100A17 — Sensors, haptics and text.** *(Was 102d's shared and Apple half; Android's is 100B10.)*
@@ -5181,8 +5181,10 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:** sensor and haptic calls against a mock platform; the keyboard opens and closes with a focused field.
   - *As built:*
     - **Core Motion** (`ackee_platform::ios_device`): the accelerometer in g and the gyroscope in radians a second, at 60 readings a second, in the device's axes. On the iPad Pro lying flat it read (0.08, 0.04, -0.99) g.
-    - **Haptics** through UIKit's impact, notification and selection generators, where Core Haptics says the device has them. No iPad does: the iPad Pro said so and every haptic answered false. Not yet played on the iPhone 14.
-    - **The on-screen keyboard** comes up when a text field takes focus (winit's first responder) and goes down when it lets go: on the iPad Pro it came up 460 points tall and went down four seconds later, as the sample asked. Composition (marked text) is not taken from it: only committed text.
+    - **The lifecycle** from UIApplication's state: on the iPhone 14 it read Inactive as the player picked the phone up and left the game, before iOS ended it.
+    - **Haptics** through UIKit's impact, notification and selection generators, where Core Haptics says the device has them. On the iPhone 14 all seven played and were felt; no iPad has haptics, and on the iPad Pro every haptic answered false.
+    - **The on-screen keyboard** comes up when a text field takes focus (winit's first responder) and goes down when it lets go: 460 points tall on the iPad Pro and 301 on the iPhone 14, down again four seconds later, as the sample asked.
+    - **Still to do:** an IME's composition (marked text, as Japanese and Chinese input make) is not taken from the keyboard, only committed text: winit's iOS view answers `UIKeyInput` and not `UITextInput`.
     - **GameController** pads on macOS and iOS (`apple_pads.rs`).
     - **Tests:** sensor and haptic calls against a mock platform (`api_mobile.rs`); UIKit's orientation and lifecycle numbers (`ios_device.rs`); `samples/handheld_rust` on the iPad Pro and the Simulator, which focuses a field, plays the haptics and logs the sensors once a second.
 

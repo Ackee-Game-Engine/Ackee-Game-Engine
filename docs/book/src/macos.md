@@ -255,9 +255,10 @@ the pixels more than three levels off. Two Apple GPUs round a blend or a filtere
 apart here and there; a pass that did not run is tens of levels over thousands of pixels. The
 frames are kept as `<name>_device.png` and `<name>_host.png`. Only a game with a scene
 (`[game] scene`) is packaged for iOS, so the parity rows of `[demo]` projects, such as the
-spinner, cannot run there. On the 12.9-inch iPad Pro (M2) the demo's frame was within 0.015
-levels of the M2 Mac's on the Full tier, no pixel more than three off; in the iPhone 17
-Simulator, 0.004 levels on the Downlevel tier, 47 of 921,600 pixels more than three off.
+spinner, cannot run there. On the iPhone 14 and the 12.9-inch iPad Pro (M2) the demo's frame
+was within 0.015 levels of the M2 Mac's on the Full tier, no pixel more than three off; in the
+iPhone 17 Simulator, 0.004 levels on the Downlevel tier, 47 of 921,600 pixels more than three
+off.
 
 ```text
 ackee parity spinner demo --device=00008112-0008381602F8201E --team ABCDE12345

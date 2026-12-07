@@ -350,6 +350,9 @@ pub struct IosSection {
     /// The Apple developer team that signs the app (`DEVELOPMENT_TEAM`). Without one, Xcode
     /// asks for a team when the project is first built for a device.
     pub team: Option<String>,
+    /// Whether the game sells in-app purchases (Phase 100A25): the app is built with the App
+    /// Store's shim.
+    pub purchases: bool,
     /// Parallel compile jobs on a remote Mac (100A6); chosen from its memory when unset.
     pub remote_jobs: Option<u32>,
 }

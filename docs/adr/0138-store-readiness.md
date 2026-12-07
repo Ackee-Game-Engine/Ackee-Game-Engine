@@ -18,9 +18,11 @@ records what was decided for each; whether the samples meet them is measured on 
 
 1. **Stores are shims, never the core.** In-app purchases are one trait,
    `ackee_platform_services::purchases::Purchases`: ask for products, buy one, restore, and poll
-   for what the store answered. StoreKit 2 and Google Play Billing are shims loaded beside the
-   player, built with the stores' own SDKs outside this repository, as the Steam shim is. The
-   engine ships two backends: `NullPurchases` (no store: nothing is for sale, a purchase answers
+   for what the store answered. StoreKit 2 is a shim in the app around the game: a Swift
+   file `ackee package --target ios` writes into the Xcode project of a game with
+   `[ios] purchases = true`, which registers itself with the player through C functions (iOS
+   loads no libraries at run time, so it cannot be loaded beside the player as the Steam shim
+   is, and StoreKit 2 is Swift's alone). Google Play Billing's is Part B's. The engine ships two backends: `NullPurchases` (no store: nothing is for sale, a purchase answers
    `Unavailable`) and `TestStore` (a catalogue in memory whose next purchase can be made to
    succeed, be cancelled or fail, recording every call). Every answer comes through `poll`, even
    the null store's, because every real store answers frames later; a game written against the

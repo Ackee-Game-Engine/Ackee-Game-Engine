@@ -51,6 +51,7 @@ mod api_physics;
 mod api_players;
 mod api_privacy;
 mod api_procedural;
+mod api_purchases;
 mod api_ragdoll;
 mod api_reactivity;
 pub use api_reactivity::{ObserverCall, PendingObserverCalls, ScriptObserver, ScriptObservers};

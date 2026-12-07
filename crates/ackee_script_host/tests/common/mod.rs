@@ -19,6 +19,7 @@ mod pads;
 mod players;
 mod reactivity;
 mod render_extras;
+mod shopper;
 mod synth;
 mod timekeeper;
 mod two_d;
@@ -63,6 +64,8 @@ pub use players::check_players;
 pub use reactivity::{check_reactivity, check_requirements_end_with_modules};
 #[allow(unused_imports)]
 pub use render_extras::check_render_extras;
+#[allow(unused_imports)]
+pub use shopper::check_shopper;
 #[allow(unused_imports)]
 pub use synth::check_synth;
 #[allow(unused_imports)]

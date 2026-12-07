@@ -8569,5 +8569,85 @@ fn mobile() -> Vec<Native> {
             },
         )
         .at("Platform|Mobile", &["app_lifecycle_state"]),
+        context(
+            "request_products",
+            IMPURE,
+            &[("ids", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let ids = text(&args[0]);
+                let asked = host_mode(host, false, |state, world| {
+                    crate::api_purchases::purchase_products(state, world, ids)
+                });
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_products"]),
+        context(
+            "buy_product",
+            IMPURE,
+            &[("product", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let product = text(&args[0]);
+                let asked = host_mode(host, false, |state, world| {
+                    crate::api_purchases::purchase_buy(state, world, product)
+                });
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_buy"]),
+        context(
+            "restore_purchases",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                let asked = host_mode(host, false, crate::api_purchases::purchase_restore);
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_restore"]),
+        context(
+            "finish_purchase",
+            IMPURE,
+            &[("transaction", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let transaction = text(&args[0]);
+                let asked = host_mode(host, false, |state, world| {
+                    crate::api_purchases::purchase_finish(state, world, transaction)
+                });
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_finish"]),
+        // What the store said next (`ACKEE_PURCHASE_*`), or -1 for nothing.
+        context(
+            "next_purchase_event",
+            IMPURE,
+            &[],
+            Some(TypeDesc::I32),
+            |host, _, _| {
+                let kind = host_mode(host, None, |_, world| crate::api_purchases::next(world));
+                let kind = kind.map_or(-1, |event| event.kind as i32);
+                Ok(Some(PropertyValue::I32(kind)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_next"]),
+        context(
+            "purchase_text",
+            PURE,
+            &[("field", TypeDesc::I32)],
+            Some(TypeDesc::String),
+            |host, _, args| {
+                let field = unsigned(&args[0]);
+                let text = parallel(host, String::new(), |_, world| {
+                    crate::api_purchases::text(world, field).to_owned()
+                });
+                Ok(Some(PropertyValue::String(text)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_text"]),
     ]
 }

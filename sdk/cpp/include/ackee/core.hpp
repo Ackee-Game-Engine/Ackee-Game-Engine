@@ -7183,6 +7183,64 @@ protected:
         return raw <= ACKEE_LIFECYCLE_BACKGROUND ? static_cast<Lifecycle>(raw) : Lifecycle::Active;
     }
 
+    // In-app purchases (Phase 100A25): the App Store on iOS (`[ios] purchases = true`), a test
+    // store with `ACKEE_TEST_STORE=<id>,<id>:consumable`, and no store anywhere else. A store
+    // answers later: ask, then take what it says with `next_purchase_event`, every frame, in one
+    // component of the game's.
+
+    /// Asks the store about products: a `Product` for each it sells, then `ProductsEnd`. False for
+    /// no ids.
+    bool request_products(std::span<const std::string_view> ids) {
+        std::string lines;
+        for (const std::string_view id : ids) {
+            lines.append(id).push_back('\n');
+        }
+        return has_mobile() && api().purchase_products(context().host, lines.data(), lines.size());
+    }
+    bool request_products(std::initializer_list<std::string_view> ids) {
+        return request_products(std::span<const std::string_view>(ids.begin(), ids.size()));
+    }
+    /// Puts up the store's sheet to buy a product. False for an empty id.
+    bool buy_product(std::string_view product) {
+        return has_mobile() && api().purchase_buy(context().host, product.data(), product.size());
+    }
+    /// Asks what the player owns: a `Restored` for each, then `RestoreEnd`. The store may ask the
+    /// player to sign in, so from a button.
+    bool restore_purchases() { return has_mobile() && api().purchase_restore(context().host); }
+    /// Tells the store a purchase was granted. Until then it hands it over again each time the game
+    /// starts, so a crash between paying and granting loses nothing.
+    bool finish_purchase(std::string_view transaction) {
+        return has_mobile() && api().purchase_finish(context().host, transaction.data(), transaction.size());
+    }
+    /// Takes the next thing the store said, if anything.
+    std::optional<PurchaseEvent> next_purchase_event() {
+        AckeePurchase raw{};
+        if (!has_mobile() || !api().purchase_next(context().host, &raw)) {
+            return std::nullopt;
+        }
+        const auto read = [this](std::uint32_t field) {
+            std::string out(64, '\0');
+            std::size_t length = api().purchase_text(context().host, field, out.data(), out.size());
+            if (length > out.size()) {
+                out.resize(length);
+                length = std::min(length, api().purchase_text(context().host, field, out.data(), out.size()));
+            }
+            out.resize(length);
+            return out;
+        };
+        PurchaseEvent event;
+        event.kind = raw.kind <= ACKEE_PURCHASE_RESTORE_END ? static_cast<PurchaseEventKind>(raw.kind)
+                                                             : PurchaseEventKind::Unavailable;
+        event.product_kind = raw.product_kind <= ACKEE_PRODUCT_SUBSCRIPTION
+                                 ? static_cast<ProductKind>(raw.product_kind)
+                                 : ProductKind::NonConsumable;
+        event.product = read(ACKEE_PURCHASE_TEXT_PRODUCT);
+        event.title = read(ACKEE_PURCHASE_TEXT_TITLE);
+        event.price = read(ACKEE_PURCHASE_TEXT_PRICE);
+        event.transaction = read(ACKEE_PURCHASE_TEXT_TRANSACTION);
+        return event;
+    }
+
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }
     /// Asks the engine to preload each of `paths` (relative to the asset directory) on its I/O
     /// workers. Returns how many it took; a path already asked for counts.

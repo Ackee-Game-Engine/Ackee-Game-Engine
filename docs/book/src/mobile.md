@@ -8,8 +8,7 @@ Phase 100B.
 > preview, and is tested there. On iOS the device fills it: UIKit's touches, safe area,
 > orientation, keyboard and lifecycle, Core Motion's sensors, UIKit's haptics and the thermal
 > state, checked on an iPhone 14 and a 12.9-inch iPad Pro (M2) with
-> `samples/handheld_rust`, which logs what the device says once a second. Purchases go through the store shim, whose
-> StoreKit side is not built yet.
+> `samples/handheld_rust`, which logs what the device says once a second.
 
 ## Touch
 
@@ -201,11 +200,50 @@ and the Mac*.
 
 ## Purchases
 
-In-app purchases go through one interface whichever store sells them, so no store's SDK is in
-the engine: StoreKit 2 on Apple's devices and Google Play Billing on Android are shims loaded
-beside the player, as the Steam shim is. Without one there is no store, and a purchase answers
-that nothing is for sale. A test store, whose next purchase can be made to succeed, be
-cancelled or fail, is what desktop runs and a game's tests use.
+In-app purchases go through one set of calls whichever store sells them, and no store's SDK is in
+the engine. On iOS the store is the App Store, through a StoreKit 2 shim the Xcode project gets
+when the game says it sells:
 
-A purchase is never answered at once on a real store: the game asks, the store's sheet comes
-up, and the outcome arrives frames later. Write the flow that way from the start.
+```toml
+[ios]
+purchases = true
+```
+
+The products themselves are set up in App Store Connect, under the game's bundle id.
+
+A store answers later: the game asks, the store's sheet comes up, and the outcome arrives frames
+after. So ask, and take what the store said every frame, in one component of the game's:
+
+```rust
+fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+    while let Some(event) = ctx.next_purchase_event() {
+        match event {
+            PurchaseEvent::Product { product, title, price, .. } => self.list(product, title, price),
+            PurchaseEvent::Purchased { product, transaction } => {
+                self.grant(&product);
+                ctx.finish_purchase(&transaction);
+            }
+            PurchaseEvent::Restored { product } => self.grant(&product),
+            _ => {}
+        }
+    }
+}
+```
+
+- `request_products` asks the store's titles and prices, in the player's own currency. Show
+  those, never a price of your own.
+- `buy_product` puts up the store's sheet.
+- `finish_purchase` tells the store the player has what they paid for. Until it is told, the
+  store hands the purchase over again at each start, so a crash in between loses nothing: grant
+  and save first, finish last.
+- `restore_purchases` asks what the player owns, for a new device. Apple wants a button for it.
+
+C++ has the same calls (`next_purchase_event` gives a `PurchaseEvent` with a `kind`), and graphs
+have nodes under Platform / Purchases.
+
+Without a store nothing is for sale: a purchase comes back `Unavailable`, and a list of products
+is empty. To try a game's shop anywhere, name what a test store should sell:
+
+```bash
+ACKEE_TEST_STORE=remove_ads,coins:consumable ackee run my_game
+```

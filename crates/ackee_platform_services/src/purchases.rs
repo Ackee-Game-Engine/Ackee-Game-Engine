@@ -8,9 +8,8 @@
 //! - [`TestStore`]: a store in memory with a catalogue of its own, whose next purchase can be
 //!   made to succeed, be cancelled or fail. Desktop runs and the tests of a game's purchase
 //!   flow use it; it records every call, in order.
-//! - StoreKit 2 on iOS and macOS and Google Play Billing on Android are shims loaded at run
-//!   time beside the player (as `ackee_steam` is), written with the stores' own SDKs outside
-//!   this repository; Play Billing is Phase 100B13.
+//! - [`crate::storekit::StoreKit`]: the App Store on iOS, through a shim in the app around the
+//!   game (`[ios] purchases`), so StoreKit is no part of the engine. Play Billing is 100B13.
 //!
 //! A purchase is asynchronous on every real store: the game asks, the store's sheet comes
 //! up, and the answer comes back frames later. So [`Purchases::purchase`] only asks, and the
@@ -84,6 +83,154 @@ pub trait Purchases: Send + Sync + Debug {
     fn finish(&mut self, transaction: &str);
     /// The next answer, if one has come.
     fn poll(&mut self) -> Option<PurchaseEvent>;
+}
+
+/// One thing a store said, as gameplay reads it: a list comes as an event for each entry and
+/// one to end it. What a kind has no use for is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreEvent {
+    pub kind: StoreEventKind,
+    /// What the product is, for [`StoreEventKind::Product`].
+    pub product_kind: ProductKind,
+    pub product: String,
+    /// A product's title, or why a purchase failed.
+    pub title: String,
+    pub price: String,
+    pub transaction: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreEventKind {
+    Product,
+    ProductsEnd,
+    Purchased,
+    Cancelled,
+    Pending,
+    Failed,
+    Unavailable,
+    Restored,
+    RestoreEnd,
+}
+
+impl StoreEvent {
+    pub fn new(kind: StoreEventKind, product: impl Into<String>) -> Self {
+        Self {
+            kind,
+            product_kind: ProductKind::NonConsumable,
+            product: product.into(),
+            title: String::new(),
+            price: String::new(),
+            transaction: String::new(),
+        }
+    }
+}
+
+impl PurchaseEvent {
+    fn flatten(self) -> Vec<StoreEvent> {
+        use StoreEventKind as Kind;
+        match self {
+            Self::Products(products) => products
+                .into_iter()
+                .map(|product| StoreEvent {
+                    product_kind: product.kind,
+                    title: product.title,
+                    price: product.price,
+                    ..StoreEvent::new(Kind::Product, product.id)
+                })
+                .chain([StoreEvent::new(Kind::ProductsEnd, "")])
+                .collect(),
+            Self::Restored(owned) => owned
+                .into_iter()
+                .map(|product| StoreEvent::new(Kind::Restored, product))
+                .chain([StoreEvent::new(Kind::RestoreEnd, "")])
+                .collect(),
+            Self::Outcome(outcome) => vec![match outcome {
+                PurchaseOutcome::Purchased {
+                    product,
+                    transaction,
+                } => StoreEvent {
+                    transaction,
+                    ..StoreEvent::new(Kind::Purchased, product)
+                },
+                PurchaseOutcome::Cancelled { product } => StoreEvent::new(Kind::Cancelled, product),
+                PurchaseOutcome::Pending { product } => StoreEvent::new(Kind::Pending, product),
+                PurchaseOutcome::Failed { product, reason } => StoreEvent {
+                    title: reason,
+                    ..StoreEvent::new(Kind::Failed, product)
+                },
+                PurchaseOutcome::Unavailable { product } => {
+                    StoreEvent::new(Kind::Unavailable, product)
+                }
+            }],
+        }
+    }
+}
+
+/// The game's store: a world resource, made with no store where the engine put none.
+#[derive(Debug)]
+pub struct Store {
+    backend: Box<dyn Purchases>,
+    waiting: VecDeque<StoreEvent>,
+    /// The event gameplay last took, whose texts it is reading.
+    current: Option<StoreEvent>,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self::new(Box::new(NullPurchases::default()))
+    }
+}
+
+impl Store {
+    pub fn new(backend: Box<dyn Purchases>) -> Self {
+        Self {
+            backend,
+            waiting: VecDeque::new(),
+            current: None,
+        }
+    }
+
+    /// A [`TestStore`] selling what `text` names: `remove_ads, coins:consumable,
+    /// pass:subscription` (`ACKEE_TEST_STORE`).
+    pub fn test(text: &str) -> Self {
+        let products = text.split(',').map(str::trim).filter(|t| !t.is_empty());
+        let catalogue = products
+            .map(|text| {
+                let (id, kind) = text.split_once(':').unwrap_or((text, ""));
+                Product {
+                    id: id.to_owned(),
+                    kind: match kind {
+                        "consumable" => ProductKind::Consumable,
+                        "subscription" => ProductKind::Subscription,
+                        _ => ProductKind::NonConsumable,
+                    },
+                    title: id.replace('_', " "),
+                    price: "$0.99".into(),
+                }
+            })
+            .collect();
+        Self::new(Box::new(TestStore::new(catalogue)))
+    }
+
+    pub fn backend(&mut self) -> &mut dyn Purchases {
+        self.backend.as_mut()
+    }
+
+    /// Takes the next thing the store said, if anything.
+    pub fn take(&mut self) -> Option<&StoreEvent> {
+        while self.waiting.is_empty()
+            && let Some(event) = self.backend.poll()
+        {
+            self.waiting.extend(event.flatten());
+        }
+        self.current = self.waiting.pop_front();
+        self.current.as_ref()
+    }
+
+    /// What [`Store::take`] last took.
+    pub fn current(&self) -> Option<&StoreEvent> {
+        self.current.as_ref()
+    }
 }
 
 /// No store.
@@ -313,6 +460,25 @@ mod tests {
             store.poll(),
             Some(PurchaseEvent::Restored(vec!["remove_ads".into()]))
         );
+    }
+
+    #[test]
+    fn a_list_is_taken_an_entry_at_a_time() {
+        let mut store = Store::test("remove_ads, coins:consumable");
+        store.backend().request_products(&["coins", "remove_ads"]);
+        let coins = store.take().unwrap();
+        assert_eq!(
+            (coins.product.as_str(), coins.product_kind),
+            ("coins", ProductKind::Consumable)
+        );
+        assert_eq!(store.take().unwrap().title, "remove ads");
+        assert_eq!(store.take().unwrap().kind, StoreEventKind::ProductsEnd);
+        assert_eq!(store.take(), None);
+        // Without a store a list is empty and still ends.
+        let mut none = Store::default();
+        none.backend().restore();
+        assert_eq!(none.take().unwrap().kind, StoreEventKind::RestoreEnd);
+        assert_eq!(none.take(), None);
     }
 
     #[test]

@@ -99,6 +99,7 @@ mod physics;
 mod players;
 mod privacy;
 mod procedural;
+mod purchases;
 mod ragdoll;
 mod reactivity;
 mod reflect;
@@ -181,6 +182,7 @@ pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use players::{PadCapabilities, PadMotion, PlayerEvent, PlayerInfo, TriggerEffect};
 pub use privacy::{Consent, Sharing};
 pub use procedural::ProceduralCell;
+pub use purchases::{ProductKind, PurchaseEvent};
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reactivity::Observe;
 pub use reflect::{

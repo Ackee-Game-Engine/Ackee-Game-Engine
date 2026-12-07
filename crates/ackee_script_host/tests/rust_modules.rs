@@ -513,6 +513,7 @@ fn touch_and_the_phone_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_handheld(&mut host, &mut world, "probe_rust.Handheld");
+    common::check_shopper(&mut host, &mut world, "probe_rust.Shopper");
     host.unload_all(&mut world);
 }
 

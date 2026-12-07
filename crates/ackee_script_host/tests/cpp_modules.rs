@@ -464,6 +464,7 @@ fn cpp_touch_and_the_phone_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         let cpp = common::check_handheld(&mut host, &mut world, &format!("{target}.CppHandheld"));
+        common::check_shopper(&mut host, &mut world, &format!("{target}.CppShopper"));
         assert_eq!(cpp.len(), rust.len(), "{target}");
         for ((name, a), (_, b)) in cpp.iter().zip(&rust) {
             match (a, b) {

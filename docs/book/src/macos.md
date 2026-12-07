@@ -158,6 +158,7 @@ bundle_id = "com.studio.blaster"   # com.example.<name> until set: no store acce
 version = "1.2.0"
 build = "42"
 deployment_target = "16.0"         # the default, and the oldest Ackee builds for
+purchases = false                  # true for a game with in-app purchases
 orientation = "landscape"          # "any" (default), "portrait" or "landscape"
 team = "ABCDE12345"                # the Apple developer team Xcode signs with
 

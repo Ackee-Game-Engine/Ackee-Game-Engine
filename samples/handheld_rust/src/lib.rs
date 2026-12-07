@@ -16,7 +16,7 @@
 //! accelerometer (g) and the gyroscope (radians a second), and the text typed so far.
 
 use ackee::prelude::*;
-use ackee::{Haptic, OrientationLock, Permission, Sensor};
+use ackee::{Haptic, OrientationLock, Permission, PurchaseEvent, Sensor};
 
 /// Logs the device once a second, and asks for its keyboard, haptics and orientations.
 #[derive(Component, Debug, Default)]
@@ -64,6 +64,14 @@ impl Handheld {
                 .collect();
                 ctx.info(format_args!("handheld: permissions {}", states.join(" ")));
             }
+            3 => {
+                ctx.request_products(&["dev.ackee.handheld.test"]);
+                ctx.info(format_args!("handheld: asked the store what it sells"));
+            }
+            5 => {
+                // Not for sale, so the store's sheet never comes up.
+                ctx.buy_product("dev.ackee.handheld.test");
+            }
             20 => {
                 ctx.set_text_capture(false);
                 ctx.info(format_args!("handheld: the text field lets go"));
@@ -91,6 +99,12 @@ impl Behaviour for Handheld {
     }
 
     fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        while let Some(event) = ctx.next_purchase_event() {
+            ctx.info(format_args!("handheld: the store said {event:?}"));
+            if let PurchaseEvent::Purchased { transaction, .. } = event {
+                ctx.finish_purchase(&transaction);
+            }
+        }
         let typed = ctx.input_text();
         if !typed.is_empty() {
             ctx.info(format_args!("handheld: typed {typed:?}"));

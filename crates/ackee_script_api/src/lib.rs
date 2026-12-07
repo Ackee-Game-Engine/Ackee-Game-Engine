@@ -472,6 +472,38 @@ pub const ACKEE_HAPTIC_WARNING: u32 = 4;
 pub const ACKEE_HAPTIC_ERROR: u32 = 5;
 /// The tick of a selection changing (a picker's wheel).
 pub const ACKEE_HAPTIC_SELECTION: u32 = 6;
+/// [`AckeePurchase::kind`]: a product the store sells, after [`AckeeApi::purchase_products`].
+pub const ACKEE_PURCHASE_PRODUCT: u32 = 0;
+/// The last of the products.
+pub const ACKEE_PURCHASE_PRODUCTS_END: u32 = 1;
+/// Bought: grant it, then [`AckeeApi::purchase_finish`].
+pub const ACKEE_PURCHASE_PURCHASED: u32 = 2;
+/// The player closed the store's sheet.
+pub const ACKEE_PURCHASE_CANCELLED: u32 = 3;
+/// Waiting on a parent's approval or a payment; it may be bought later.
+pub const ACKEE_PURCHASE_PENDING: u32 = 4;
+/// The store refused, with its reason ([`ACKEE_PURCHASE_TEXT_TITLE`]).
+pub const ACKEE_PURCHASE_FAILED: u32 = 5;
+/// There is no store, or it does not sell this.
+pub const ACKEE_PURCHASE_UNAVAILABLE: u32 = 6;
+/// A product the player owns, after [`AckeeApi::purchase_restore`].
+pub const ACKEE_PURCHASE_RESTORED: u32 = 7;
+/// The last of what the player owns.
+pub const ACKEE_PURCHASE_RESTORE_END: u32 = 8;
+/// [`AckeePurchase::product_kind`]: bought once and kept.
+pub const ACKEE_PRODUCT_NON_CONSUMABLE: u32 = 0;
+/// Used up, and bought again and again.
+pub const ACKEE_PRODUCT_CONSUMABLE: u32 = 1;
+/// Renews until cancelled.
+pub const ACKEE_PRODUCT_SUBSCRIPTION: u32 = 2;
+/// [`AckeeApi::purchase_text`]: the product's id.
+pub const ACKEE_PURCHASE_TEXT_PRODUCT: u32 = 0;
+/// A product's title, or why a purchase failed.
+pub const ACKEE_PURCHASE_TEXT_TITLE: u32 = 1;
+/// A product's price, as the store writes it for the player.
+pub const ACKEE_PURCHASE_TEXT_PRICE: u32 = 2;
+/// A purchase's transaction, for [`AckeeApi::purchase_finish`].
+pub const ACKEE_PURCHASE_TEXT_TRANSACTION: u32 = 3;
 /// [`AckeeApi::permission_request`]: the microphone (voice chat, recording).
 pub const ACKEE_PERMISSION_MICROPHONE: u32 = 0;
 pub const ACKEE_PERMISSION_CAMERA: u32 = 1;
@@ -6048,6 +6080,44 @@ pub struct AckeeApi {
     /// Whether the app is in front (`ACKEE_LIFECYCLE_*`). A phone's game pauses itself when
     /// inactive; in the background it is drawing nothing and has been saved.
     pub app_lifecycle_state: unsafe extern "C" fn(host: *mut c_void) -> u32,
+
+    // In-app purchases (Phase 100A25): the App Store on iOS, a test store with
+    // `ACKEE_TEST_STORE`, and no store anywhere else. Every answer comes later, by
+    // `purchase_next`.
+    /// Asks the store about products, their ids one a line: `ACKEE_PURCHASE_PRODUCT` for each it
+    /// sells, then `ACKEE_PURCHASE_PRODUCTS_END`. False for no ids.
+    pub purchase_products:
+        unsafe extern "C" fn(host: *mut c_void, ids: *const c_char, length: usize) -> bool,
+    /// Puts up the store's sheet to buy a product. False for an empty id.
+    pub purchase_buy:
+        unsafe extern "C" fn(host: *mut c_void, product: *const c_char, length: usize) -> bool,
+    /// Asks what the player owns: `ACKEE_PURCHASE_RESTORED` for each, then
+    /// `ACKEE_PURCHASE_RESTORE_END`. The store may ask the player to sign in, so from a button.
+    pub purchase_restore: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// Tells the store a purchase was granted, by its transaction. Until then the store hands it
+    /// over again each time the game starts. False for an empty transaction.
+    pub purchase_finish:
+        unsafe extern "C" fn(host: *mut c_void, transaction: *const c_char, length: usize) -> bool,
+    /// Takes the next thing the store said. False, leaving `out` alone, when there is nothing.
+    pub purchase_next: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeePurchase) -> bool,
+    /// A text of what `purchase_next` last took (`ACKEE_PURCHASE_TEXT_*`), written as `text_get`
+    /// writes, the full length returned.
+    pub purchase_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        field: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+}
+
+/// What the store said ([`AckeeApi::purchase_next`], ABI 1.54).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeePurchase {
+    /// `ACKEE_PURCHASE_*`.
+    pub kind: u32,
+    /// `ACKEE_PRODUCT_*`, for `ACKEE_PURCHASE_PRODUCT`.
+    pub product_kind: u32,
 }
 
 /// Insets from each edge of the screen ([`AckeeApi::safe_area`], ABI 1.54), in UI units.
@@ -7353,7 +7423,10 @@ const _: () = {
     // ABI 1.54: touch and the phone, `touch_count` to `app_lifecycle_state`.
     assert!(std::mem::offset_of!(AckeeApi, touch_count) == ACKEE_API_1_53_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, app_lifecycle_state) == ACKEE_API_1_53_SIZE + 10 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_53_SIZE + 11 * 8);
+    // And in-app purchases (Phase 100A25), `purchase_products` to `purchase_text`.
+    assert!(std::mem::offset_of!(AckeeApi, purchase_products) == ACKEE_API_1_53_SIZE + 11 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_53_SIZE + 17 * 8);
+    assert!(size_of::<AckeePurchase>() == 8);
     assert!(size_of::<AckeeTouch>() == 32);
     assert!(size_of::<AckeeGesture>() == 24);
     assert!(size_of::<AckeeNavLink>() == 40);

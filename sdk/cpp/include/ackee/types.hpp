@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -187,6 +188,49 @@ enum class PermissionState : std::uint32_t {
     Restricted = ACKEE_PERMISSION_RESTRICTED,
     /// The device has no such thing, or `[permissions]` gives no reason for it.
     Unavailable = ACKEE_PERMISSION_UNAVAILABLE,
+};
+
+/// What a product in the store is (ABI 1.54).
+enum class ProductKind : std::uint32_t {
+    /// Bought once and kept.
+    NonConsumable = ACKEE_PRODUCT_NON_CONSUMABLE,
+    /// Used up, and bought again and again.
+    Consumable = ACKEE_PRODUCT_CONSUMABLE,
+    /// Renews until cancelled.
+    Subscription = ACKEE_PRODUCT_SUBSCRIPTION,
+};
+
+/// What the store said (ABI 1.54).
+enum class PurchaseEventKind : std::uint32_t {
+    /// A product the store sells, after `request_products`.
+    Product = ACKEE_PURCHASE_PRODUCT,
+    ProductsEnd = ACKEE_PURCHASE_PRODUCTS_END,
+    /// Bought: grant it, then `finish_purchase`.
+    Purchased = ACKEE_PURCHASE_PURCHASED,
+    /// The player closed the store's sheet.
+    Cancelled = ACKEE_PURCHASE_CANCELLED,
+    /// Waiting on a parent's approval or a payment; it may be bought later.
+    Pending = ACKEE_PURCHASE_PENDING,
+    /// The store refused; `title` is why.
+    Failed = ACKEE_PURCHASE_FAILED,
+    /// There is no store, or it does not sell this.
+    Unavailable = ACKEE_PURCHASE_UNAVAILABLE,
+    /// A product the player owns, after `restore_purchases`.
+    Restored = ACKEE_PURCHASE_RESTORED,
+    RestoreEnd = ACKEE_PURCHASE_RESTORE_END,
+};
+
+/// Something the store said; what its kind has no use for is empty.
+struct PurchaseEvent {
+    PurchaseEventKind kind = PurchaseEventKind::Unavailable;
+    ProductKind product_kind = ProductKind::NonConsumable;
+    std::string product;
+    /// A product's title, or why a purchase failed.
+    std::string title;
+    /// As the store writes it for the player: "$2.99".
+    std::string price;
+    /// For `finish_purchase`.
+    std::string transaction;
 };
 
 /// Whether the app is in front (ABI 1.54).

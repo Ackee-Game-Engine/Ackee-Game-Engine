@@ -5258,11 +5258,11 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **ADR 0137.**
   - **Tests:** a TestFlight build of the platformer installs on the iPhone 14 and the iPad Pro (manual, recorded in the phase notes); a game loads an on-demand pack on the simulator.
 
-- [ ] **100A25 — Store plugins, not core.** *(Was 105a.)*
+- [x] **100A25 — Store plugins, not core.** *(Was 105a.)*
   - In-app purchases (StoreKit 2 here, Google Play Billing in 100B13), ads and push notifications go through an extension shim, like the audio middleware shim, so no store SDK is in the engine's core.
   - A null backend for desktop and tests.
   - **Tests:** the null backend's purchase and restore flows in both SDKs.
-  - *Still to do (audited 2026-12-06):* `ackee_platform_services::purchases` has the interface, the null backend and a test store; there is no shim loader or StoreKit 2 shim, no ads or push, and purchases are not in the ABI or either SDK, so the two-SDK test cannot be written yet.
+  - *Checked 2026-12-07:* purchases are six calls in ABI 1.54, both SDKs and graphs; the App Store's StoreKit 2 shim is a Swift file in the Xcode project of a game with `[ios] purchases = true`. The null backend's and the test store's purchase and restore flows run from Rust and C++ gameplay (`cargo test -p ackee_script_host --test rust_modules --test cpp_modules touch_and_the_phone`). On the iPhone 14 the App Store answered the handheld sample's questions; a real purchase needs a product in App Store Connect (100A24). Ads and push notifications take the same shape when a game asks for them (ADR 0138): none does, and no network is chosen.
 
 - [x] **100A26 — App assets.** *(Was 105b.)*
   - Icons in every size from one source image: the iOS and iPadOS sets and `.icns` for macOS (Android's adaptive icons are 100B13).

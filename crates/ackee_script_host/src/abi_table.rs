@@ -1045,4 +1045,13 @@ ackee_abi_core::abi_table! {
         crate::api_mobile::permission_state;
     app_lifecycle_state() -> u32 = ACKEE_LIFECYCLE_ACTIVE; parallel =>
         crate::api_mobile::app_lifecycle_state;
+    purchase_products(ids: Str) -> bool = false; host => crate::api_purchases::purchase_products;
+    purchase_buy(product: Str) -> bool = false; host => crate::api_purchases::purchase_buy;
+    purchase_restore() -> bool = false; host => crate::api_purchases::purchase_restore;
+    purchase_finish(transaction: Str) -> bool = false; host =>
+        crate::api_purchases::purchase_finish;
+    purchase_next(out: OptOut<AckeePurchase>) -> bool = false; host =>
+        crate::api_purchases::purchase_next;
+    purchase_text(field: u32, out: TextOut) -> usize = 0; parallel =>
+        crate::api_purchases::purchase_text;
 }

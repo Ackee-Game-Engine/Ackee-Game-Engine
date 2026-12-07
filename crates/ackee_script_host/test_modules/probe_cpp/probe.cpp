@@ -678,6 +678,60 @@ public:
 };
 ACKEE_REGISTER(CppHandheld);
 
+// In-app purchases from gameplay code (ABI 1.54), like `Shopper` in the Rust probe. Must hear the
+// same, in the same order.
+class CppShopper : public ackee::Component {
+    ACKEE_COMPONENT(CppShopper)
+public:
+    ACKEE_PROPERTY(ackee::String, heard);
+    ACKEE_PROPERTY(std::int32_t, asked) = 0;
+
+    void browse() {
+        asked = request_products({"remove_ads", "coins", "nothing"}) ? 1 : 0;
+        asked += request_products({}) ? 1 : 0;
+        hear();
+    }
+    void buy(std::string_view product) {
+        asked = buy_product(product) ? 1 : 0;
+        hear();
+    }
+    void restore() {
+        asked = restore_purchases() ? 1 : 0;
+        hear();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(browse), ACKEE_FUNCTION(buy, ackee::params("product")), ACKEE_FUNCTION(restore))
+
+private:
+    void hear() {
+        using Kind = ackee::PurchaseEventKind;
+        std::string lines;
+        while (const auto event = next_purchase_event()) {
+            switch (event->kind) {
+                case Kind::Product:
+                    lines += "product " + event->product + " " +
+                             std::to_string(static_cast<int>(event->product_kind)) + " " + event->title + " " +
+                             event->price;
+                    break;
+                case Kind::ProductsEnd: lines += "products end"; break;
+                case Kind::Purchased:
+                    finish_purchase(event->transaction);
+                    lines += "purchased " + event->product + " " + event->transaction;
+                    break;
+                case Kind::Cancelled: lines += "cancelled " + event->product; break;
+                case Kind::Pending: lines += "pending " + event->product; break;
+                case Kind::Failed: lines += "failed " + event->product + " " + event->title; break;
+                case Kind::Unavailable: lines += "unavailable " + event->product; break;
+                case Kind::Restored: lines += "restored " + event->product; break;
+                case Kind::RestoreEnd: lines += "restore end"; break;
+            }
+            lines += "\n";
+        }
+        heard = ackee::String(lines);
+    }
+};
+ACKEE_REGISTER(CppShopper);
+
 // Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
 // give the same report as it does on the same mesh, in the same order.
 class CppNavigator : public ackee::Component {

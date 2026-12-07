@@ -362,15 +362,26 @@ pub const ENGINE: &[Def] = &[
 ];
 
 /// The platform services.
-pub const PLATFORM: &[Def] = &[Def::new(
-    "platform.fake_dlc",
-    Kind::Text,
-    "",
-    "DLC app ids (comma-separated) owned whatever the store says, with store pages that open \
+pub const PLATFORM: &[Def] = &[
+    Def::new(
+        "platform.fake_dlc",
+        Kind::Text,
+        "",
+        "DLC app ids (comma-separated) owned whatever the store says, with store pages that open \
      without a store; for tests, never in a shipped game",
-    DEV,
-)
-.with_env(&[EnvAlias::value("ACKEE_FAKE_DLC")])];
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_FAKE_DLC")]),
+    Def::new(
+        "platform.test_store",
+        Kind::Text,
+        "",
+        "Products (comma-separated ids, each with `:consumable` or `:subscription` if it is one) a \
+     test store sells for nothing, in place of the platform's; for tests, never in a shipped game",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_TEST_STORE")]),
+];
 
 /// The tools.
 pub const TOOLS: &[Def] = &[Def::new(

@@ -1081,6 +1081,7 @@ ackee::module!(
         Navigator,
         Chronicler,
         Handheld,
+        Shopper,
         Mixer,
         Screener,
         Steward,
@@ -1169,6 +1170,7 @@ ackee::module!(
         Navigator,
         Chronicler,
         Handheld,
+        Shopper,
         Mixer,
         Screener,
         Steward,
@@ -2151,6 +2153,75 @@ impl Handheld {
 }
 
 impl Behaviour for Handheld {}
+
+/// In-app purchases from gameplay code (ABI 1.54, Phase 100A25). `CppShopper` in the C++ probe
+/// does exactly the same, in the same order, and hears the same.
+#[derive(Component, Debug, Default)]
+pub struct Shopper {
+    /// What the store said, an event a line.
+    #[property]
+    heard: AString,
+    #[property]
+    asked: i32,
+}
+
+#[ackee::functions]
+impl Shopper {
+    #[function]
+    fn browse(&mut self, ctx: &mut Context<'_>) {
+        self.asked = i32::from(ctx.request_products(&["remove_ads", "coins", "nothing"]));
+        self.asked += i32::from(ctx.request_products(&[]));
+        self.hear(ctx);
+    }
+
+    #[function]
+    fn buy(&mut self, ctx: &mut Context<'_>, product: &str) {
+        self.asked = i32::from(ctx.buy_product(product));
+        self.hear(ctx);
+    }
+
+    #[function]
+    fn restore(&mut self, ctx: &mut Context<'_>) {
+        self.asked = i32::from(ctx.restore_purchases());
+        self.hear(ctx);
+    }
+}
+
+impl Shopper {
+    fn hear(&mut self, ctx: &mut Context<'_>) {
+        use ackee::PurchaseEvent;
+        let mut heard = String::new();
+        while let Some(event) = ctx.next_purchase_event() {
+            let line = match event {
+                PurchaseEvent::Product {
+                    product,
+                    kind,
+                    title,
+                    price,
+                } => format!("product {product} {} {title} {price}", kind as i32),
+                PurchaseEvent::ProductsEnd => "products end".into(),
+                PurchaseEvent::Purchased {
+                    product,
+                    transaction,
+                } => {
+                    ctx.finish_purchase(&transaction);
+                    format!("purchased {product} {transaction}")
+                }
+                PurchaseEvent::Cancelled { product } => format!("cancelled {product}"),
+                PurchaseEvent::Pending { product } => format!("pending {product}"),
+                PurchaseEvent::Failed { product, reason } => format!("failed {product} {reason}"),
+                PurchaseEvent::Unavailable { product } => format!("unavailable {product}"),
+                PurchaseEvent::Restored { product } => format!("restored {product}"),
+                PurchaseEvent::RestoreEnd => "restore end".into(),
+            };
+            heard.push_str(&line);
+            heard.push('\n');
+        }
+        self.heard = AString::from(heard.as_str());
+    }
+}
+
+impl Behaviour for Shopper {}
 
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.

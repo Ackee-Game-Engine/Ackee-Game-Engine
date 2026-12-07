@@ -1681,6 +1681,11 @@ struct HandheldProbe : ackee::Component {
     using ackee::Component::orientation;
     using ackee::Component::permission;
     using ackee::Component::request_permission;
+    using ackee::Component::buy_product;
+    using ackee::Component::finish_purchase;
+    using ackee::Component::next_purchase_event;
+    using ackee::Component::request_products;
+    using ackee::Component::restore_purchases;
     using ackee::Component::safe_area;
     using ackee::Component::sensor;
     using ackee::Component::set_orientation;
@@ -4458,6 +4463,45 @@ std::uint32_t fake_permission_request(void* host, std::uint32_t permission) {
 }
 std::uint32_t fake_app_lifecycle_state(void*) { return ACKEE_LIFECYCLE_INACTIVE; }
 
+struct FakeStore {
+    std::string asked;
+    bool said = false;
+};
+FakeStore g_purchases;
+bool fake_purchase_products(void*, const char* ids, std::size_t length) {
+    g_purchases.asked.assign(ids, length);
+    return length > 0;
+}
+bool fake_purchase_buy(void*, const char* product, std::size_t length) {
+    g_purchases.asked.assign(product, length);
+    g_purchases.said = false;
+    return length > 0;
+}
+bool fake_purchase_restore(void*) {
+    g_purchases.asked = "restore";
+    return true;
+}
+bool fake_purchase_finish(void*, const char* transaction, std::size_t length) {
+    g_purchases.asked.assign(transaction, length);
+    return length > 0;
+}
+bool fake_purchase_next(void*, AckeePurchase* out) {
+    if (g_purchases.said) {
+        return false;
+    }
+    g_purchases.said = true;
+    *out = AckeePurchase{ACKEE_PURCHASE_PURCHASED, ACKEE_PRODUCT_CONSUMABLE};
+    return true;
+}
+std::size_t fake_purchase_text(void*, std::uint32_t field, char* out, std::size_t capacity) {
+    // A product's id too long for the SDK's first buffer.
+    const std::string text = field == ACKEE_PURCHASE_TEXT_PRODUCT       ? std::string(100, 'p')
+                             : field == ACKEE_PURCHASE_TEXT_TRANSACTION ? "t-1"
+                                                                        : "";
+    std::copy_n(text.data(), std::min(capacity, text.size()), out);
+    return text.size();
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -5063,6 +5107,12 @@ const AckeeApi g_api{
     fake_permission_request,
     fake_permission_state,
     fake_app_lifecycle_state,
+    fake_purchase_products,
+    fake_purchase_buy,
+    fake_purchase_restore,
+    fake_purchase_finish,
+    fake_purchase_next,
+    fake_purchase_text,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -8162,6 +8212,16 @@ int main() {
                   probe.permission(static_cast<ackee::Permission>(42)) == ackee::PermissionState::Unavailable,
               "permissions as the host has them");
         check(probe.lifecycle() == ackee::Lifecycle::Inactive, "not in front");
+        check(probe.request_products({"coins", "pass"}) && g_purchases.asked == "coins\npass\n", "products, a line each");
+        check(probe.buy_product("coins") && g_purchases.asked == "coins" && !probe.buy_product(""), "a purchase asked for");
+        const auto bought = probe.next_purchase_event();
+        check(bought.has_value() && bought->kind == ackee::PurchaseEventKind::Purchased &&
+                  bought->product_kind == ackee::ProductKind::Consumable && bought->product == std::string(100, 'p') &&
+                  bought->transaction == "t-1" && bought->title.empty(),
+              "and made, its texts whole");
+        check(!probe.next_purchase_event().has_value(), "said once");
+        check(probe.finish_purchase("t-1") && g_purchases.asked == "t-1", "finished");
+        check(probe.restore_purchases() && g_purchases.asked == "restore", "what is owned asked for");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
 
         // A host from before 1.54 has none of them, and the SDK answers as a desktop does.
@@ -8178,6 +8238,12 @@ int main() {
         old_api.permission_request = nullptr;
         old_api.permission_state = nullptr;
         old_api.app_lifecycle_state = nullptr;
+        old_api.purchase_products = nullptr;
+        old_api.purchase_buy = nullptr;
+        old_api.purchase_restore = nullptr;
+        old_api.purchase_finish = nullptr;
+        old_api.purchase_next = nullptr;
+        old_api.purchase_text = nullptr;
         AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
         ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
         check(!probe.has_mobile() && probe.touches().empty() && probe.gestures().empty() &&
@@ -8185,7 +8251,9 @@ int main() {
                   !probe.set_orientation(ackee::OrientationLock::Free) &&
                   !probe.sensor(ackee::Sensor::Accelerometer).has_value() && !probe.haptic(ackee::Haptic::Light) &&
                   probe.request_permission(ackee::Permission::Camera) == ackee::PermissionState::Granted &&
-                  probe.lifecycle() == ackee::Lifecycle::Active,
+                  probe.lifecycle() == ackee::Lifecycle::Active && !probe.request_products({"coins"}) &&
+                  !probe.buy_product("coins") && !probe.restore_purchases() && !probe.finish_purchase("t-1") &&
+                  !probe.next_purchase_event().has_value(),
               "an older host answers as a desktop");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

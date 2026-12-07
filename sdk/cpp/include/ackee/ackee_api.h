@@ -559,6 +559,54 @@
 // The tick of a selection changing (a picker's wheel).
 #define ACKEE_HAPTIC_SELECTION 6
 
+// [`AckeePurchase::kind`]: a product the store sells, after [`AckeeApi::purchase_products`].
+#define ACKEE_PURCHASE_PRODUCT 0
+
+// The last of the products.
+#define ACKEE_PURCHASE_PRODUCTS_END 1
+
+// Bought: grant it, then [`AckeeApi::purchase_finish`].
+#define ACKEE_PURCHASE_PURCHASED 2
+
+// The player closed the store's sheet.
+#define ACKEE_PURCHASE_CANCELLED 3
+
+// Waiting on a parent's approval or a payment; it may be bought later.
+#define ACKEE_PURCHASE_PENDING 4
+
+// The store refused, with its reason ([`ACKEE_PURCHASE_TEXT_TITLE`]).
+#define ACKEE_PURCHASE_FAILED 5
+
+// There is no store, or it does not sell this.
+#define ACKEE_PURCHASE_UNAVAILABLE 6
+
+// A product the player owns, after [`AckeeApi::purchase_restore`].
+#define ACKEE_PURCHASE_RESTORED 7
+
+// The last of what the player owns.
+#define ACKEE_PURCHASE_RESTORE_END 8
+
+// [`AckeePurchase::product_kind`]: bought once and kept.
+#define ACKEE_PRODUCT_NON_CONSUMABLE 0
+
+// Used up, and bought again and again.
+#define ACKEE_PRODUCT_CONSUMABLE 1
+
+// Renews until cancelled.
+#define ACKEE_PRODUCT_SUBSCRIPTION 2
+
+// [`AckeeApi::purchase_text`]: the product's id.
+#define ACKEE_PURCHASE_TEXT_PRODUCT 0
+
+// A product's title, or why a purchase failed.
+#define ACKEE_PURCHASE_TEXT_TITLE 1
+
+// A product's price, as the store writes it for the player.
+#define ACKEE_PURCHASE_TEXT_PRICE 2
+
+// A purchase's transaction, for [`AckeeApi::purchase_finish`].
+#define ACKEE_PURCHASE_TEXT_TRANSACTION 3
+
 // [`AckeeApi::permission_request`]: the microphone (voice chat, recording).
 #define ACKEE_PERMISSION_MICROPHONE 0
 
@@ -2679,6 +2727,14 @@ typedef struct {
     float right;
     float bottom;
 } AckeeInsets;
+
+// What the store said ([`AckeeApi::purchase_next`], ABI 1.54).
+typedef struct {
+    // `ACKEE_PURCHASE_*`.
+    uint32_t kind;
+    // `ACKEE_PRODUCT_*`, for `ACKEE_PURCHASE_PRODUCT`.
+    uint32_t product_kind;
+} AckeePurchase;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5687,6 +5743,22 @@ typedef struct {
     // Whether the app is in front (`ACKEE_LIFECYCLE_*`). A phone's game pauses itself when
     // inactive; in the background it is drawing nothing and has been saved.
     uint32_t (*app_lifecycle_state)(void *host);
+    // Asks the store about products, their ids one a line: `ACKEE_PURCHASE_PRODUCT` for each it
+    // sells, then `ACKEE_PURCHASE_PRODUCTS_END`. False for no ids.
+    bool (*purchase_products)(void *host, const char *ids, size_t length);
+    // Puts up the store's sheet to buy a product. False for an empty id.
+    bool (*purchase_buy)(void *host, const char *product, size_t length);
+    // Asks what the player owns: `ACKEE_PURCHASE_RESTORED` for each, then
+    // `ACKEE_PURCHASE_RESTORE_END`. The store may ask the player to sign in, so from a button.
+    bool (*purchase_restore)(void *host);
+    // Tells the store a purchase was granted, by its transaction. Until then the store hands it
+    // over again each time the game starts. False for an empty transaction.
+    bool (*purchase_finish)(void *host, const char *transaction, size_t length);
+    // Takes the next thing the store said. False, leaving `out` alone, when there is nothing.
+    bool (*purchase_next)(void *host, AckeePurchase *out);
+    // A text of what `purchase_next` last took (`ACKEE_PURCHASE_TEXT_*`), written as `text_get`
+    // writes, the full length returned.
+    size_t (*purchase_text)(void *host, uint32_t field, char *out, size_t capacity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

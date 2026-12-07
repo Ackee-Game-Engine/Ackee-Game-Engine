@@ -854,6 +854,17 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.sensor` (pure) | `sensor`: i32 | `found`: bool, `value`: vec3 | `sensor_read` |
 | `native.set_orientation` | `lock`: i32 | `Result`: bool | `set_orientation` |
 
+## Platform / Purchases
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.buy_product` | `product`: string | `Result`: bool | `purchase_buy` |
+| `native.finish_purchase` | `transaction`: string | `Result`: bool | `purchase_finish` |
+| `native.next_purchase_event` |  | `Result`: i32 | `purchase_next` |
+| `native.purchase_text` (pure) | `field`: i32 | `Result`: string | `purchase_text` |
+| `native.request_products` | `ids`: string | `Result`: bool | `purchase_products` |
+| `native.restore_purchases` |  | `Result`: bool | `purchase_restore` |
+
 ## Rendering / Camera
 
 | Node | Inputs | Outputs | ABI calls |

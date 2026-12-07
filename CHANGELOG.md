@@ -37,6 +37,10 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
   back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
   heat.
+- Plain materials draw about twice as fast on Apple's GPUs (Phase 100A23): they take a smaller
+  forward shader with the same picture, which brings an iPhone 14 from 38 to 60 frames a second
+  on Mobile Mid. `ACKEE_LEAN_FORWARD=off` turns it off. The sun's shadow and the reflections are
+  each looked up once on every GPU.
 - Permission prompts on iOS (Phase 100A19), mobile presets applied at start and stepped down by
   heat (Phases 100A9 and 100A12), and a game saved to the slot `background` as it leaves the
   screen (Phase 100A7).

@@ -92,6 +92,13 @@ pub const RENDERING: &[Def] = &[
     )
     .with_env(&[EnvAlias::value("ACKEE_GPU_SKINNING")]),
     Def::switch(
+        "r.lean_forward",
+        "Draws plain materials with a smaller forward shader on Apple's GPUs; off draws them \
+         with the whole one",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_LEAN_FORWARD")]),
+    Def::switch(
         "r.parallel_pipelines",
         "Builds render pipelines on the worker pool; off builds them one at a time",
         DEV,

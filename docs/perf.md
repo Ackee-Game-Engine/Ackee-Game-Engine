@@ -5636,6 +5636,34 @@ Xcode's link and signing, the install and a 25-second run): 6 minutes in all, th
 process at 1.34 GB resident, with `-j 2`. A first build for a device target, with nothing
 compiled yet, is still to be timed.
 
+### The forward pass on the iPhone (Phase 100A23)
+
+Measured 2026-12-07 on an iPhone 14 with `samples/handheld_rust` (a cube and a floor under a
+sun). On Mobile Mid (Full tier, 0.85 of the screen) it ran at 38 frames a second, and Instruments
+put 22.7 ms of each frame in the forward pass alone. Drawing the same scene at 0.3 of the screen
+held 60, and so did the Downlevel tier: the cost was the fragment shader, and not what it ran but
+how much of it there was. An Apple GPU pays in registers for every branch a shader has.
+
+Three changes, none of which changes the picture (`tests/lean_forward.rs`):
+
+- the main light's shadow and the reflection are each looked up in one place, where the shadow
+  had four and the reflection three (every platform);
+- the two cascades a shadow blends between are one look-up in a loop (every platform);
+- on Apple's GPUs, a plain material (no layers, scattering, relief or detail normal) in a frame
+  with no toon shading, decals, surface weather, dynamic probes or debug view is drawn by a
+  forward shader built without the code for those (`LEAN`). `ACKEE_LEAN_FORWARD=off` turns it
+  off.
+
+| Where | Before | Looked up once | And lean |
+|---|---|---|---|
+| M2, `mobile_presets`' scene, Mid, 2152×994 headless | 9.64 ms | 8.50 ms | **4.41 ms** |
+| iPhone 14, handheld, Mid: frames shown in 10 s | about 380 | 589 | **596** (60 fps) |
+| iPhone 14, handheld, at the full screen's size: frames in 10 s | not taken | 592 | **599** (60 fps) |
+
+The frames shown in ten seconds are the figure to read on the phone: a trace's mean frame there
+leaves out the wait for the display, and the phone's GPU slows its clock to what the display
+needs, so neither it nor a pass's time compares two builds that both hold 60.
+
 ### Frame pacing on the Mac (Phase 100A12)
 
 The spinner (`samples/spinner_rust`) in a 1280 × 720 window under a frame rate limit, on the

@@ -653,7 +653,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // decal is a change to the surface, not a layer of paint over the light on it. A view
     // model takes none: it is wherever the eye is, which is often inside the wall the decal
     // was painted on.
-    @if(TIER_FULL)
+    @if(TIER_FULL && !LEAN)
     if frame.light_counts.z > 0u && !material_is_view_model() {
         let painted = apply_decals(
             in.clip_position,
@@ -697,7 +697,9 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     n = weather.normal;
     // Lighting Only (24) and Detail Lighting (25): the light on plain grey surfaces, the
     // first with the mesh's own normals, the second with the normal maps.
+    @if(!LEAN)
     let lighting_view = frame.debug.x == 24u || frame.debug.x == 25u;
+    @if(!LEAN)
     if lighting_view {
         albedo = vec4<f32>(vec3<f32>(0.5), albedo.a);
         metallic = 0.0;
@@ -705,6 +707,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             n = geometry_normal;
         }
     }
+    @if(!LEAN)
     if frame.debug.x != 0u && !lighting_view {
         return vec4<f32>(debug_color(in, albedo.rgb, n), albedo.a);
     }
@@ -771,6 +774,14 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // and teeth stay what they are.
     let toon = toon_on() && kind == SURFACE_STANDARD && material.character_extra.w < 0.5;
     var toon_visibility = 1.0;
+    // The main light's shadow, looked up in one place for everything below that wants it. Each
+    // look-up is inlined whole, soft filter and all, and four of them cost an Apple GPU a
+    // seventh of the pass in registers whichever one ran (docs/perf.md, *The forward pass on
+    // the iPhone*).
+    var sun = vec3<f32>(1.0);
+    if !toon || weather.snow > 0.0 || material_scatters() {
+        sun = main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
+    }
     var direct: vec3<f32>;
     if toon {
         // Looked up a little further out along the normal than the physical shading does
@@ -799,13 +810,13 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         );
     } else if layered {
         direct = layered_light_contribution(surface, v, l, frame.light_color.rgb)
-            * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
+            * sun;
         for (var i = 0u; i < frame.light_counts.x; i++) {
             direct += layered_light_contribution(surface, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb);
         }
     } else {
         direct = light_contribution(n, v, l, frame.light_color.rgb, albedo.rgb, metallic, shading_roughness, f0)
-            * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
+            * sun;
         for (var i = 0u; i < frame.light_counts.x; i++) {
             direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, shading_roughness, f0);
         }
@@ -834,15 +845,17 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
 
     // The environment's light, or without one a hemisphere ambient: brighter from above, dimmer
     // from below. Occlusion only darkens this.
+    // The reflection is the same one whichever answers, so it is looked up once, as the sun is.
+    let reflected = ambient_specular(in.clip_position, in.world_position, n, v, roughness, f0);
     var ambient: vec3<f32>;
     if frame.probe_min.w > 0.0 {
-        ambient = probe_ambient(in.clip_position, in.world_position, n, v, albedo.rgb, metallic, roughness, f0);
+        ambient = probe_ambient_with(reflected, in.world_position, n, v, albedo.rgb, metallic, roughness, f0);
     } else if frame.environment.x > 0.0 || has_atmosphere() {
-        ambient = environment_light(in.clip_position, in.world_position, n, v, albedo.rgb, metallic, roughness, f0);
+        ambient = environment_light_with(reflected, n, v, albedo.rgb, metallic, roughness, f0);
     } else {
         let sky = 0.6 + 0.4 * n.y;
         ambient = frame.ambient_color.rgb * sky * albedo.rgb * (1.0 - 0.5 * metallic)
-            + ambient_specular(in.clip_position, in.world_position, n, v, roughness, f0);
+            + reflected;
     }
     // The dynamic probes, where they reach, over whichever of those answered.
     // Skin's specular occlusion applies here rather than to the reflection alone, because a
@@ -868,7 +881,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         }
         @if(!TIER_FULL)
         scattered += wrap_diffuse(dot(n, l), frame.light_color.rgb, albedo.rgb)
-            * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
+            * sun;
         direct += scattered * scatter;
     }
 
@@ -884,7 +897,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // reflects, so they go on the colour and not into the lobes.
     if weather.snow > 0.0 {
         color += snow_wrap(n, l, frame.light_color.rgb, weather.snow)
-            * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
+            * sun;
         color += frame.light_color.rgb * weather.sparkle;
     }
     var alpha = albedo.a;

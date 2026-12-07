@@ -429,7 +429,8 @@ pub fn shader_names() -> Vec<String> {
 }
 
 /// The feature sets the renderer builds its shaders with, by capability: the tiers, packed
-/// depth, and ray queries, mesh shaders and Ray Reconstruction's guides on the Full tier. What
+/// depth, the lean forward shading, and ray queries, mesh shaders and Ray Reconstruction's
+/// guides on the Full tier. What
 /// [`checked_feature_sets`] (and so `ackee shaders check`) compiles each shader at.
 pub const FEATURE_SETS: &[&[&str]] = &[
     &["TIER_FULL"],
@@ -440,7 +441,9 @@ pub const FEATURE_SETS: &[&[&str]] = &[
     &["TIER_FULL", "RAY_QUERY", "OPACITY_MICROMAPS"],
     &["TIER_FULL", "RR_GUIDES"],
     &["TIER_FULL", "TEXTURE_FEEDBACK", "EARLY_FEEDBACK"],
+    &["TIER_FULL", "LEAN"],
     &["TIER_DOWNLEVEL"],
+    &["TIER_DOWNLEVEL", "LEAN"],
     &["TIER_DOWNLEVEL", "DEPTH_PACKED"],
 ];
 

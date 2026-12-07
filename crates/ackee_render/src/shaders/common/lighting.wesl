@@ -744,7 +744,6 @@ fn lifted_cascade_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: 
     if cascade == count {
         return 1.0;
     }
-    var shadow = cascade_shadow(cascade, world_position, normal, n_dot_l, lift);
     let end = frame.cascade_params[cascade].x;
     var start = 0.0;
     if cascade > 0u {
@@ -752,14 +751,15 @@ fn lifted_cascade_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: 
     }
     let band = (end - start) * 0.1;
     let t = clamp((depth - (end - band)) / band, 0.0, 1.0);
-    if t > 0.0 {
-        var next = 1.0;
-        if cascade + 1u < count {
-            next = cascade_shadow(cascade + 1u, world_position, normal, n_dot_l, lift);
+    // One look-up in a loop rather than two in a row: the filter is inlined where it is called,
+    // and twice over it costs a tile GPU registers in every pixel, blended or not.
+    var found = array<f32, 2>(1.0, 1.0);
+    for (var i = 0u; i < select(1u, 2u, t > 0.0); i++) {
+        if cascade + i < count {
+            found[i] = cascade_shadow(cascade + i, world_position, normal, n_dot_l, lift);
         }
-        shadow = mix(shadow, next, t);
     }
-    return shadow;
+    return select(found[0], mix(found[0], found[1], t), t > 0.0);
 }
 
 // A spot or point light's shadow: its layer (a point light picks the face its direction to the
@@ -1429,6 +1429,12 @@ fn sh_irradiance(world_n: vec3<f32>) -> vec3<f32> {
 // Image-based lighting: diffuse from the irradiance, specular from the prefiltered sky with the
 // split-sum approximation.
 fn environment_light(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let specular = ambient_specular(frag_coord, position, n, v, roughness, f0);
+    return environment_light_with(specular, n, v, albedo, metallic, roughness, f0);
+}
+
+// `environment_light` with its reflection already looked up (`ambient_specular`).
+fn environment_light_with(specular: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
     var irradiance = max(sh_irradiance(n), vec3<f32>(0.0)) * frame.environment.x;
@@ -1444,7 +1450,7 @@ fn environment_light(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v
         }
     }
     let diffuse = irradiance * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
-    return diffuse + ambient_specular(frag_coord, position, n, v, roughness, f0);
+    return diffuse + specular;
 }
 
 fn luminance(c: vec3<f32>) -> f32 {
@@ -1749,7 +1755,9 @@ fn ambient_sky(n: vec3<f32>) -> vec3<f32> {
 // which has none -- this hands `ambient` straight back, so a scene without them renders
 // exactly as it did.
 fn dynamic_ambient(ambient: vec3<f32>, frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
-    @if(TIER_FULL)
+    @if(TIER_FULL && LEAN)
+    let probes = vec4<f32>(0.0);
+    @if(TIER_FULL && !LEAN)
     let probes = ddgi_irradiance(position, n, v);
     @if(TIER_FULL)
     if probes.a <= 0.0 {
@@ -1824,11 +1832,16 @@ fn probe_light(position: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
 // (or the hemisphere's) outside the volume; specular from the environment (or the hemisphere),
 // dimmed where the probes see less light than the open sky.
 fn probe_ambient(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let specular = ambient_specular(frag_coord, position, n, v, roughness, f0);
+    return probe_ambient_with(specular, position, n, v, albedo, metallic, roughness, f0);
+}
+
+// `probe_ambient` with its reflection already looked up (`ambient_specular`).
+fn probe_ambient_with(specular: vec3<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let probes = probe_light(position, n);
     let n_dot_v = max(dot(n, v), 1e-4);
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
     let sky_irradiance = ambient_sky(n);
-    let specular = ambient_specular(frag_coord, position, n, v, roughness, f0);
     let irradiance = mix(sky_irradiance, probes.rgb, probes.a);
     let occluded = clamp(luminance(probes.rgb) / max(luminance(sky_irradiance), 1e-4), 0.0, 1.0);
     let specular_occlusion = mix(1.0, occluded, probes.a);
@@ -1844,6 +1857,9 @@ fn probe_ambient(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: ve
 
 // Whether this frame is toon shaded.
 fn toon_on() -> bool {
+    @if(LEAN)
+    return false;
+    @if(!LEAN)
     return frame.toon.x > 0.5;
 }
 

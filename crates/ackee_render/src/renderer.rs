@@ -339,6 +339,9 @@ pub struct Material {
     /// frame's ([`CharacterUniforms`]), not the material's.
     built_wrinkles: [f32; 4],
     built_pupil: [f32; 4],
+    /// Whether the lean forward shader draws it as the whole one would ([`LeanPipelines`]): a
+    /// standard surface with no layers, scattering, relief or detail normal.
+    lean: bool,
 }
 
 impl Material {
@@ -1657,6 +1660,17 @@ impl PipelineKey {
         )
     }
 
+    /// Whether there is a lean pipeline for this key ([`LeanPipelines`]): an opaque or masked
+    /// lit template, unmorphed.
+    fn takes_lean(self) -> bool {
+        !self.morphing
+            && self.graph == 0
+            && matches!(
+                self.template,
+                MaterialTemplate::Lit | MaterialTemplate::Masked
+            )
+    }
+
     /// Whether the GPU-driven path can draw this key. Skinned meshes are posed rather than
     /// fetched, morphing ones carry a vertex buffer the arena knows nothing about, and
     /// transparent ones have to be drawn back to front. A mirrored draw takes the vertex
@@ -1967,6 +1981,9 @@ pub(crate) struct FrameSettings {
     opacity_micromaps: bool,
     /// Whether the forward pass tests against the pre-pass's depth ([`Renderer::set_depth_reuse`]).
     depth_reuse: bool,
+    /// Whether plain materials draw with the lean forward shader where it is built
+    /// ([`Renderer::set_lean_forward`]).
+    lean_forward: bool,
     /// Where the frame's pipeline comes from (ADR 0069): the graphics setting and the project,
     /// with the active camera's filled in as the frame is taken.
     pipeline: crate::deferred::PipelineChoice,
@@ -4414,6 +4431,8 @@ pub(crate) struct RenderFrame {
     /// Whether the forward pass may test against the pre-pass's depth
     /// ([`Renderer::set_depth_reuse`]).
     depth_reuse_on: bool,
+    /// [`Renderer::set_lean_forward`].
+    lean_forward: bool,
     /// The scalability settings the frame draws with ([`Renderer::set_scalability`]).
     scalability: crate::scalability::Scalability,
     shadow_light_layout: wgpu::BindGroupLayout,
@@ -5970,6 +5989,7 @@ impl Renderer {
             mega_geometry: true,
             opacity_micromaps: true,
             depth_reuse: false,
+            lean_forward: true,
             pipeline: crate::deferred::PipelineChoice {
                 project: crate::deferred::RenderPipeline::from_env(),
                 ..Default::default()
@@ -6118,6 +6138,7 @@ impl Renderer {
                 mega_geometry_on: true,
                 opacity_micromaps_on: true,
                 depth_reuse_on: false,
+                lean_forward: true,
                 scalability: Default::default(),
                 shadow_light_layout,
                 shadow_maps,
@@ -11096,6 +11117,10 @@ impl Renderer {
             ("meshlet reuse", &scene.meshlet_reuse),
             ("mesh shader", &scene.meshlet_tasks),
             ("mesh shader reuse", &scene.meshlet_tasks_reuse),
+            ("lean forward", &scene.lean.forward),
+            ("lean forward reuse", &scene.lean.forward_reuse),
+            ("lean meshlet", &scene.lean.meshlet),
+            ("lean meshlet reuse", &scene.lean.meshlet_reuse),
         ] {
             lines.extend(set.keys().map(|key| format!("{kind} {key:?}")));
         }
@@ -11755,6 +11780,14 @@ impl Renderer {
     /// pre-pass already took for the nearest surface there, is drawn rather than seen through.
     pub fn set_depth_reuse(&mut self, on: bool) {
         self.assets.settings.depth_reuse = on;
+    }
+
+    /// Whether plain materials draw with the lean forward shader, on the devices that build it
+    /// (Apple's); on by default. The picture is the same either way: for a test or a measurement
+    /// that compares the two.
+    #[doc(hidden)]
+    pub fn set_lean_forward(&mut self, on: bool) {
+        self.assets.settings.lean_forward = on;
     }
 
     /// Whether the forward pass tests against the pre-pass's depth
@@ -13765,9 +13798,16 @@ impl Renderer {
                 layout: &self.assets.material_layout,
                 entries: &entries,
             });
+        let lean = desc.graph.is_none()
+            && desc.surface_kind == crate::faces::SurfaceKind::Standard
+            && layer_flags == 0
+            && subsurface.is_none()
+            && template_uniform.surface[0] == 0.0
+            && template_uniform.surface[2] == 0.0;
         Material {
             bind_group,
             uniform,
+            lean,
             built_wrinkles: [
                 0.0,
                 0.0,
@@ -14035,6 +14075,7 @@ impl RenderFrame {
             scene_lists_clustered,
             mega_geometry,
             opacity_micromaps,
+            lean_forward,
             depth_reuse,
             pipeline,
             gbuffer_view,
@@ -14130,6 +14171,7 @@ impl RenderFrame {
         self.mega_geometry_on = mega_geometry;
         self.opacity_micromaps_on = opacity_micromaps;
         self.depth_reuse_on = depth_reuse;
+        self.lean_forward = lean_forward;
         self.scalability = scalability;
     }
 }
@@ -16728,6 +16770,12 @@ impl RenderFrame {
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        // Whether the frame has nothing the lean forward shader leaves out ([`LeanPipelines`]):
+        // what its every-frame flags say here, as the whole shader would read them.
+        let plain_frame = frame.toon[0] <= 0.5
+            && frame.debug[0] == 0
+            && frame.light_counts[2] == 0
+            && frame.surface[3] <= 0.0;
         // The mirror's view of the frame (planar.rs): the camera's uniform with the view
         // replaced by its mirror image, and everything that belongs to the camera's own
         // screen switched off, because none of it was made for this view.
@@ -19048,6 +19096,7 @@ impl RenderFrame {
         if let Some(probes) = self.probes.as_mut() {
             probes.prepare(&self.queue, camera_position, trace_probes);
         }
+        let lean_frame = plain_frame && !trace_probes && self.lean_forward;
         if let Some(reflection_probes) = self.reflection_probes.as_mut().filter(|_| voxelize) {
             // A ray may travel as far as the coarsest cascade reaches.
             let reach = self
@@ -21094,24 +21143,29 @@ impl RenderFrame {
                 }
                 let b = &forward_batches[i];
                 let (key, material, handle, skin, posed, morph) = b.key;
-                if current != Some(key) {
-                    let reused = key
-                        .reuse_key()
-                        .filter(|_| reuse)
-                        .and_then(|reused| scene.forward_reuse.get(&reused));
+                let drawn = materials.get(material).expect("filtered above");
+                let lean = lean_frame && drawn.lean && key.takes_lean();
+                let wanted = (key, lean);
+                if current != Some(wanted) {
+                    let reused = key.reuse_key().filter(|_| reuse);
+                    let lean = match reused {
+                        _ if !lean => None,
+                        Some(reused) => scene.lean.forward_reuse.get(&reused),
+                        None => scene.lean.forward.get(&key),
+                    };
+                    let reused = reused.and_then(|reused| scene.forward_reuse.get(&reused));
                     pass.set_pipeline(if overdraw {
                         scene.overdraw(key.skinned, key.morphing)
-                    } else if let Some(pipeline) = reused {
+                    } else if let Some(pipeline) = lean.or(reused) {
                         pipeline
                     } else {
                         &scene.forward[&key]
                     });
                     pass.set_bind_group(0, frame_bind_group, &[]);
-                    current = Some(key);
+                    current = Some(wanted);
                 }
                 let mesh = meshes.get(handle).expect("filtered above");
-                let material = materials.get(material).expect("filtered above");
-                pass.set_bind_group(1, &material.bind_group, &[]);
+                pass.set_bind_group(1, &drawn.bind_group, &[]);
                 let (offset, instance) = objects.locate(b.first);
                 pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
                 if !bind_draw_geometry(pass, handle, mesh, posed, arena) {
@@ -21186,22 +21240,30 @@ impl RenderFrame {
                         if meshlet_in_gbuffer.get(bucket).copied().unwrap_or(false) {
                             continue;
                         }
-                        let pipeline = match (tasks, key.reuse_key().filter(|_| depth_reuse)) {
+                        let drawn = materials.get(material).expect("filtered above");
+                        let reused = key.reuse_key().filter(|_| depth_reuse);
+                        // The lean one where there is one; the mesh-shader path has none.
+                        let lean = match reused {
+                            _ if tasks || !lean_frame || !drawn.lean => None,
+                            Some(reused) => scene.lean.meshlet_reuse.get(&reused),
+                            None => scene.lean.meshlet.get(&key),
+                        };
+                        let pipeline = lean.or(match (tasks, reused) {
                             (true, Some(reused)) => scene.meshlet_tasks_reuse.get(&reused),
                             (false, Some(reused)) => scene.meshlet_reuse.get(&reused),
                             (true, None) => scene.meshlet_tasks.get(&key),
                             (false, None) => scene.meshlet.get(&key),
-                        };
+                        });
                         let Some(pipeline) = pipeline else {
                             continue;
                         };
-                        if current != Some((key, tasks)) {
+                        let wanted = (key, tasks, lean.is_some());
+                        if current != Some(wanted) {
                             pass.set_pipeline(pipeline);
                             pass.set_bind_group(0, frame_bind_group, &[]);
-                            current = Some((key, tasks));
+                            current = Some(wanted);
                         }
-                        let material = materials.get(material).expect("filtered above");
-                        pass.set_bind_group(1, &material.bind_group, &[]);
+                        pass.set_bind_group(1, &drawn.bind_group, &[]);
                         // The same objects either way: a mesh shader reads them where a vertex
                         // shader would, and the layout says so.
                         let (offset, _) = objects.locate(0);
@@ -23994,6 +24056,9 @@ struct BuiltShaders {
     /// The GPU-driven meshlet shaders, built only where the device drives itself.
     meshlet_cull: Option<String>,
     meshlet_draw: Option<String>,
+    /// `forward.wgsl` and `meshlet_draw.wgsl` built with `LEAN` ([`LeanPipelines`]).
+    forward_lean: Option<String>,
+    meshlet_draw_lean: Option<String>,
     meshlet_hzb: Option<String>,
     meshlet_mesh: Option<String>,
     meshlet_motion: Option<String>,
@@ -24228,6 +24293,12 @@ impl BuiltShaders {
             meshlet_draw: caps
                 .gpu_driven
                 .then(|| sources.build("meshlet_draw.wgsl", defines))
+                .transpose()?,
+            forward_lean: lean_forward()
+                .then(|| sources.build("forward.wgsl", &with_defines(defines, &["LEAN"])))
+                .transpose()?,
+            meshlet_draw_lean: (lean_forward() && caps.gpu_driven)
+                .then(|| sources.build("meshlet_draw.wgsl", &with_defines(defines, &["LEAN"])))
                 .transpose()?,
             meshlet_hzb: caps
                 .gpu_driven
@@ -24811,6 +24882,25 @@ struct SceneLayouts<'a> {
     coloured_shadows: bool,
 }
 
+/// The forward pipelines built with `LEAN`: the same shading for a plain material
+/// ([`Material::lean`]) in a frame with no toon shading, decals, surface weather, dynamic probes
+/// or debug view, without the code for any of them. The picture is the whole shader's. An Apple
+/// GPU pays for a fragment shader's size in registers whether the code runs or not, and draws
+/// such a surface in half the time with it gone (docs/perf.md, *The forward pass on the
+/// iPhone*); elsewhere the sets are empty and the whole shader draws everything.
+#[derive(Default)]
+struct LeanPipelines {
+    forward: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    forward_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    meshlet: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    meshlet_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+}
+
+/// Whether the lean forward pipelines are built: on Apple's GPUs, unless `ACKEE_LEAN_FORWARD=off`.
+fn lean_forward() -> bool {
+    cfg!(target_vendor = "apple") && !ackee_core::cvar::forced_off("r.lean_forward")
+}
+
 struct ScenePipelines {
     /// Every combination of material template, skinning and double-sidedness.
     forward: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
@@ -24826,6 +24916,7 @@ struct ScenePipelines {
     forward_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     meshlet_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     meshlet_tasks_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    lean: LeanPipelines,
     /// The overdraw debug view: `[static, skinned]`, additive with no depth test.
     overdraw: [wgpu::RenderPipeline; 2],
     /// Shadow pipelines: `[opaque, masked, dithered]` × `[static, skinned]`, where dithered
@@ -25205,6 +25296,9 @@ enum SceneJob {
     /// A forward pipeline, and whether it is the depth-reuse permutation.
     Forward(PipelineKey, bool),
     Meshlet(PipelineKey, bool),
+    /// The same two, lean ([`LeanPipelines`]).
+    LeanForward(PipelineKey, bool),
+    LeanMeshlet(PipelineKey, bool),
     /// The mesh-shader one.
     Task(PipelineKey, bool),
     /// Whether skinned.
@@ -25353,6 +25447,16 @@ fn create_scene_pipelines(
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
         })
     });
+    let lean_module = |source: &Option<String>| {
+        source.as_ref().map(|source| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("ackee lean forward shader"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            })
+        })
+    };
+    let lean_shader = lean_module(&shaders.forward_lean);
+    let lean_meshlet_shader = lean_module(&shaders.meshlet_draw_lean);
     let meshlet_layout = layouts.meshlet.map(|meshlet| {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee meshlet layout"),
@@ -25370,7 +25474,7 @@ fn create_scene_pipelines(
     // written, and both faces are drawn because the pre-pass drew both. A masked material still
     // cuts its texels out, which the pre-pass cut out the same way: a texel in front of the depth
     // it left there would otherwise pass.
-    let forward_pipeline = |key: PipelineKey, reuse: bool| {
+    let forward_pipeline = |shader: &wgpu::ShaderModule, key: PipelineKey, reuse: bool| {
         let transparent = key.template == MaterialTemplate::Transparent;
         // A face is not a pipeline: `PipelineKey::all` builds these four and nothing else,
         // and a skin or eye material reaches the renderer as `Lit` or `Transparent` with a
@@ -25396,7 +25500,7 @@ fn create_scene_pipelines(
             label: Some("ackee forward pipeline"),
             layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &shader,
+                module: shader,
                 entry_point: Some(vertex_entry),
                 compilation_options: Default::default(),
                 buffers,
@@ -25409,7 +25513,7 @@ fn create_scene_pipelines(
             depth_stencil: Some(forward_depth(!transparent, reuse)),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some(fragment_entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -25430,9 +25534,8 @@ fn create_scene_pipelines(
     // The meshlet path draws the keys it can take and leaves the rest to the vertex path: a
     // skinned mesh is posed rather than fetched, and a transparent one has to be drawn back to
     // front, which a GPU that appends in whatever order its lanes finish cannot promise.
-    let meshlet_pipeline = |key: PipelineKey, reuse: bool| {
-        let (Some(shader), Some(layout)) = (meshlet_shader.as_ref(), meshlet_layout.as_ref())
-        else {
+    let meshlet_pipeline = |shader: Option<&wgpu::ShaderModule>, key: PipelineKey, reuse: bool| {
+        let (Some(shader), Some(layout)) = (shader, meshlet_layout.as_ref()) else {
             unreachable!("only asked for where the meshlet path is");
         };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -25750,6 +25853,28 @@ fn create_scene_pipelines(
             jobs.extend(meshlet_keys(reuse).map(|key| SceneJob::Task(key, reuse)));
         }
     }
+    if lean_shader.is_some() {
+        jobs.extend(
+            PipelineKey::all()
+                .filter(|key| key.takes_lean())
+                .flat_map(|key| {
+                    let reuse = (key.reuse_key() == Some(key)).then_some(true);
+                    [Some(false), reuse]
+                        .into_iter()
+                        .flatten()
+                        .map(move |reuse| SceneJob::LeanForward(key, reuse))
+                }),
+        );
+    }
+    if meshlets && lean_meshlet_shader.is_some() {
+        for reuse in [false, true] {
+            jobs.extend(
+                meshlet_keys(reuse)
+                    .filter(|key| key.takes_lean())
+                    .map(|key| SceneJob::LeanMeshlet(key, reuse)),
+            );
+        }
+    }
     jobs.extend([false, true].map(SceneJob::Overdraw));
     for mode in 0..3 {
         jobs.extend([false, true].map(|skinned| SceneJob::Shadow(mode, skinned)));
@@ -25758,8 +25883,15 @@ fn create_scene_pipelines(
         jobs.extend([false, true].map(SceneJob::Tint));
     }
     let build = |job: SceneJob| match job {
-        SceneJob::Forward(key, reuse) => forward_pipeline(key, reuse),
-        SceneJob::Meshlet(key, reuse) => meshlet_pipeline(key, reuse),
+        SceneJob::Forward(key, reuse) => forward_pipeline(&shader, key, reuse),
+        SceneJob::Meshlet(key, reuse) => meshlet_pipeline(meshlet_shader.as_ref(), key, reuse),
+        SceneJob::LeanForward(key, reuse) => {
+            let shader = lean_shader.as_ref().expect("asked for only where built");
+            forward_pipeline(shader, key, reuse)
+        }
+        SceneJob::LeanMeshlet(key, reuse) => {
+            meshlet_pipeline(lean_meshlet_shader.as_ref(), key, reuse)
+        }
         SceneJob::Task(key, reuse) => task_pipeline(key, reuse),
         SceneJob::Overdraw(skinned) => overdraw(skinned),
         SceneJob::Shadow(mode, skinned) => shadow(mode, skinned),
@@ -25772,6 +25904,7 @@ fn create_scene_pipelines(
     let mut meshlet_reuse = std::collections::HashMap::new();
     let mut meshlet_tasks = std::collections::HashMap::new();
     let mut meshlet_tasks_reuse = std::collections::HashMap::new();
+    let mut lean = LeanPipelines::default();
     let mut overdraw_pipelines = Vec::with_capacity(2);
     let mut shadow_pipelines = Vec::with_capacity(6);
     let mut tints = Vec::with_capacity(2);
@@ -25781,6 +25914,10 @@ fn create_scene_pipelines(
             SceneJob::Forward(key, true) => drop(forward_reuse.insert(key, pipeline)),
             SceneJob::Meshlet(key, false) => drop(meshlet.insert(key, pipeline)),
             SceneJob::Meshlet(key, true) => drop(meshlet_reuse.insert(key, pipeline)),
+            SceneJob::LeanForward(key, false) => drop(lean.forward.insert(key, pipeline)),
+            SceneJob::LeanForward(key, true) => drop(lean.forward_reuse.insert(key, pipeline)),
+            SceneJob::LeanMeshlet(key, false) => drop(lean.meshlet.insert(key, pipeline)),
+            SceneJob::LeanMeshlet(key, true) => drop(lean.meshlet_reuse.insert(key, pipeline)),
             SceneJob::Task(key, false) => drop(meshlet_tasks.insert(key, pipeline)),
             SceneJob::Task(key, true) => drop(meshlet_tasks_reuse.insert(key, pipeline)),
             SceneJob::Overdraw(_) => overdraw_pipelines.push(pipeline),
@@ -25802,6 +25939,7 @@ fn create_scene_pipelines(
         forward_reuse,
         meshlet_reuse,
         meshlet_tasks_reuse,
+        lean,
         overdraw: pair(&mut overdraw_pipelines.into_iter()),
         shadows: [
             pair(&mut shadow_pipelines),

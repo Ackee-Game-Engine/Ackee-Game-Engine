@@ -96,6 +96,9 @@ fn material_is_view_model() -> bool {
 
 // A number rather than a bit pattern, for the reason the layer flags are.
 fn surface_kind() -> u32 {
+    @if(LEAN)
+    return SURFACE_STANDARD;
+    @if(!LEAN)
     return u32(material.character.x + 0.5);
 }
 
@@ -113,6 +116,9 @@ const LAYER_TRANSFORM: u32 = 32u;
 const LAYER_DUAL_LOBE: u32 = 64u;
 
 fn material_layers() -> u32 {
+    @if(LEAN)
+    return 0u;
+    @if(!LEAN)
     return u32(material.transform_extra.z + 0.5);
 }
 
@@ -178,6 +184,9 @@ fn material_detail_scale() -> f32 {
 }
 
 fn material_detail_strength() -> f32 {
+    @if(LEAN)
+    return 0.0;
+    @if(!LEAN)
     return material.surface.z;
 }
 
@@ -207,7 +216,9 @@ fn parallax_uv(uv: vec2<f32>, view_tangent: vec3<f32>) -> vec2<f32> {
     // says it is, which is what every other tier difference in this renderer amounts to.
     @if(!TIER_FULL)
     return uv;
-    @if(TIER_FULL)
+    @if(TIER_FULL && LEAN)
+    let scale = 0.0;
+    @if(TIER_FULL && !LEAN)
     let scale = material_height_scale();
     @if(TIER_FULL)
     if scale <= 0.0 {
@@ -495,9 +506,9 @@ fn material_sheen(uv: vec2<f32>, uv1: vec2<f32>) -> vec4<f32> {
 // factor by a channel, so white is the factor on its own. The glass is still glass; what is
 // lost is glass that is thicker in one place than another.
 fn material_layer_map(uv: vec2<f32>, uv1: vec2<f32>) -> vec4<f32> {
-    @if(TIER_FULL)
+    @if(TIER_FULL && !LEAN)
     return material_map(layer_texture, MAP_LAYERS, uv, uv1);
-    @if(!TIER_FULL)
+    @if(!TIER_FULL || LEAN)
     return vec4<f32>(1.0, 1.0, 1.0, 1.0);
 }
 
@@ -577,6 +588,9 @@ fn material_scatter_albedo(uv: vec2<f32>, uv1: vec2<f32>) -> vec3<f32> {
 }
 
 fn material_scatters() -> bool {
+    @if(LEAN)
+    return false;
+    @if(!LEAN)
     return material.parameters.w != 0u;
 }
 
@@ -800,6 +814,8 @@ fn eye_pupil_warp(radius: f32) -> f32 {
 // shaded. The white around it still scatters, and cannot reach in past the limbus: the blur
 // counts a tap only where the profile matches, and inside the cornea there is none.
 fn material_subsurface_code_at(uv: vec2<f32>) -> f32 {
+    @if(LEAN)
+    return 0.0;
     let kind = surface_kind();
     if kind == SURFACE_EYE && eye_iris_coverage(uv) > 0.0 {
         return 0.0;

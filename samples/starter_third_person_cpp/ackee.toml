@@ -11,6 +11,10 @@ input = "../starter_assets/third_person.input.ron"
 [window]
 title = "Starter Courtyard (C++)"
 
+# Two thumbs on the screen: the phone is held sideways.
+[ios]
+orientation = "landscape"
+
 #: Packaged, the sample has to draw the frame it draws from loose files, byte for byte (`ackee
 #: parity`), and block compression is lossy, so it keeps its textures uncompressed. Lines that
 #: end in a `#:` note are the sample's own: a project made from the template leaves them behind

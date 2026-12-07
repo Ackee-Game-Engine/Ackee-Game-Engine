@@ -37,6 +37,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
   back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
   heat.
+- The third-person and top-down templates have on-screen controls on a phone or a tablet, and are
+  held sideways (Phase 100A27).
 - An iPhone holds 60 frames a second where it showed 40 (Phase 100A23): a window's image is taken
   once the frame is with the GPU.
 - Volumetric fog costs an M2 about 1 ms a frame where it cost 50 (Phase 100A23), with the same

@@ -15,6 +15,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use ackee_engine::device_link;
 use ackee_project::Project;
 use serde::Serialize;
 
@@ -532,6 +533,8 @@ pub struct RunOptions {
     /// `--push <file>`: files put in the game's `Documents` before it starts, under their own
     /// names: a replay it is to play.
     pub push: Vec<PathBuf>,
+    /// `--live` (Phase 100A21): files saved while it runs are sent to the game.
+    pub live: bool,
 }
 
 /// The engine's switches a run on a device hands the game when they are set here: its log,
@@ -732,6 +735,8 @@ pub fn run(project: &Project, options: &RunOptions) -> Result<(), String> {
     }
     let name = project.manifest.project.name.clone();
     let out = crate::package::default_dist(project).join(format!("{name}-ios"));
+    // From before the build, so a file saved during it is sent.
+    let live = options.live.then(|| LiveLink::new(project)).transpose()?;
     let build_id = crate::steampipe::new_build_id(project);
     println!("ackee: packaging for {}", sdk.rust_target());
     crate::write_ios_package(project, app.clone(), sdk, &out, &build_id)?;
@@ -756,16 +761,114 @@ pub fn run(project: &Project, options: &RunOptions) -> Result<(), String> {
     }
     push(&device, &app.bundle_id, &options.push)?;
     println!("ackee: launching {}; its log follows", app.bundle_id);
-    let game_env: Vec<(String, String)> = FORWARDED_ENV
+    let mut game_env: Vec<(String, String)> = FORWARDED_ENV
         .iter()
         .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
         .collect();
-    let (args, env) = launch_args(&device, &app.bundle_id, &options.game_args, &game_env);
-    let ran = stream(&args, &env);
+    let mut game_args = options.game_args.clone();
+    if let Some(live) = &live {
+        game_args.extend(live.game_args());
+        game_env.push((device_link::TOKEN_ENV.to_owned(), live.token.clone()));
+    }
+    let (args, env) = launch_args(&device, &app.bundle_id, &game_args, &game_env);
+    let ran = match live {
+        Some(live) => live.during(&device, || stream(&args, &env)),
+        None => stream(&args, &env),
+    };
     // What the game wrote comes back whether or not it ended well: a crash's trace is the one
     // most worth reading.
     let pulled = pull(&device, &app.bundle_id, &options.pull, &out);
     ran.and(pulled)
+}
+
+/// The live link of a run (Phase 100A21): the project's files, and how the game is reached.
+struct LiveLink {
+    files: device_link::FileSync,
+    project: PathBuf,
+    token: String,
+}
+
+impl LiveLink {
+    fn new(project: &Project) -> Result<Self, String> {
+        let content = device_link::SyncRoot {
+            directory: crate::package::game_files(project)?.root,
+            graph: None,
+        };
+        let graphs = project
+            .graph_modules()
+            .into_iter()
+            .map(|(name, directory)| device_link::SyncRoot {
+                directory,
+                graph: Some(name),
+            });
+        Ok(Self {
+            files: device_link::FileSync::new(std::iter::once(content).chain(graphs).collect()),
+            project: project.dir.clone(),
+            token: device_link::fresh_token(),
+        })
+    }
+
+    fn game_args(&self) -> [String; 2] {
+        ["--live-link".into(), device_link::DEFAULT_PORT.to_string()]
+    }
+
+    /// Keeps the game's files in step while `run` runs it.
+    fn during<T>(self, device: &AppleDevice, run: impl FnOnce() -> T) -> T {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let Self {
+            files,
+            project,
+            token,
+        } = self;
+        let endpoint = || {
+            let host = match device.kind {
+                Kind::Simulator => "127.0.0.1".to_owned(),
+                Kind::Device => tunnel_address(&device_details(device)?)?,
+            };
+            let endpoint = device_link::Endpoint {
+                device: device.name.clone(),
+                host,
+                port: device_link::DEFAULT_PORT,
+                token: token.clone(),
+            };
+            if let Err(error) = endpoint.write(&project) {
+                eprintln!("ackee: {error}");
+            }
+            Some(endpoint)
+        };
+        let ran = std::thread::scope(|scope| {
+            scope.spawn(|| files.run(endpoint, &stop, |line| println!("ackee: {line}")));
+            let ran = run();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            ran
+        });
+        device_link::Endpoint::remove(&project);
+        ran
+    }
+}
+
+/// What `devicectl` says of a device.
+fn device_details(device: &AppleDevice) -> Option<String> {
+    let file = std::env::temp_dir().join(format!("ackee_device_{}.json", std::process::id()));
+    let status = Command::new("xcrun")
+        .args(["devicectl", "device", "info", "details", "--device"])
+        .arg(&device.udid)
+        .arg("--json-output")
+        .arg(&file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let text = std::fs::read_to_string(&file).ok();
+    let _ = std::fs::remove_file(&file);
+    text.filter(|_| status.is_ok_and(|status| status.success()))
+}
+
+/// The address a device has in the tunnel Xcode's tools keep to it, by cable or over the
+/// network.
+pub fn tunnel_address(json: &str) -> Option<String> {
+    let root: serde_json::Value = serde_json::from_str(json).ok()?;
+    let address = root.pointer("/result/connectionProperties/tunnelIPAddress")?;
+    Some(address.as_str()?.to_owned()).filter(|address| !address.is_empty())
 }
 
 /// Builds the app, with Xcode's long output in a log file and only its errors on screen.
@@ -1076,6 +1179,16 @@ mod tests {
             pick(&twins, Some("iPhone (3)"))
                 .unwrap_err()
                 .contains("by its UDID")
+        );
+    }
+
+    #[test]
+    fn a_device_is_reached_through_xcodes_tunnel() {
+        let connected = r#"{"result":{"connectionProperties":{"tunnelIPAddress":"fd00::1"}}}"#;
+        assert_eq!(tunnel_address(connected).as_deref(), Some("fd00::1"));
+        assert_eq!(
+            tunnel_address(r#"{"result":{"connectionProperties":{}}}"#),
+            None
         );
     }
 

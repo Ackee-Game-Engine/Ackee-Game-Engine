@@ -11,6 +11,7 @@ use ackee_editor_core::PlayState;
 use ackee_editor_core::graph_debug::{GraphBreakpoint, GraphSection};
 use ackee_editor_core::picking::Ray;
 use ackee_engine::core::math::Vec3;
+use ackee_engine::device_link::{Client, Endpoint};
 use ackee_engine::ecs::Entity;
 use ackee_engine::game::GameReport;
 use ackee_engine::graph::NodeId;
@@ -333,6 +334,26 @@ pub const TOOLS: &[ToolDesc] = &[
         read_only: false,
         long_running: false,
     },
+    ToolDesc {
+        name: "game.device",
+        title: "The game on a device",
+        summary: "Points the live `game.*` tools at a game running on a phone or tablet.",
+        details: "Start the game with `ackee run --device --live`. While this is on, `game.state`, \
+                  `game.get_property`, `game.set_property`, `game.call_function`, `game.events`, \
+                  `game.pause` and `game.step` are about the game on the device rather than one \
+                  playing here; a saved asset or graph reaches it by itself. Properties are the \
+                  gameplay components' own.",
+        permission: Permission::Live,
+        params: &[Param::optional(
+            "on",
+            ParamType::Bool,
+            "Whether the tools are about the device's game; true by default",
+        )],
+        result: "the device's name and the entities in its game, each with its scene id, name and \
+                 gameplay components; or, turned off, nothing.",
+        read_only: false,
+        long_running: false,
+    },
     // ----- The graph debugger ------------------------------------------------------------
     ToolDesc {
         name: "graph.breakpoint",
@@ -461,6 +482,8 @@ pub struct LiveTools {
     /// Events gameplay has emitted since the last drain, and the names being watched.
     events: Arc<Mutex<Vec<ScriptEvent>>>,
     watching: Vec<String>,
+    /// The game on a device the `game.*` tools are about (`game.device`).
+    device: Option<Client>,
 }
 
 impl std::fmt::Debug for LiveTools {
@@ -477,9 +500,72 @@ impl LiveTools {
             session,
             events: Arc::new(Mutex::new(Vec::new())),
             watching: Vec::new(),
+            device: None,
         }
     }
+
+    fn link(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+        if !args.bool("on", true)? {
+            self.device = None;
+            return Ok(ToolOutput::json(json!({ "device": null })));
+        }
+        let endpoint = Endpoint::read(&self.session.borrow().project()?.dir)?;
+        let mut client = Client::connect(&endpoint)?;
+        let found = client
+            .request(&json!({ "op": "entities" }), &[])
+            .map_err(|error| ToolError::new(error.to_string()))?;
+        self.device = Some(client);
+        Ok(ToolOutput::json(json!({
+            "device": endpoint.device,
+            "entities": found["entities"],
+        })))
+    }
+
+    /// Asks the game on the device what `name` asks of one playing here. A link that has
+    /// dropped is made again, once.
+    fn ask_device(
+        &mut self,
+        desc: &'static ToolDesc,
+        args: &Args,
+    ) -> Result<ToolOutput, ToolError> {
+        let mut request = json!({ "op": desc.name.trim_start_matches("game.") });
+        for param in desc.params {
+            if let Some(value) = args.value(param.name)? {
+                request[param.name] = value.clone();
+            }
+        }
+        let mut answer = match &mut self.device {
+            Some(client) => client.request(&request, &[]),
+            None => return Err(ToolError::new("no device is linked")),
+        };
+        if matches!(&answer, Err(error) if error.lost) {
+            let mut client =
+                Client::connect(&Endpoint::read(&self.session.borrow().project()?.dir)?)?;
+            answer = client.request(&request, &[]);
+            self.device = Some(client);
+        }
+        let mut answer = answer.map_err(|error| ToolError::new(error.to_string()))?;
+        if let Some(fields) = answer.as_object_mut() {
+            fields.remove("ok");
+        }
+        // The report by itself, as the game playing here gives it.
+        Ok(ToolOutput::json(match answer.get_mut("report") {
+            Some(report) => report.take(),
+            None => answer,
+        }))
+    }
 }
+
+/// The `game.*` tools a game on a device answers.
+const ON_DEVICE: &[&str] = &[
+    "game.state",
+    "game.get_property",
+    "game.set_property",
+    "game.call_function",
+    "game.events",
+    "game.pause",
+    "game.step",
+];
 
 impl ToolSet for LiveTools {
     fn area(&self) -> &'static str {
@@ -496,6 +582,12 @@ impl ToolSet for LiveTools {
         args: &Args,
         _ctx: &CallCtx<'_>,
     ) -> Result<ToolOutput, ToolError> {
+        if desc.name == "game.device" {
+            return self.link(args);
+        }
+        if self.device.is_some() && ON_DEVICE.contains(&desc.name) {
+            return self.ask_device(desc, args);
+        }
         if desc.name == "game.events" {
             return self.events(args);
         }

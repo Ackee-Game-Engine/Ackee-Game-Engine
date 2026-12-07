@@ -57,6 +57,7 @@ pub mod frame_pacing;
 // Heat and battery in a running game (Phase 100A12); the web has no clock to step it by.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod device_counters;
+pub mod device_link;
 pub mod full_body_api;
 pub mod game;
 pub mod game_rules;
@@ -101,6 +102,7 @@ pub mod privacy_prompt;
 pub mod probe_keyframes;
 pub mod procedural;
 pub mod profile_stream;
+pub mod value_json;
 pub mod property_animation;
 pub mod reactivity_api;
 pub mod reflection_capture;

@@ -5090,7 +5090,7 @@ impl RenderAssetCache {
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    ackee_vfs::modified(path)
 }
 
 /// State of the asset watchers (see [`reload_changed_scene`] and

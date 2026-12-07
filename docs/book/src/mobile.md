@@ -72,6 +72,32 @@ ackee edit samples/blaster_rust --screenshot store-iphone.png --play 300 --devic
 ackee edit samples/blaster_rust --screenshot store-ipad.png --play 300 --device 3 --store
 ```
 
+## Live link: edits on the device
+
+```bash
+ackee run my_game --device --live
+```
+
+runs the game on the phone, tablet or Simulator and keeps it in step with the project. What you
+save shows there a second or two later, with no new build and no reinstall:
+
+- a scene (the level starts again), a material, a texture, a model or a UI layout;
+- a gameplay graph, with its components' state kept, as on a desktop.
+
+Rust and C++ modules are linked into an iOS app, which may load no others, so a change to one
+needs a new run. If the link drops (the cable, the Wi-Fi, the app in the background) it connects
+again by itself, and sends everything saved since the run began.
+
+Any editor will do, Ackee's or a text editor: what counts is the file being saved. It works by
+cable and over Wi-Fi, through the connection Xcode keeps to a paired device.
+
+An AI assistant's live tools can look at the device's game too: the MCP tool `game.device` points
+`game.state`, `game.set_property`, `game.call_function` and the others at it, so a value can be
+tuned on the phone while you hold it.
+
+The game takes nothing from anyone without the run's own token, which `ackee run` makes new each
+time, and listens only in a run started with `--live`.
+
 ## Motion, haptics and permissions
 
 `sensor(Sensor::Accelerometer)` and `sensor(Sensor::Gyroscope)` read the device's own motion

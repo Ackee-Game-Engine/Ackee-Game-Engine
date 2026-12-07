@@ -37,6 +37,10 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
   back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
   heat.
+- Live link to a phone or tablet (Phase 100A21): `ackee run --device --live` sends the scenes,
+  materials, textures, models and graphs you save to the running game, and the MCP tool
+  `game.device` points the live `game.*` tools at it. A Rust or C++ game's graph modules are now
+  in its iOS build.
 - Plain materials draw about twice as fast on Apple's GPUs (Phase 100A23): they take a smaller
   forward shader with the same picture, which brings an iPhone 14 from 38 to 60 frames a second
   on Mobile Mid. `ACKEE_LEAN_FORWARD=off` turns it off. The sun's shadow and the reflections are

@@ -69,8 +69,8 @@ pub fn pack_file_name(project: &Project) -> String {
 }
 
 /// The asset directory (the startup scene's directory), the scene and the input map.
-struct GameFiles {
-    root: PathBuf,
+pub(crate) struct GameFiles {
+    pub(crate) root: PathBuf,
     scene: PathBuf,
     input: Option<PathBuf>,
 }
@@ -91,7 +91,7 @@ pub fn game_file_names(project: &Project) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn game_files(project: &Project) -> Result<GameFiles, String> {
+pub(crate) fn game_files(project: &Project) -> Result<GameFiles, String> {
     let scene = project.scene_path().ok_or_else(|| {
         format!(
             "`{}` has no [game] scene; only scene-based games can be cooked and packaged",
@@ -426,12 +426,13 @@ pub(crate) fn package_ios_game(
     };
     let report = summary(&cook_to_file(&options, &pack)?, &pack);
     write_notices(out)?;
+    let graphs = copy_graph_modules(project, out)?;
     let config = game_file(
         project,
         GameParts {
             modules: Vec::new(),
             linked: vec![project.manifest.project.name.clone()],
-            graphs: Vec::new(),
+            graphs,
             packs: Vec::new(),
             scene,
             input,

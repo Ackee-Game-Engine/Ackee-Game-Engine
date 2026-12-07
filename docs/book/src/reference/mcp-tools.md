@@ -3208,6 +3208,20 @@ Permission: `live`
 
 Returns: the slot, how many entities were spawned, the save version it was written with, and `fell_back`: why the slot itself could not be used when its backup loaded instead (`null` otherwise).
 
+### `game.device`
+
+Points the live `game.*` tools at a game running on a phone or tablet.
+
+Start the game with `ackee run --device --live`. While this is on, `game.state`, `game.get_property`, `game.set_property`, `game.call_function`, `game.events`, `game.pause` and `game.step` are about the game on the device rather than one playing here; a saved asset or graph reaches it by itself. Properties are the gameplay components' own.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `on` | bool | optional | Whether the tools are about the device's game; true by default |
+
+Returns: the device's name and the entities in its game, each with its scene id, name and gameplay components; or, turned off, nothing.
+
 ## `graph`
 
 ### `graph.breakpoint`

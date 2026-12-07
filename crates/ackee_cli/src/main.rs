@@ -109,7 +109,7 @@ USAGE:
     ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
         Build, then run the project's scene in the dedicated server (no window), on the
         project's [net] port unless --listen says otherwise.
-    ackee run [project-dir] --device[=<name or UDID>] [--team ID] [--frames N]
+    ackee run [project-dir] --device[=<name or UDID>] [--live] [--team ID] [--frames N]
               [--push file]... [--pull file]... [-- game arguments]
         Run a development build on an iPhone, an iPad or the Simulator, through this Mac:
         package it, build it with Xcode, install it, launch it and stream its log here
@@ -117,7 +117,9 @@ USAGE:
         device, else the one booted simulator. A device build is signed by Xcode for
         --team, `[ios] team` or ACKEE_IOS_TEAM, with the account signed in to Xcode; a game
         with the `com.example.` bundle id gets a development one. --frames N ends it after
-        N frames. What follows `--` goes to the game (`-- --screenshot shot.png`); it runs
+        N frames. --live keeps the game in step with the project: a scene, material, texture,
+        model or graph saved here shows there in a second or two, with no new build.
+        What follows `--` goes to the game (`-- --screenshot shot.png`); it runs
         in its app's Documents: --push puts a file there first (a replay to play), and
         --pull copies a file it wrote there back to dist/<name>-ios/pulled/ once it ends.
         ACKEE_LOG, ACKEE_RENDER_TIER, ACKEE_GRAPHICS and the engine's other switches set
@@ -2546,7 +2548,11 @@ fn run_on_device(args: &[String], device: Option<String>) -> Result<(), String> 
         Some(at) => (&args[..at], &args[at + 1..]),
         None => (args, &[][..]),
     };
-    let parsed = parse(args, &[], &["--frames", "--team", "--pull", "--push"])?;
+    let parsed = parse(
+        args,
+        &["--live"],
+        &["--frames", "--team", "--pull", "--push"],
+    )?;
     let project = Project::load(&parsed.project_dir()?)?;
     let mut game_args = Vec::new();
     if let Some(frames) = parsed.value("--frames") {
@@ -2563,6 +2569,7 @@ fn run_on_device(args: &[String], device: Option<String>) -> Result<(), String> 
             team: parsed.value("--team").map(str::to_owned),
             game_args,
             pull: parsed.values("--pull"),
+            live: parsed.has("--live"),
             push: parsed
                 .values("--push")
                 .into_iter()

@@ -5133,7 +5133,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - a desktop cook is unchanged.
   - *Checked 2026-12-06:* `cargo test -p ackee_asset --test astc_cook` (every kind within its PSNR budget, byte-identical cooks, a desktop cook unchanged), the encoder's own tests, and `ackee_render`'s `astc_decode` on the M2's GPU with ASTC required. [ADR 0134](adr/0134-astc-in-the-cook.md).
 
-- [ ] **100A12 — Heat, pacing and resolution.** *(Was 101d's shared and iOS half; Android's is 100B8.)*
+- [x] **100A12 — Heat, pacing and resolution.** *(Was 101d's shared and iOS half; Android's is 100B8.)*
   - **Frame pacing** to the display through CADisplayLink on iOS and macOS.
   - **Thermal headroom** comes from iOS's and macOS's thermal state. It drives Phase 22's dynamic resolution and then the preset, through one controller that 100B8 feeds from Android's APIs.
   - **Battery:** a 30 fps mode and a "battery saver" preset.
@@ -5144,7 +5144,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - **Frame pacing** (`ackee_platform::display_link`, `ackee_engine::frame_pacing`). A limit below the display's rate starts each frame on a `CADisplayLink`'s tick: the link runs on its own thread, from the window's `NSView` on macOS 14 and later and from `CADisplayLink` on iOS, and is asked for the limit's rate through `preferredFrameRateRange`. The clock keeps the limit where the link cannot: no link, a hidden window, a limit that is not a whole number of ticks, or the driver's low latency mode.
     - **Even frames on screen.** On Metal each frame is presented to stay up the limit's interval less half a refresh (`presentDrawable:afterMinimumDuration:`, a wgpu-hal patch, third_party/PATCHES.md 11). On the M2 at 60 Hz, the link alone left 30 fps frames in pairs of one and three refreshes (79% even). With the minimum, 98.5% were even with the link and 100% with the clock. At 60 fps, 99.5% were one refresh each (`docs/perf.md`, *Frame pacing on the Mac*).
     - **Heat and battery** on macOS and iOS: the thermal state and Low Power Mode step the resolution ceiling and the frame rate down and back (`docs/book/src/mobile.md`).
-    - **Still to do:** 60 fps on the iPhone 14. Measured there with the handheld sample (2026-12-07): at 30 fps 95.2% of frames were shown for two refreshes; at 60 only 33.9% were shown for one, with the on-screen keyboard up for most of the run. The heat steps were checked there with `ACKEE_THERMAL_STATE=serious` (Mid to Low).
+    - *Checked 2026-12-07* on the iPhone 14 with the handheld sample: at 60 fps, 599 frames in the last ten seconds of a ten-minute run, one for each refresh (`docs/perf.md`, *The forward pass on the iPhone*); at 30 fps, 95.2% of frames were shown for two refreshes. The heat steps were checked there with `ACKEE_THERMAL_STATE=serious` (Mid to Low).
 
 - [x] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
   - Pipelines used by a level are recorded on a test run and compiled at load (wgpu's pipeline cache where the backend has one), so the first explosion does not hitch.

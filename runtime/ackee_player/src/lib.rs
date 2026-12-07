@@ -201,6 +201,9 @@ struct Args {
     profile: Option<PathBuf>,
     /// Serve the profiler's stream on this localhost port (Phase 47d).
     profile_port: Option<u16>,
+    /// `--live-link <port>` (Phase 100A21): files saved on the developer's machine are sent to the
+    /// running game, and it answers the editor's live tools.
+    live_link: Option<u16>,
     /// Wait for the profiler to attach before the first frame.
     profile_wait: bool,
     pack: Option<PathBuf>,
@@ -466,6 +469,13 @@ fn parse_args() -> Result<Args, String> {
                 args.profile_port = Some(
                     port.parse()
                         .map_err(|_| format!("--profile-port: `{port}` is not a port"))?,
+                );
+            }
+            "--live-link" => {
+                let port = value("--live-link")?;
+                args.live_link = Some(
+                    port.parse()
+                        .map_err(|_| format!("--live-link: `{port}` is not a port"))?,
                 );
             }
             "--pack" => args.pack = Some(value("--pack")?.into()),
@@ -1614,6 +1624,21 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     for module in &args.modules {
         app.load_module(module).map_err(|e| e.to_string())?;
     }
+    // The live link's files (Phase 100A21), before the graph modules load: they load the copies
+    // it can write to.
+    let live_files = match args.live_link {
+        // On a phone only a developer's tools can give the game an argument.
+        Some(_) if args.packaged && !cfg!(any(target_os = "ios", target_os = "android")) => {
+            return Err("a packaged game takes no live link".into());
+        }
+        Some(_) => {
+            let directory = std::env::temp_dir().join("ackee_live_link");
+            let files =
+                ackee_engine::device_link::LinkedFiles::prepare(&directory, None, &mut args.graphs);
+            Some(files.map_err(|e| format!("the live link's files: {e}"))?)
+        }
+        None => None,
+    };
     for (name, dir) in &args.graphs {
         app.load_graph_module(name, dir)
             .map_err(|e| e.to_string())?;
@@ -1657,6 +1682,27 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 Some(root) => in_content(root, scene),
                 None => normalize(scene)?,
             };
+            if let Some(files) = live_files {
+                let root = match &content {
+                    Some(root) => root.clone(),
+                    None => scene.parent().map(Path::to_owned).unwrap_or_default(),
+                };
+                // Over the packs: what the link sends is what the game reads.
+                vfs::mount_source(root, vfs::DirectorySource::new(&files.content));
+                let link = ackee_engine::device_link::DeviceLink::start(
+                    args.live_link.unwrap_or_default(),
+                    &std::env::var(ackee_engine::device_link::TOKEN_ENV).unwrap_or_default(),
+                    files,
+                    cfg!(target_abi = "sim")
+                        || !cfg!(any(target_os = "ios", target_os = "android")),
+                )?;
+                println!("live link on port {}", link.address().port());
+                app.world_mut().insert_resource(link);
+                app.add_system_to(
+                    ackee_engine::Stage::PreUpdate,
+                    ackee_engine::system(ackee_engine::device_link::serve),
+                );
+            }
             if !vfs::is_file(&scene) {
                 return Err(format!("scene `{}` not found", scene.display()));
             }
@@ -1696,7 +1742,8 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     },
                     input_map,
                     audio_output: !args.mute && !headless,
-                    hot_reload: args.hot_reload && !headless && content.is_none(),
+                    hot_reload: args.live_link.is_some()
+                        || (args.hot_reload && !headless && content.is_none()),
                     physics_layers,
                     net: args.net.clone(),
                 });

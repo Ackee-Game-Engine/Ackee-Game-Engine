@@ -194,6 +194,60 @@ fn events_are_watched_and_drained() {
     assert_eq!(ok(&result)["watching"], json!(["collected"]));
 }
 
+/// A game on a device, as the live tools see one (Phase 100A21): its end of the device link in
+/// a thread that runs its frames.
+#[test]
+fn the_game_tools_are_about_a_device_while_one_is_linked() {
+    use ackee_engine::device_link::{self, DeviceLink, LinkedFiles};
+    let (dir, _session, mut harness) = harness("live_device");
+    let message = failed(&harness.call("game.device", json!({})));
+    assert!(message.contains("--device --live"), "{message}");
+
+    let token = device_link::fresh_token();
+    let link = DeviceLink::start(0, &token, LinkedFiles::default(), true).expect("it listens");
+    device_link::Endpoint {
+        device: "a phone".into(),
+        host: "127.0.0.1".into(),
+        port: link.address().port(),
+        token,
+    }
+    .write(&dir)
+    .expect("the endpoint is written");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let game = std::thread::spawn(move || {
+        let mut world = ackee_engine::ecs::World::new();
+        world.insert_resource(ackee_engine::core::time::Time::default());
+        world.insert_resource(link);
+        while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
+            device_link::serve(&mut world);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    let result = harness.call("game.device", json!({}));
+    assert_eq!(ok(&result)["device"], "a phone");
+    assert_eq!(ok(&result)["entities"], json!([]));
+    // Nothing plays here, and the device answers.
+    let result = harness.call("game.state", json!({}));
+    assert!(ok(&result)["frames"].is_number(), "{result}");
+    let result = harness.call("game.pause", json!({}));
+    assert_eq!(ok(&result)["paused"], true);
+    let result = harness.call("game.step", json!({ "frames": 2 }));
+    assert_eq!(ok(&result)["stepping"], 2);
+    let message = failed(&harness.call(
+        "game.get_property",
+        json!({ "entity": 1, "component": "Door", "property": "open" }),
+    ));
+    assert!(message.contains("no entity"), "{message}");
+
+    harness.call("game.device", json!({ "on": false }));
+    let message = failed(&harness.call("game.state", json!({})));
+    assert!(message.contains("nothing is playing"), "{message}");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    game.join().expect("the game ends");
+}
+
 #[test]
 fn networked_play_is_configured() {
     let (_dir, _session, mut harness) = harness("live_net");
@@ -477,6 +531,7 @@ fn every_live_argument_is_read_by_its_handler() {
     harness.call("game.save", json!({ "slot": "test" }));
     harness.call("game.load", json!({ "slot": "test" }));
     harness.call("game.events", json!({ "subscribe": ["collected"] }));
+    harness.call("game.device", json!({ "on": false }));
     harness.call("editor.pause", json!({}));
     harness.call("editor.stop", json!({}));
     harness.call(

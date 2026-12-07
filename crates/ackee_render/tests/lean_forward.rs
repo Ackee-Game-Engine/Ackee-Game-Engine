@@ -15,7 +15,7 @@ use ackee_scene::Transform;
 
 /// Boxes of plain, metal, cut-out and lacquered materials on a floor, under a sun that casts
 /// their shadows through two cascades and a lamp.
-fn scene(renderer: &mut Renderer) -> World {
+fn scene(renderer: &mut Renderer, lamp: bool) -> World {
     let cube = renderer.upload_mesh(&MeshData::cube(1.0));
     let mut world = World::new();
     world.spawn_bundle((
@@ -29,15 +29,17 @@ fn scene(renderer: &mut Renderer) -> World {
             ..Default::default()
         },
     ));
-    world.spawn_bundle((
-        Transform::from_xyz(-2.0, 1.5, 2.0),
-        PointLight {
-            color: [0.2, 0.4, 1.0],
-            intensity: 20_000.0,
-            range: 8.0,
-            ..Default::default()
-        },
-    ));
+    if lamp {
+        world.spawn_bundle((
+            Transform::from_xyz(-2.0, 1.5, 2.0),
+            PointLight {
+                color: [0.2, 0.4, 1.0],
+                intensity: 20_000.0,
+                range: 8.0,
+                ..Default::default()
+            },
+        ));
+    }
     let mut place = |desc: MaterialDesc, at: Vec3, scale: Vec3| {
         let material = renderer.create_material(desc);
         world.spawn_bundle((
@@ -97,7 +99,8 @@ fn the_lean_shader_draws_what_the_whole_one_does() {
         }
         Err(error) => panic!("{error}"),
     };
-    let world = scene(&mut renderer);
+    // Without the lamp the frame is a bare one.
+    let worlds = [true, false].map(|lamp| scene(&mut renderer, lamp));
     for tier in [Tier::Full, Tier::Downlevel] {
         if renderer.set_tier(tier).is_err() {
             continue;
@@ -109,15 +112,17 @@ fn the_lean_shader_draws_what_the_whole_one_does() {
         ] {
             renderer.set_toon(toon);
             renderer.set_depth_reuse(reuse);
-            let [lean, whole] = [true, false].map(|on| {
-                renderer.set_lean_forward(on);
-                for _ in 0..8 {
-                    renderer.render_world(&world).expect("a frame");
-                }
-                renderer.read_pixels().expect("its pixels").rgba8
-            });
-            let worst = lean.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b)).max();
-            assert!(worst <= Some(1), "{name} on {tier:?}: {worst:?} apart");
+            for world in &worlds {
+                let [lean, whole] = [true, false].map(|on| {
+                    renderer.set_lean_forward(on);
+                    for _ in 0..8 {
+                        renderer.render_world(world).expect("a frame");
+                    }
+                    renderer.read_pixels().expect("its pixels").rgba8
+                });
+                let worst = lean.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(worst <= Some(1), "{name} on {tier:?}: {worst:?} apart");
+            }
         }
     }
 }

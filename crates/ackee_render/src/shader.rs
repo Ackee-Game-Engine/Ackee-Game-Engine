@@ -442,6 +442,7 @@ pub const FEATURE_SETS: &[&[&str]] = &[
     &["TIER_FULL", "RR_GUIDES"],
     &["TIER_FULL", "TEXTURE_FEEDBACK", "EARLY_FEEDBACK"],
     &["TIER_FULL", "LEAN"],
+    &["TIER_FULL", "LEAN", "BARE"],
     &["TIER_FULL", "FOG_COARSE"],
     &["TIER_DOWNLEVEL"],
     &["TIER_DOWNLEVEL", "LEAN"],

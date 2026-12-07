@@ -699,6 +699,8 @@ fn cascade_index(depth: f32) -> u32 {
 // binding at all. The two agree to within the map's own filtering, which is what makes the
 // tier split a matter of where the answer comes from rather than of what the answer is.
 fn cloud_shadow(world_position: vec3<f32>) -> f32 {
+    @if(BARE)
+    return 1.0;
     if frame.cloud_shadow.w <= 0.0 || !has_clouds(frame.cloud_slab) {
         return 1.0;
     }
@@ -1501,7 +1503,10 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
     }
     // A reflection probe stands in for the sky wherever one covers this point: indoors the
     // sky is the wrong answer, and a probe knows what the room looks like.
+    @if(!BARE)
     let probed = probe_reflection(position, reflect(-v, n), roughness);
+    @if(BARE)
+    let probed = vec4<f32>(0.0);
     if probed.a > 0.0 {
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
         reflected = mix(reflected, probed.rgb * (f0 * brdf.x + brdf.y), probed.a);
@@ -1513,8 +1518,12 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
     // The fallback chain, nearest answer first: what a ray of this frame actually found, then
     // what the screen can show, then the probes and the sky already folded into `reflected`.
     let traced = traced_reflection(reflected * occluded, frag_coord, n, v, roughness, f0);
+    @if(BARE)
+    return traced;
+    @if(!BARE)
     let on_screen = screen_reflection(traced, frag_coord, n, v, roughness, f0);
     // And in front of them all, for a surface lying in the frame's mirror: the scene itself.
+    @if(!BARE)
     return planar_reflection(on_screen, frag_coord, position, n, v, roughness, f0);
 }
 

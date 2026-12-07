@@ -64,8 +64,8 @@ pub const PASS_FEATURES: &[(&str, &[&str])] = &[
         ],
     ),
     ("fog.wgsl", &["FOG_COARSE"]),
-    ("forward.wgsl", &["DEFERRED", "LEAN"]),
-    ("meshlet_draw.wgsl", &["DEFERRED", "LEAN"]),
+    ("forward.wgsl", &["DEFERRED", "LEAN", "BARE"]),
+    ("meshlet_draw.wgsl", &["DEFERRED", "LEAN", "BARE"]),
     ("meshlet_mesh.wgsl", &["DEFERRED"]),
     ("meshlet_motion.wgsl", &["RR_GUIDES"]),
     ("motion.wgsl", &["RR_GUIDES", "OBJECT_IDS"]),
@@ -95,6 +95,9 @@ pub fn can_ask_for(features: &[&str]) -> bool {
         return false;
     }
     if (has("MEGA_GEOMETRY") || has("OPACITY_MICROMAPS")) && !has("RAY_QUERY") {
+        return false;
+    }
+    if has("BARE") && (!has("LEAN") || has("RAY_QUERY")) {
         return false;
     }
     // The lean forward shading is Metal's, which has neither of the two, nor is it the G-buffer's.

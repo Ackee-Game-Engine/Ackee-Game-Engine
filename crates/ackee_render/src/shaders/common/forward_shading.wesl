@@ -821,6 +821,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, shading_roughness, f0);
         }
     }
+    @if(!BARE)
     if frame.light_counts.y > 0u && !toon {
         let range = cluster_range(cluster_of(in.clip_position, in.world_position));
         // The same branch the directional lights took: a lamp or a panel has to see the

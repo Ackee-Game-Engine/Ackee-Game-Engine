@@ -11127,6 +11127,10 @@ impl Renderer {
             ("lean forward reuse", &scene.lean.forward_reuse),
             ("lean meshlet", &scene.lean.meshlet),
             ("lean meshlet reuse", &scene.lean.meshlet_reuse),
+            ("bare forward", &scene.bare.forward),
+            ("bare forward reuse", &scene.bare.forward_reuse),
+            ("bare meshlet", &scene.bare.meshlet),
+            ("bare meshlet reuse", &scene.bare.meshlet_reuse),
         ] {
             lines.extend(set.keys().map(|key| format!("{kind} {key:?}")));
         }
@@ -16789,6 +16793,13 @@ impl RenderFrame {
             && frame.debug[0] == 0
             && frame.light_counts[2] == 0
             && frame.surface[3] <= 0.0;
+        // And what the bare one leaves out besides: lamps, what reflects the scene, and the
+        // clouds' shadows.
+        let bare_lights = frame.light_counts[1] == 0
+            && frame.screen[3] <= 0.0
+            && frame.reflections[0] <= 0.0
+            && frame.planar_params[0] <= 0.0
+            && frame.cloud_shadow[3] <= 0.0;
         // The mirror's view of the frame (planar.rs): the camera's uniform with the view
         // replaced by its mirror image, and everything that belongs to the camera's own
         // screen switched off, because none of it was made for this view.
@@ -19110,6 +19121,12 @@ impl RenderFrame {
             probes.prepare(&self.queue, camera_position, trace_probes);
         }
         let lean_frame = plain_frame && !trace_probes && self.lean_forward;
+        let bare_frame = bare_lights
+            && self
+                .reflection_probes
+                .as_ref()
+                .is_none_or(|probes| probes.is_empty())
+            && content.reflection_probes.is_empty();
         if let Some(reflection_probes) = self.reflection_probes.as_mut().filter(|_| voxelize) {
             // A ray may travel as far as the coarsest cascade reaches.
             let reach = self
@@ -21182,10 +21199,11 @@ impl RenderFrame {
                 let wanted = (key, lean);
                 if current != Some(wanted) {
                     let reused = key.reuse_key().filter(|_| reuse);
+                    let set = scene.lean(bare_frame);
                     let lean = match reused {
                         _ if !lean => None,
-                        Some(reused) => scene.lean.forward_reuse.get(&reused),
-                        None => scene.lean.forward.get(&key),
+                        Some(reused) => set.forward_reuse.get(&reused),
+                        None => set.forward.get(&key),
                     };
                     let reused = reused.and_then(|reused| scene.forward_reuse.get(&reused));
                     pass.set_pipeline(if overdraw {
@@ -21277,10 +21295,11 @@ impl RenderFrame {
                         let drawn = materials.get(material).expect("filtered above");
                         let reused = key.reuse_key().filter(|_| depth_reuse);
                         // The lean one where there is one; the mesh-shader path has none.
+                        let set = scene.lean(bare_frame);
                         let lean = match reused {
                             _ if tasks || !lean_frame || !drawn.lean => None,
-                            Some(reused) => scene.lean.meshlet_reuse.get(&reused),
-                            None => scene.lean.meshlet.get(&key),
+                            Some(reused) => set.meshlet_reuse.get(&reused),
+                            None => set.meshlet.get(&key),
                         };
                         let pipeline = lean.or(match (tasks, reused) {
                             (true, Some(reused)) => scene.meshlet_tasks_reuse.get(&reused),
@@ -24132,9 +24151,10 @@ struct BuiltShaders {
     /// The GPU-driven meshlet shaders, built only where the device drives itself.
     meshlet_cull: Option<String>,
     meshlet_draw: Option<String>,
-    /// `forward.wgsl` and `meshlet_draw.wgsl` built with `LEAN` ([`LeanPipelines`]).
-    forward_lean: Option<String>,
-    meshlet_draw_lean: Option<String>,
+    /// `forward.wgsl` and `meshlet_draw.wgsl` built with `LEAN` ([`LeanPipelines`]), and with
+    /// `BARE` besides.
+    forward_lean: [Option<String>; 2],
+    meshlet_draw_lean: [Option<String>; 2],
     meshlet_hzb: Option<String>,
     meshlet_mesh: Option<String>,
     meshlet_motion: Option<String>,
@@ -24241,6 +24261,17 @@ impl BuiltShaders {
         // from them indirectly; a tier without all three draws the CPU field instead, and its
         // shaders are never built.
         let precipitation = caps.compute_shaders && caps.storage_buffers && caps.indirect_draws;
+        // Lean, and bare where there are no ray queries, whose shading always reflects.
+        let bare = !define_list.contains(&"RAY_QUERY");
+        let lean = |built: bool, name: &str| -> Result<[Option<String>; 2], ShaderError> {
+            let build = |extra: &[&'static str]| sources.build(name, &with_defines(defines, extra));
+            Ok([
+                built.then(|| build(&["LEAN"])).transpose()?,
+                (built && bare)
+                    .then(|| build(&["LEAN", "BARE"]))
+                    .transpose()?,
+            ])
+        };
         Ok(Self {
             forward: sources.build("forward.wgsl", defines)?,
             shadow: sources.build("shadow.wgsl", defines)?,
@@ -24373,12 +24404,8 @@ impl BuiltShaders {
                 .gpu_driven
                 .then(|| sources.build("meshlet_draw.wgsl", defines))
                 .transpose()?,
-            forward_lean: lean_forward()
-                .then(|| sources.build("forward.wgsl", &with_defines(defines, &["LEAN"])))
-                .transpose()?,
-            meshlet_draw_lean: (lean_forward() && caps.gpu_driven)
-                .then(|| sources.build("meshlet_draw.wgsl", &with_defines(defines, &["LEAN"])))
-                .transpose()?,
+            forward_lean: lean(lean_forward(), "forward.wgsl")?,
+            meshlet_draw_lean: lean(lean_forward() && caps.gpu_driven, "meshlet_draw.wgsl")?,
             meshlet_hzb: caps
                 .gpu_driven
                 .then(|| sources.build("hzb.wgsl", defines))
@@ -24996,6 +25023,9 @@ struct ScenePipelines {
     meshlet_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     meshlet_tasks_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     lean: LeanPipelines,
+    /// The same without the lamps, what reflects the scene, and the clouds' shadows (`BARE`),
+    /// for a frame that has none: a phone's, mostly. Empty where there are ray queries.
+    bare: LeanPipelines,
     /// The overdraw debug view: `[static, skinned]`, additive with no depth test.
     overdraw: [wgpu::RenderPipeline; 2],
     /// Shadow pipelines: `[opaque, masked, dithered]` × `[static, skinned]`, where dithered
@@ -25074,6 +25104,14 @@ impl MorphPipelineParts {
 }
 
 impl ScenePipelines {
+    /// The lean pipelines for a frame: the bare ones for a bare one, where they are built.
+    fn lean(&self, bare_frame: bool) -> &LeanPipelines {
+        match bare_frame && !self.bare.forward.is_empty() {
+            true => &self.bare,
+            false => &self.lean,
+        }
+    }
+
     fn shadow(&self, mode: u8, skinned: bool, morphing: bool) -> &wgpu::RenderPipeline {
         match morphing {
             true => self
@@ -25375,9 +25413,9 @@ enum SceneJob {
     /// A forward pipeline, and whether it is the depth-reuse permutation.
     Forward(PipelineKey, bool),
     Meshlet(PipelineKey, bool),
-    /// The same two, lean ([`LeanPipelines`]).
-    LeanForward(PipelineKey, bool),
-    LeanMeshlet(PipelineKey, bool),
+    /// The same two, lean ([`LeanPipelines`]): 0, or 1 for bare.
+    LeanForward(PipelineKey, bool, usize),
+    LeanMeshlet(PipelineKey, bool, usize),
     /// The mesh-shader one.
     Task(PipelineKey, bool),
     /// Whether skinned.
@@ -25534,8 +25572,8 @@ fn create_scene_pipelines(
             })
         })
     };
-    let lean_shader = lean_module(&shaders.forward_lean);
-    let lean_meshlet_shader = lean_module(&shaders.meshlet_draw_lean);
+    let lean_shaders = [0, 1].map(|bare| lean_module(&shaders.forward_lean[bare]));
+    let lean_meshlet_shaders = [0, 1].map(|bare| lean_module(&shaders.meshlet_draw_lean[bare]));
     let meshlet_layout = layouts.meshlet.map(|meshlet| {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee meshlet layout"),
@@ -25932,26 +25970,28 @@ fn create_scene_pipelines(
             jobs.extend(meshlet_keys(reuse).map(|key| SceneJob::Task(key, reuse)));
         }
     }
-    if lean_shader.is_some() {
-        jobs.extend(
-            PipelineKey::all()
-                .filter(|key| key.takes_lean())
-                .flat_map(|key| {
-                    let reuse = (key.reuse_key() == Some(key)).then_some(true);
-                    [Some(false), reuse]
-                        .into_iter()
-                        .flatten()
-                        .map(move |reuse| SceneJob::LeanForward(key, reuse))
-                }),
-        );
-    }
-    if meshlets && lean_meshlet_shader.is_some() {
-        for reuse in [false, true] {
+    for bare in [0, 1] {
+        if lean_shaders[bare].is_some() {
             jobs.extend(
-                meshlet_keys(reuse)
+                PipelineKey::all()
                     .filter(|key| key.takes_lean())
-                    .map(|key| SceneJob::LeanMeshlet(key, reuse)),
+                    .flat_map(|key| {
+                        let reuse = (key.reuse_key() == Some(key)).then_some(true);
+                        [Some(false), reuse]
+                            .into_iter()
+                            .flatten()
+                            .map(move |reuse| SceneJob::LeanForward(key, reuse, bare))
+                    }),
             );
+        }
+        if meshlets && lean_meshlet_shaders[bare].is_some() {
+            for reuse in [false, true] {
+                jobs.extend(
+                    meshlet_keys(reuse)
+                        .filter(|key| key.takes_lean())
+                        .map(|key| SceneJob::LeanMeshlet(key, reuse, bare)),
+                );
+            }
         }
     }
     jobs.extend([false, true].map(SceneJob::Overdraw));
@@ -25964,12 +26004,14 @@ fn create_scene_pipelines(
     let build = |job: SceneJob| match job {
         SceneJob::Forward(key, reuse) => forward_pipeline(&shader, key, reuse),
         SceneJob::Meshlet(key, reuse) => meshlet_pipeline(meshlet_shader.as_ref(), key, reuse),
-        SceneJob::LeanForward(key, reuse) => {
-            let shader = lean_shader.as_ref().expect("asked for only where built");
+        SceneJob::LeanForward(key, reuse, bare) => {
+            let shader = lean_shaders[bare]
+                .as_ref()
+                .expect("asked for only where built");
             forward_pipeline(shader, key, reuse)
         }
-        SceneJob::LeanMeshlet(key, reuse) => {
-            meshlet_pipeline(lean_meshlet_shader.as_ref(), key, reuse)
+        SceneJob::LeanMeshlet(key, reuse, bare) => {
+            meshlet_pipeline(lean_meshlet_shaders[bare].as_ref(), key, reuse)
         }
         SceneJob::Task(key, reuse) => task_pipeline(key, reuse),
         SceneJob::Overdraw(skinned) => overdraw(skinned),
@@ -25983,7 +26025,7 @@ fn create_scene_pipelines(
     let mut meshlet_reuse = std::collections::HashMap::new();
     let mut meshlet_tasks = std::collections::HashMap::new();
     let mut meshlet_tasks_reuse = std::collections::HashMap::new();
-    let mut lean = LeanPipelines::default();
+    let mut lean = [LeanPipelines::default(), LeanPipelines::default()];
     let mut overdraw_pipelines = Vec::with_capacity(2);
     let mut shadow_pipelines = Vec::with_capacity(6);
     let mut tints = Vec::with_capacity(2);
@@ -25993,10 +26035,22 @@ fn create_scene_pipelines(
             SceneJob::Forward(key, true) => drop(forward_reuse.insert(key, pipeline)),
             SceneJob::Meshlet(key, false) => drop(meshlet.insert(key, pipeline)),
             SceneJob::Meshlet(key, true) => drop(meshlet_reuse.insert(key, pipeline)),
-            SceneJob::LeanForward(key, false) => drop(lean.forward.insert(key, pipeline)),
-            SceneJob::LeanForward(key, true) => drop(lean.forward_reuse.insert(key, pipeline)),
-            SceneJob::LeanMeshlet(key, false) => drop(lean.meshlet.insert(key, pipeline)),
-            SceneJob::LeanMeshlet(key, true) => drop(lean.meshlet_reuse.insert(key, pipeline)),
+            SceneJob::LeanForward(key, reuse, bare) => {
+                let set = &mut lean[bare];
+                let set = match reuse {
+                    true => &mut set.forward_reuse,
+                    false => &mut set.forward,
+                };
+                set.insert(key, pipeline);
+            }
+            SceneJob::LeanMeshlet(key, reuse, bare) => {
+                let set = &mut lean[bare];
+                let set = match reuse {
+                    true => &mut set.meshlet_reuse,
+                    false => &mut set.meshlet,
+                };
+                set.insert(key, pipeline);
+            }
             SceneJob::Task(key, false) => drop(meshlet_tasks.insert(key, pipeline)),
             SceneJob::Task(key, true) => drop(meshlet_tasks_reuse.insert(key, pipeline)),
             SceneJob::Overdraw(_) => overdraw_pipelines.push(pipeline),
@@ -26011,6 +26065,7 @@ fn create_scene_pipelines(
         ]
     };
     let mut shadow_pipelines = shadow_pipelines.into_iter();
+    let [lean, bare] = lean;
     ScenePipelines {
         forward,
         meshlet,
@@ -26019,6 +26074,7 @@ fn create_scene_pipelines(
         meshlet_reuse,
         meshlet_tasks_reuse,
         lean,
+        bare,
         overdraw: pair(&mut overdraw_pipelines.into_iter()),
         shadows: [
             pair(&mut shadow_pipelines),

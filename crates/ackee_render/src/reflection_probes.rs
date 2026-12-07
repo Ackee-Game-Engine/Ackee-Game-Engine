@@ -360,6 +360,11 @@ impl ReflectionProbes {
         self.filter_pipeline = filter;
     }
 
+    /// Whether the shading finds no probe in any slot.
+    pub fn is_empty(&self) -> bool {
+        self.probes.is_empty()
+    }
+
     /// Takes a frame's probes and works out what to trace. A probe traces all six faces the
     /// first time it appears; after that one face of one probe is retraced a frame, and that
     /// probe refiltered, so the cost is flat however many probes a scene has.

@@ -5537,10 +5537,10 @@ run without the heat controller stepping the preset down.
 
 | Device | Sample, tier, preset | Budget | Measured |
 |---|---|---|---|
-| iPhone 14 (A15, 6 GB) | The platformer, Downlevel, Mobile Low | 16.67 ms (60 fps) | not yet (100A23) |
+| iPhone 14 (A15, 6 GB) | The platformer, Downlevel, Mobile Low | 16.67 ms (60 fps) | **met**: 598 frames in the last 10 s of ten minutes, nominal heat, 195 MB resident; the first frame 0.8 s after the start, and 10.8 s after the first start of a build |
 | iPad Pro 11-inch (M2, 8 GB) | The villa, Full, Mobile High | 33.3 ms (30 fps) | not yet (100A23) |
-| MacBook Pro (Apple silicon, 8 GB) | The villa at 1080p, Full, High | 16.67 ms (60 fps) | **missed**: 140.3 ms mean, 158.7 ms p99 on an M2 (below) |
-| MacBook Pro (Apple silicon, 8 GB) | Dynamic GI (Phase 13) at 1080p, its passes alone | 6 ms | **not measurable yet**; the whole frame is 57.1 ms on an M2 (below) |
+| MacBook Pro (Apple silicon, 8 GB) | The villa at 1080p, Full, High | 16.67 ms (60 fps) | **missed**: 41.8 ms mean, 42.6 ms p99 on an M2 (2026-12-07; 140.3 ms before the fog was fixed, below) |
+| MacBook Pro (Apple silicon, 8 GB) | Dynamic GI (Phase 13) at 1080p, its passes alone | 6 ms | **not measurable yet**; the whole frame is 33.7 ms on an M2 (2026-12-07; 57.1 ms before, below) |
 
 The frame budget is the whole frame at the preset's target rate, as the player's report
 counts it, with the render scale the preset starts at (0.75 on Mobile Low). The 6 ms is the
@@ -5667,6 +5667,25 @@ needs, so neither it nor a pass's time compares two builds that both hold 60.
 Ten minutes of it on Mobile Mid (36,000 frames) held 60: the last ten seconds showed 599 frames,
 with 451 MB resident of the 1.5 GB budget. The phone started warm (`fair`) and had cooled to
 `nominal` three minutes in, where it ended.
+
+### Forty frames a second on the iPhone (Phase 100A23)
+
+With the fog fixed (below), the two 3D starters both ran at exactly 41 frames a second on the
+iPhone 14, shown for one refresh and two by turns, though the GPU drew a frame in 15 ms and was
+idle for a third of the time, at its lowest clock (2026-12-07, Instruments). A window on iOS has three images,
+and one that is taken is held until the display has shown it and moved on. The renderer took
+each before it recorded the frame, so it was held through the CPU's work as well as the GPU's,
+and the next frame waited for an image with nothing on the GPU.
+
+On iOS the frame is now drawn into a texture of its own and submitted, and only then is an image
+taken and the frame copied into it (`ACKEE_LATE_ACQUIRE` turns it on or off). A frame with no
+lamps and nothing that reflects the scene also has a forward shader without the code for either
+(`BARE`, on top of `LEAN` below).
+
+| iPhone 14, Mobile Mid, frames shown in 10 s | As it was | With the fog fixed | Image taken late |
+|---|---|---|---|
+| `starter_third_person_rust` | 86 (8.8 fps) | 399 | **599** (60 fps) |
+| `starter_top_down_rust` (no fog) | 399 | 399 | **599** (60 fps) |
 
 ### Fog on Apple's GPUs (Phase 100A23)
 

@@ -62,7 +62,7 @@ scripts and CI are unchanged: `ACKEE_MESH_SHADERS=off` is `r.mesh_shaders=off`. 
 | `r.low_latency` | `ACKEE_LOW_LATENCY` | shipping |
 | `r.graphics` | `ACKEE_GRAPHICS` | shipping |
 | `r.dxc`, `r.dxc_cache`, `r.dxc_cache_dir` | `ACKEE_DXC`, `ACKEE_DXC_CACHE`, `ACKEE_DXC_CACHE_DIR` | shipping |
-| `r.ray_opaque_geometry`, `r.gpu_skinning`, `r.coarse_fog`, `r.lean_forward`, `r.parallel_pipelines` | `ACKEE_RAY_OPAQUE_GEOMETRY`, `ACKEE_GPU_SKINNING`, `ACKEE_COARSE_FOG`, `ACKEE_LEAN_FORWARD`, `ACKEE_PARALLEL_PIPELINES` | development |
+| `r.ray_opaque_geometry`, `r.gpu_skinning`, `r.coarse_fog`, `r.late_acquire`, `r.lean_forward`, `r.parallel_pipelines` | `ACKEE_RAY_OPAQUE_GEOMETRY`, `ACKEE_GPU_SKINNING`, `ACKEE_COARSE_FOG`, `ACKEE_LATE_ACQUIRE`, `ACKEE_LEAN_FORWARD`, `ACKEE_PARALLEL_PIPELINES` | development |
 | `r.voxel_rows`, `r.voxel_settle` | `ACKEE_VOXEL_ROWS`, `ACKEE_VOXEL_SETTLE` | development |
 | `r.shader_dir`, `r.backend_fail`, `r.dlss_splice`, `r.dlss_dir` | `ACKEE_SHADER_DIR`, `ACKEE_BACKEND_FAIL`, `ACKEE_DLSS_SPLICE`, `ACKEE_DLSS_DIR` | development |
 | `a.microphone` | `ACKEE_NO_MICROPHONE` (set at all: off) | shipping |

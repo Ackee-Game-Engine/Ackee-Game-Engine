@@ -4436,6 +4436,8 @@ pub(crate) struct RenderFrame {
     lean_forward: bool,
     /// The passes of the frame the tile audit last looked at, and what it has found.
     tile_audited: Vec<&'static str>,
+    /// What a window's frame is drawn into before its image is taken ([`Self::presents_late`]).
+    late_target: Option<(wgpu::Texture, wgpu::TextureView)>,
     tile_warnings: std::collections::BTreeSet<crate::graph::TileWarning>,
     /// The scalability settings the frame draws with ([`Renderer::set_scalability`]).
     scalability: crate::scalability::Scalability,
@@ -4944,6 +4946,10 @@ impl Renderer {
         config.desired_maximum_frame_latency = 2;
         // The startup splash copies its picture into the swapchain image.
         crate::splash::prepare(&mut config, &caps);
+        // So does a frame whose image is taken late.
+        if late_acquire() && caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+            config.usage |= wgpu::TextureUsages::COPY_DST;
+        }
         surface.configure(&device, &config);
         let surface = std::sync::Arc::new(surface);
         // The driver's low latency mode, where it was asked for and the window has one
@@ -6144,6 +6150,7 @@ impl Renderer {
                 depth_reuse_on: false,
                 lean_forward: true,
                 tile_audited: Vec::new(),
+                late_target: None,
                 tile_warnings: Default::default(),
                 scalability: Default::default(),
                 shadow_light_layout,
@@ -10522,6 +10529,75 @@ impl RenderFrame {
             }
             Target::Offscreen { .. } => Ok(None),
         }
+    }
+
+    /// Whether this frame is drawn into a texture of its own and copied into the window's image,
+    /// which is only taken once the frame is with the GPU (`r.late_acquire`; on an iPhone or an
+    /// iPad unless it says). Makes the texture.
+    ///
+    /// A window on iOS has three images, and one that is taken is held until the display has
+    /// shown it and moved on. Taken before the frame was drawn, each was held through the CPU's
+    /// work on it as well as the GPU's: the next frame waited for one with the GPU idle, and a
+    /// frame the GPU draws in 15 ms was shown forty times a second (docs/perf.md, *Forty frames
+    /// a second on the iPhone*).
+    fn presents_late(&mut self) -> bool {
+        let Target::Surface { config, .. } = &self.target else {
+            return false;
+        };
+        if !late_acquire()
+            || self.frame_generation.enabled()
+            || !config.usage.contains(wgpu::TextureUsages::COPY_DST)
+        {
+            self.late_target = None;
+            return false;
+        }
+        let (width, height, format) = (config.width, config.height, config.format);
+        let fits = self.late_target.as_ref().is_some_and(|(texture, _)| {
+            (texture.width(), texture.height(), texture.format()) == (width, height, format)
+        });
+        if !fits {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee window frame"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            self.late_target = Some((texture, view));
+        }
+        true
+    }
+
+    /// Takes the window's image for the frame just submitted, and copies the frame into it
+    /// ([`Self::presents_late`]); `None` where the window has none to give.
+    fn acquire_late(&mut self) -> Result<Option<Acquired>, RenderError> {
+        let Some(acquired) = self.acquire()? else {
+            return Ok(None);
+        };
+        if let Some((frame, _)) = &self.late_target
+            && frame.size() == acquired.texture().size()
+        {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("ackee window frame"),
+                });
+            encoder.copy_texture_to_texture(
+                frame.as_image_copy(),
+                acquired.texture().as_image_copy(),
+                frame.size(),
+            );
+            self.queue.submit([encoder.finish()]);
+        }
+        Ok(Some(acquired))
     }
 
     /// Presents an acquired texture whose commands are submitted, and notes it.
@@ -16021,8 +16097,11 @@ impl RenderFrame {
         // A render thread's generating window acquires after the frame is submitted, so the
         // real frame the presenter holds can be shown while this one is drawn (Phase 23).
         let late = self.late_generation();
+        // An iPhone's or an iPad's window does too, so the GPU has this frame's work while the
+        // display still holds every image.
+        let late_present = !late && self.presents_late();
         // Acquire the frame first so a skipped frame does no work.
-        let surface_texture = match self.presents() && !late {
+        let surface_texture = match self.presents() && !late && !late_present {
             true => match self.acquire()? {
                 Some(acquired) => Some(acquired),
                 None => return Ok(()),
@@ -19079,9 +19158,11 @@ impl RenderFrame {
             (_, _, Some(targets)) => targets.hudless_view(),
             (Target::Offscreen { view, .. }, _, None) => view,
             (Target::Surface { .. } | Target::Recording { .. }, Some(view), None) => view,
-            (Target::Surface { .. } | Target::Recording { .. }, None, None) => {
-                unreachable!("presented frames are acquired above")
-            }
+            (Target::Surface { .. } | Target::Recording { .. }, None, None) => self
+                .late_target
+                .as_ref()
+                .map(|(_, view)| view)
+                .expect("presented frames are acquired above, or drawn into this"),
         };
 
         let ui_images = std::mem::take(&mut content.ui_images);
@@ -22681,6 +22762,10 @@ impl RenderFrame {
             crate::low_latency::LatencyMarker::RenderSubmitEnd,
             self.latency_frame,
         );
+        let surface_texture = match late_present {
+            true => self.acquire_late()?,
+            false => surface_texture,
+        };
         let presented = match surface_texture {
             Some(texture) => {
                 let presented = self.present(texture, generated);
@@ -25000,6 +25085,17 @@ struct LeanPipelines {
     forward_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     meshlet: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     meshlet_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+}
+
+/// Whether a window's image is taken once its frame is with the GPU
+/// ([`RenderFrame::presents_late`]).
+fn late_acquire() -> bool {
+    use ackee_core::cvar::Switch;
+    match ackee_core::cvar::switch("r.late_acquire") {
+        Switch::On => true,
+        Switch::Off => false,
+        Switch::Auto => cfg!(target_os = "ios"),
+    }
 }
 
 /// Whether the lean forward pipelines are built: on Apple's GPUs, unless `ACKEE_LEAN_FORWARD=off`.

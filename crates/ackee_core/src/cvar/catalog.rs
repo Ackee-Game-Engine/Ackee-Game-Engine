@@ -98,6 +98,13 @@ pub const RENDERING: &[Def] = &[
     )
     .with_env(&[EnvAlias::value("ACKEE_COARSE_FOG")]),
     Def::switch(
+        "r.late_acquire",
+        "Takes the window's image once the frame is with the GPU, rather than before it is drawn, \
+         as an iPhone or an iPad does",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_LATE_ACQUIRE")]),
+    Def::switch(
         "r.lean_forward",
         "Draws plain materials with a smaller forward shader on Apple's GPUs; off draws them \
          with the whole one",

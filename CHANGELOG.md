@@ -37,6 +37,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
   back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
   heat.
+- An iPhone holds 60 frames a second where it showed 40 (Phase 100A23): a window's image is taken
+  once the frame is with the GPU.
 - Volumetric fog costs an M2 about 1 ms a frame where it cost 50 (Phase 100A23), with the same
   picture, and phones and tablets draw it on a smaller grid.
 - C++ games run on iPhone and iPad (Phase 100A27), from iOS 16.3, and C++ gameplay gives the

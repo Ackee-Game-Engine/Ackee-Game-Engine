@@ -294,8 +294,8 @@ namespace detail {
     }
     const float inv = 1.0f / length;
     const float half = angle * 0.5f;
-    const float s = std::sin(half);
-    return Quat{axis.x * inv * s, axis.y * inv * s, axis.z * inv * s, std::cos(half)};
+    const auto [s, c] = ackee::detail::sin_cos(half);
+    return Quat{axis.x * inv * s, axis.y * inv * s, axis.z * inv * s, c};
 }
 
 [[nodiscard]] inline Quat mul_quat(Quat a, Quat b) noexcept {

@@ -9,6 +9,25 @@
 
 namespace ackee {
 
+namespace detail {
+struct SinCos {
+    float sin;
+    float cos;
+};
+/// An angle's sine and cosine. Apple's libm rounds the pair it works out together differently, now
+/// and then, from the two worked out apart, and an optimized build turns the second into the first:
+/// asked for together, they are the same in every build, and the Rust SDK's.
+[[nodiscard]] inline SinCos sin_cos(float radians) noexcept {
+#if defined(__APPLE__)
+    SinCos out{};
+    ::__sincosf(radians, &out.sin, &out.cos);
+    return out;
+#else
+    return {std::sin(radians), std::cos(radians)};
+#endif
+}
+} // namespace detail
+
 struct Vec3 {
     float x = 0.0f;
     float y = 0.0f;
@@ -95,8 +114,8 @@ struct Quat {
     [[nodiscard]] static constexpr Quat identity() noexcept { return {}; }
     [[nodiscard]] static Quat from_axis_angle(Vec3 axis, float radians) noexcept {
         const Vec3 a = axis.normalized();
-        const float s = std::sin(radians * 0.5f);
-        return {a.x * s, a.y * s, a.z * s, std::cos(radians * 0.5f)};
+        const auto [s, c] = detail::sin_cos(radians * 0.5f);
+        return {a.x * s, a.y * s, a.z * s, c};
     }
     [[nodiscard]] static Quat from_rotation_x(float radians) noexcept { return from_axis_angle({1, 0, 0}, radians); }
     [[nodiscard]] static Quat from_rotation_y(float radians) noexcept { return from_axis_angle({0, 1, 0}, radians); }

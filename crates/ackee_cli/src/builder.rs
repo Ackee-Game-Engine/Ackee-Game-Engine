@@ -278,7 +278,11 @@ pub fn build_cpp_static_with(
                 .args(["-DCMAKE_BUILD_TYPE=Release", "-DACKEE_STATIC_MODULES=ON"])
                 .args(configure),
             "cmake configure",
-        )?;
+        )
+        .inspect_err(|_| {
+            // Left behind, it would be taken for a configured build the next time.
+            let _ = std::fs::remove_file(build_dir.join("CMakeCache.txt"));
+        })?;
     }
     run(
         Command::new("cmake").arg("--build").arg(build_dir).args([

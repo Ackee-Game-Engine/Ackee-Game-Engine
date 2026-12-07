@@ -37,6 +37,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
   back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
   heat.
+- C++ games run on iPhone and iPad (Phase 100A27), from iOS 16.3, and C++ gameplay gives the
+  Rust SDK's numbers to the last bit in debug and release builds on Apple's processors.
+  `ackee parity --device` runs both languages there and compares their reports.
 - In-app purchases (Phase 100A25): `request_products`, `buy_product`, `restore_purchases`,
   `finish_purchase` and `next_purchase_event` in Rust, C++ and graphs. `[ios] purchases = true`
   puts the App Store behind them; `ACKEE_TEST_STORE` puts a test store there on any platform.

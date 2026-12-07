@@ -23,6 +23,9 @@ use std::path::Path;
 
 use ackee_project::{IOS_MINIMUM, IosOrientation, Project};
 
+/// The oldest iOS a C++ game runs on.
+const IOS_MINIMUM_CPP: &str = "16.3";
+
 /// What the generated project says about the game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IosApp {
@@ -63,6 +66,14 @@ impl IosApp {
                  Ackee builds for"
             ));
         }
+        // The C++ SDK formats numbers with std::format, whose library half Apple ships from here
+        // on; whatever runs iOS 16.0 can be updated to it.
+        let minimum = match manifest.project.language {
+            ackee_project::Language::Cpp if version_below(&minimum, IOS_MINIMUM_CPP) => {
+                IOS_MINIMUM_CPP.to_owned()
+            }
+            _ => minimum,
+        };
         let permissions = manifest
             .permissions
             .reasons()

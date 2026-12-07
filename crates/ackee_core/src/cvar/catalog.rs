@@ -363,6 +363,13 @@ pub const ENGINE: &[Def] = &[
 
 /// The platform services.
 pub const PLATFORM: &[Def] = &[
+    Def::switch(
+        "platform.touch_device",
+        "Whether the machine is one a game is played on by touch, whose on-screen controls show \
+         before anything is touched: a phone or a tablet, unless this says",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_TOUCH_DEVICE")]),
     Def::new(
         "platform.fake_dlc",
         Kind::Text,

@@ -14,6 +14,10 @@ if(NOT TARGET ackee_sdk)
         # /bigobj: a module with many components and the whole SDK inline (the widget kit, UI
         # layouts) outgrows an object file's 65,279 sections.
         target_compile_options(ackee_sdk INTERFACE /Zc:__cplusplus /permissive- /utf-8 /bigobj)
+    else()
+        # No fused multiply-adds: gameplay keeps the Rust SDK's bits, in a debug build and a release
+        # one, on every processor (ARM's compilers fuse them by default).
+        target_compile_options(ackee_sdk INTERFACE -ffp-contract=off)
     endif()
 endif()
 

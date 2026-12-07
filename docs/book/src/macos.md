@@ -157,7 +157,7 @@ What the app says about itself comes from `ackee.toml`:
 bundle_id = "com.studio.blaster"   # com.example.<name> until set: no store accepts it
 version = "1.2.0"
 build = "42"
-deployment_target = "16.0"         # the default, and the oldest Ackee builds for
+deployment_target = "16.0"         # the default, and the oldest Ackee builds for (16.3 in C++)
 purchases = false                  # true for a game with in-app purchases
 orientation = "landscape"          # "any" (default), "portrait" or "landscape"
 team = "ABCDE12345"                # the Apple developer team Xcode signs with

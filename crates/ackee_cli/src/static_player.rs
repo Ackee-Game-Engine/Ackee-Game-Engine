@@ -103,6 +103,57 @@ fn entry(output: Output, name: &str, extern_init: &str, init: &str) -> String {
     }
 }
 
+/// A C++ module's library made again with its objects merged into one, in `out`. Its components
+/// register themselves from static initializers, which nothing refers to, and Xcode takes from
+/// the player's library only the objects something does: merged, the module's entry point brings
+/// them all. (A desktop's player is linked by rustc, which takes the library whole.)
+fn merge_objects(
+    name: &str,
+    library_dir: &Path,
+    out: &Path,
+    sdk: IosSdk,
+    minimum: &str,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create `{}`: {e}", out.display()))?;
+    let file = format!("lib{name}.a");
+    let object = out.join(format!("{name}.o"));
+    let library = out.join(&file);
+    let run = |command: &mut Command| -> Result<(), String> {
+        let output = command
+            .output()
+            .map_err(|e| format!("cannot run `xcrun`: {e}"))?;
+        match output.status.success() {
+            true => Ok(()),
+            false => Err(format!(
+                "cannot merge the module's objects: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+        }
+    };
+    run(Command::new("xcrun")
+        .args([
+            "--sdk",
+            sdk.xcode_name(),
+            "clang",
+            "-r",
+            "-nostdlib",
+            "-target",
+        ])
+        .arg(match sdk {
+            IosSdk::Device => format!("arm64-apple-ios{minimum}"),
+            IosSdk::Simulator => format!("arm64-apple-ios{minimum}-simulator"),
+        })
+        .args(["-Wl,-all_load", "-Wl,-keep_private_externs"])
+        .arg(library_dir.join(&file))
+        .arg("-o")
+        .arg(&object))?;
+    run(Command::new("xcrun")
+        .args(["libtool", "-static", "-o"])
+        .arg(&library)
+        .arg(&object))?;
+    Ok(out.to_owned())
+}
+
 fn build_output(project: &Project, output: Output) -> Result<(PathBuf, Vec<String>), String> {
     if project.manifest.project.language == Language::Graph {
         return Err("a graph project has no module to link in; package it without --static".into());
@@ -150,6 +201,8 @@ fn build_output(project: &Project, output: Output) -> Result<(PathBuf, Vec<Strin
                 Output::Executable => Vec::new(),
                 Output::IosLibrary(sdk, minimum) => vec![
                     "-DCMAKE_SYSTEM_NAME=iOS".into(),
+                    // The SDK is found where it is, not only inside Apple's.
+                    "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH".into(),
                     format!("-DCMAKE_OSX_SYSROOT={}", sdk.xcode_name()),
                     "-DCMAKE_OSX_ARCHITECTURES=arm64".into(),
                     format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={minimum}"),
@@ -157,6 +210,12 @@ fn build_output(project: &Project, output: Output) -> Result<(PathBuf, Vec<Strin
             };
             let library_dir =
                 builder::build_cpp_static_with(project, &dir.join("cmake"), &configure)?;
+            let library_dir = match output {
+                Output::Executable => library_dir,
+                Output::IosLibrary(sdk, minimum) => {
+                    merge_objects(name, &library_dir, &dir.join("merged"), sdk, minimum)?
+                }
+            };
             let extern_init = format!(
                 "use ackee_player::ffi::{{AckeeApi, AckeeModuleDesc}};\n\n\
                  unsafe extern \"C\" {{\n    \

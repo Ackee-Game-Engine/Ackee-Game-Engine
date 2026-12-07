@@ -6295,7 +6295,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 100B | Android builds (ADR 0133, planned) | Android: one static library, GameActivity, Gradle, signing, lifecycle, ARM parity. |
 | 100A/100B | Mobile rendering and the cook ([ADR 0134](adr/0134-astc-in-the-cook.md), ASTC; the rest planned) | Mobile presets, tile-friendly passes, ASTC/ETC2 in a pure-Rust cook, pacing and heat. |
 | 100A/100B | Touch and the phone as a platform ([ADR 0135](adr/0135-touch-and-the-phone.md)) | Touch, on-screen controls, safe areas, sensors, permissions. |
-| 100A/100B | The dev loop on a device (ADR 0136, planned) | Live link, Android native hot reload, on-device profiling. |
+| 100A/100B | The dev loop on a device ([ADR 0136](adr/0136-developing-on-a-device.md)) | Live link, Android native hot reload, on-device profiling. |
 | 100A | macOS, iOS and iPadOS (ADR 0137, planned) | The macOS runtime and `.app`, iOS and iPadOS through remote Mac builds (a small Mac as the reference), Metal verification, App Store rules. |
 | 100A/100B | Store readiness ([ADR 0138](adr/0138-store-readiness.md)) | Store shims, app assets, parity and budgets on devices. |
 | 106 | Motion from intent (ADR 0139, planned) | Intent prediction on the controller's model, self-preparing motion sets and coverage, adaptation for small sets, the Locomotion node, the open schema. |

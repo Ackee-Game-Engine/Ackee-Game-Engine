@@ -18,6 +18,17 @@ use ackee_scene::ui::{TextAlign, UI_HEIGHT, UiCanvas};
 /// Whether this is a phone or a tablet, where the controls show from the start.
 const TOUCH_DEVICE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
+/// Whether to show a touch player's controls from the start: on a phone or a tablet, unless
+/// `ACKEE_TOUCH_DEVICE` says (a desktop's frame compared with a phone's).
+fn touch_device() -> bool {
+    use ackee_core::cvar::Switch;
+    match ackee_core::cvar::switch("platform.touch_device") {
+        Switch::On => true,
+        Switch::Off => false,
+        Switch::Auto => TOUCH_DEVICE,
+    }
+}
+
 /// Puts the map's declared controls in force, or takes away any it does not declare.
 pub fn install(world: &mut World) {
     let layout = world
@@ -125,7 +136,7 @@ pub fn touch_controls_system(world: &mut World) {
     let Some(layout) = &controls.layout else {
         return;
     };
-    if !controls.visible(input.last_device(), TOUCH_DEVICE) {
+    if !controls.visible(input.last_device(), touch_device()) {
         return;
     }
     // While the player arranges them, the controls are drawn fully, so each can be seen.

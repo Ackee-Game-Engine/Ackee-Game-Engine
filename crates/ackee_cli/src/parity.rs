@@ -32,7 +32,7 @@ pub struct Options {
     pub only: Vec<String>,
     /// The pipeline every run draws with (`--pipeline`): `None` for each project's own.
     pub pipeline: Option<String>,
-    /// `--device[=<name or UDID>]` (Phase 100A2): each sample's Rust project drawn on an
+    /// `--device[=<name or UDID>]` (Phases 100A2, 100A27): each sample's projects run on an
     /// iPhone, an iPad or the Simulator and on this machine, within the tier's tolerance.
     pub device: Option<DeviceParity>,
 }
@@ -295,15 +295,14 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
 /// A sample's frame drawn on a device and on this machine (Phase 100A2), with the same tier:
 /// the Simulator draws the Downlevel tier, so this machine does too for it; a device draws
 /// Full where its GPU can, as this machine does. The device's replay, if the row has one, goes
-/// to its Documents first.
+/// to its Documents first. In each language, and with the game's report of the run, which is
+/// this machine's byte for byte (100A27).
 fn check_on_device(
     ackee: &Path,
     options: &Options,
     sample: &ParitySample,
     device: &DeviceParity,
 ) -> Vec<Check> {
-    let mut checks = Vec::new();
-    let dir = sample.project_dir(&options.samples, "rust");
     let picked = crate::device_run::list().and_then(|(devices, _)| {
         crate::device_run::pick(&devices, device.device.as_deref()).cloned()
     });
@@ -311,12 +310,35 @@ fn check_on_device(
         Ok(picked) => picked,
         Err(error) => return vec![("find the device".into(), Err(error))],
     };
+    sample
+        .languages()
+        .into_iter()
+        // A graph game has no module to link into an iOS build.
+        .filter(|&language| language != GRAPH)
+        .flat_map(|language| check_language(ackee, options, sample, device, &picked, language))
+        .collect()
+}
+
+/// [`check_on_device`] for one language's project.
+fn check_language(
+    ackee: &Path,
+    options: &Options,
+    sample: &ParitySample,
+    device: &DeviceParity,
+    picked: &crate::device_run::AppleDevice,
+    language: &str,
+) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let dir = sample.project_dir(&options.samples, language);
     let tier = match picked.kind {
         crate::device_run::Kind::Simulator => Some("downlevel"),
         crate::device_run::Kind::Device => None,
     };
-    let shot = format!("{}_device.png", sample.name);
-    let host_shot = options.out.join(format!("{}_host.png", sample.name));
+    let named = |suffix: &str| format!("{}_{language}_{suffix}", sample.name);
+    let (shot, report) = (named("device.png"), named("device.json"));
+    let host_shot = options.out.join(named("host.png"));
+    let host_report = options.out.join(named("host.json"));
+    let has_report = Project::load(&dir).is_ok_and(|p| p.manifest.game.is_some());
     let replay = sample.replay_path(&options.samples);
     let tiered = |command: &mut Command| {
         graphics(command, sample, options.pipeline.as_deref());
@@ -336,8 +358,13 @@ fn check_on_device(
     if let Some(replay) = &replay {
         host.arg("--replay").arg(replay);
     }
+    if has_report {
+        host.arg("--report").arg(&host_report);
+    }
     tiered(&mut host);
-    checks.push(("run here".to_owned(), status(&mut host)));
+    // With the on-screen controls a phone draws.
+    host.env("ACKEE_TOUCH_DEVICE", "on");
+    checks.push((format!("run {language} here"), status(&mut host)));
 
     let mut on_device = Command::new(ackee);
     on_device
@@ -345,6 +372,9 @@ fn check_on_device(
         .arg(&dir)
         .arg(format!("--device={}", picked.udid))
         .args(["--pull", &shot]);
+    if has_report {
+        on_device.args(["--pull", &report]);
+    }
     if let Some(team) = &device.team {
         on_device.args(["--team", team]);
     }
@@ -358,10 +388,13 @@ fn check_on_device(
     if let Some(name) = replay.as_ref().and_then(|replay| replay.file_name()) {
         on_device.arg("--replay").arg(name);
     }
+    if has_report {
+        on_device.args(["--report", &report]);
+    }
     tiered(&mut on_device);
     let ran = status(&mut on_device);
     let ran_ok = ran.is_ok();
-    checks.push((format!("run on {}", picked.name), ran));
+    checks.push((format!("run {language} on {}", picked.name), ran));
     if !ran_ok {
         return checks;
     }
@@ -370,12 +403,16 @@ fn check_on_device(
         crate::package::default_dist(&project)
             .join(format!("{}-ios", project.manifest.project.name))
             .join("pulled")
-            .join(&shot)
     });
-    let compared = pulled.and_then(|pulled| {
-        let kept = options.out.join(&shot);
+    // What the game wrote there, kept beside this machine's.
+    let keep = |file: &str| -> Result<PathBuf, String> {
+        let pulled = pulled.clone()?.join(file);
+        let kept = options.out.join(file);
         std::fs::copy(&pulled, &kept)
             .map_err(|e| format!("cannot copy `{}`: {e}", pulled.display()))?;
+        Ok(kept)
+    };
+    let compared = keep(&shot).and_then(|kept| {
         let load = |path: &Path| {
             ackee_engine::asset::load_image(path).map_err(|e| format!("`{}`: {e}", path.display()))
         };
@@ -396,11 +433,17 @@ fn check_on_device(
     });
     checks.push((
         format!(
-            "the frame matches this machine's{}",
+            "the {language} frame matches this machine's{}",
             tier.map_or(String::new(), |tier| format!(" ({tier} tier)"))
         ),
         compared,
     ));
+    if has_report {
+        checks.push((
+            format!("the {language} report matches this machine's"),
+            keep(&report).and_then(|kept| identical(&kept, &host_report)),
+        ));
+    }
     checks
 }
 

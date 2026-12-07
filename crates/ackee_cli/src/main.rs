@@ -329,10 +329,10 @@ USAGE:
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
     ackee parity [sample...] --device[=<name or UDID>] [--team ID]
-        Draw each sample's Rust project on an iPhone, an iPad or the Simulator and here,
-        with the same tier (the Simulator's is Downlevel), and check the device's frame is
-        within the tolerance of this machine's. Results go to <out> as <name>_device.png
-        and <name>_host.png.
+        Run each sample's Rust and C++ projects on an iPhone, an iPad or the Simulator and
+        here, with the same tier (the Simulator's is Downlevel), and check that the device's
+        frame is within the tolerance of this machine's and its report the same. Results go
+        to <out> as <name>_<language>_device and <name>_<language>_host, .png and .json.
     ackee mcp [--stdio] [project-dir] [--scene level.ron]
               [--allow read,edit,code,build,run,live,network] [--module built-module]...
         Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude

@@ -68,7 +68,7 @@ scripts and CI are unchanged: `ACKEE_MESH_SHADERS=off` is `r.mesh_shaders=off`. 
 | `a.microphone` | `ACKEE_NO_MICROPHONE` (set at all: off) | shipping |
 | `core.threads`, `core.log`, `core.locale` | `ACKEE_THREADS`, `ACKEE_LOG`, `ACKEE_LOCALE` | shipping |
 | `core.assets` | `ACKEE_ASSETS` | development |
-| `platform.fake_dlc` | `ACKEE_FAKE_DLC` | development |
+| `platform.fake_dlc`, `platform.test_store`, `platform.touch_device` | `ACKEE_FAKE_DLC`, `ACKEE_TEST_STORE`, `ACKEE_TOUCH_DEVICE` | development |
 | `tools.gpu_software` | `ACKEE_GPU_SOFTWARE`, `ACKEE_BAKE_SOFTWARE` | development |
 
 The variables of the test harness (`ACKEE_REQUIRE_GPU`, `ACKEE_TEST_OUTPUT`, `ACKEE_BLESS`,

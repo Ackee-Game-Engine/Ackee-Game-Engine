@@ -5566,7 +5566,7 @@ give it, the GPU's allocations included (on Apple silicon they are the same memo
 | The platformer's IPA | 200 MB | Above it the App Store asks before downloading over a phone's data. |
 | The villa's IPA, installed | 4 GB, the rest as on-demand resources | The App Store's limit for the app itself; `ackee package --chunk` (100A24) moves the rest to on-demand packs. |
 | The platformer's `.app`, notarized | 200 MB | The same game as the IPA; Metal shaders and the player are the same. **Met** at 75 MB, signed ad hoc and not yet notarized (below). |
-| An asset or graph edit, saved to shown on the iPhone | 2 s | Part A's "done" for the live link (100A21). |
+| An asset or graph edit, saved to shown on the iPhone | 2 s | Part A's "done" for the live link (100A21). **Met** at about 0.5 s: a saved level, iPhone 14, by cable. |
 
 ### Measured on the Mac (Phase 100A23)
 

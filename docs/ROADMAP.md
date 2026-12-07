@@ -5110,7 +5110,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - the device table picks the expected preset for listed GPUs.
   - *As built:* a phone or tablet starts on the device table's preset (`ackee_engine::mobile_profile`), a game's `devices.ron` in front; the iPhone 14 starts on Mid. `ackee_render`'s `mobile_presets` test holds a frame from each preset on Full and Downlevel to its reference.
 
-- [ ] **100A10 — Tile-friendly passes.** *(Was 101b.)*
+- [x] **100A10 — Tile-friendly passes.** *(Was 101b.)*
   - An audit of every pass's load and store operations:
     - clear or don't-care on load;
     - depth and transient attachments not stored;
@@ -5120,7 +5120,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - the render graph test fails on a pass that stores an unread attachment;
     - frames are unchanged on the desktop.
-  - *Built 2026-12-07:* every render pass is begun through `graph::BeginPass`, and a development build audits the frame each time its passes change (`RenderGraph::audit_tiles`): a warning for a frame texture stored that no later pass uses, loaded that nothing wrote, or drawn into without being declared. `PassContext::store` discards what no later pass uses: the scene depth and the pre-pass's, on a frame with no water, fog beams, effects or world UI. `tests/tile_passes.rs` draws the mobile presets on both tiers with no warning. *Still to do:* a figure from an Apple GPU.
+  - *Built 2026-12-07:* every render pass is begun through `graph::BeginPass`, and a development build audits the frame each time its passes change (`RenderGraph::audit_tiles`): a warning for a frame texture stored that no later pass uses, loaded that nothing wrote, or drawn into without being declared. `PassContext::store` discards what no later pass uses: the scene depth and the pre-pass's, on a frame with no water, fog beams, effects or world UI. `tests/tile_passes.rs` draws the mobile presets on both tiers with no warning. The iPhone 14's and the M2's passes are measured in `docs/perf.md` (*The forward pass on the iPhone*); what the discarded depth saves was not measured by itself.
 
 - [x] **100A11 — ASTC in the cook.** *(Was 101c's ASTC half; ETC2 is 100B7.)*
   - The cook encodes per target:
@@ -5223,7 +5223,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **ADR 0135.**
   - *Checked 2026-12-06:* the calls (`api_mobile`), Rust gameplay code reading touch and the phone and a frozen ABI 1.53 module still loading (`rust_modules`), and the same from C++ with the C++ tests required (`cpp_modules`). [ADR 0135](adr/0135-touch-and-the-phone.md). The permission calls answer granted on iOS until 100A19 has its iOS side.
 
-- [ ] **100A21 — Live link.** *(Was 103a.)*
+- [x] **100A21 — Live link.** *(Was 103a.)*
   - The editor connects to a development build on a phone or tablet over Wi-Fi or USB (through the Mac for Apple devices, `adb reverse` for Android in 100B11).
   - Asset changes, graph edits and tuning values stream to the device and hot-reload there.
   - The MCP live tools work against the device.
@@ -5231,6 +5231,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - an edited material and an edited graph take effect on the iOS simulator without a reinstall;
     - the link drops and reconnects cleanly.
+  - *Checked 2026-12-07:* `ackee run --device --live` (`ackee_engine::device_link`): the game listens and takes saved files over its pack from whoever has the run's token. On the Simulator an edited material and an edited gameplay graph took effect within 0.6 s of being saved, and a save made while the app was in the background arrived; on the iPhone 14, by cable, a saved level showed in about half a second. The reconnect and the token are `cargo test -p ackee_engine --lib device_link`; the MCP tools against a device (`game.device`) are `cargo test -p ackee_mcp --test live`.
 
 - [x] **100A22 — Profiling on the device.** *(Was 103c's shared and Apple half; Android's tools are 100B12.)*
   - Phase 85's traces (`.ackt`) captured on the device and opened in the editor.

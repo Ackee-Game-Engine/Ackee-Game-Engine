@@ -362,8 +362,9 @@ fn check_language(
         host.arg("--report").arg(&host_report);
     }
     tiered(&mut host);
-    // With the on-screen controls a phone draws.
-    host.env("ACKEE_TOUCH_DEVICE", "on");
+    // With the on-screen controls and the fog a phone draws.
+    host.env("ACKEE_TOUCH_DEVICE", "on")
+        .env("ACKEE_COARSE_FOG", "on");
     checks.push((format!("run {language} here"), status(&mut host)));
 
     let mut on_device = Command::new(ackee);

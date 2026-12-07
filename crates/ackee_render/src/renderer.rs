@@ -16264,7 +16264,7 @@ impl RenderFrame {
         };
         let (decal_margin, fog_margin) = (
             margin(None),
-            margin(Some((crate::fog::FROXELS.0, crate::fog::FROXELS.1))),
+            margin(Some((crate::fog::froxels().0, crate::fog::froxels().1))),
         );
         let kept_decals = match self.decals.as_mut() {
             Some(decals) if self.caps.tier == Tier::Full => {
@@ -24247,7 +24247,10 @@ impl BuiltShaders {
             cluster_bounds: sources.build("clustered/bounds.wgsl", defines)?,
             cluster_cull: sources.build("clustered/cull.wgsl", defines)?,
             contact_shadows: sources.build("contact_shadows.wgsl", defines)?,
-            fog: sources.build("fog.wgsl", defines)?,
+            fog: match crate::fog::coarse() {
+                true => sources.build("fog.wgsl", &with_defines(defines, &["FOG_COARSE"]))?,
+                false => sources.build("fog.wgsl", defines)?,
+            },
             atmosphere_transmittance: sources.build("atmosphere.wgsl", defines)?,
             atmosphere_multiscatter: sources.build(
                 "atmosphere.wgsl",

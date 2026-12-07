@@ -37,6 +37,28 @@ use crate::clustered::{CullLight, CullMargin};
 /// The froxel grid. A hundred and sixty by ninety is a quarter of a 640 x 360 image, which is
 /// as fine as fog needs to be, and sixty-four slices is one every few metres over its reach.
 pub const FROXELS: (u32, u32, u32) = (160, 90, 64);
+/// The grid on a phone or a tablet, an eighth of it: lighting the full one took an iPhone 14
+/// 102 ms of every frame (docs/perf.md, *Fog on Apple's GPUs*).
+pub const COARSE_FROXELS: (u32, u32, u32) = (80, 45, 32);
+
+/// Whether the fog's grid is the coarse one: on a phone or a tablet, unless `ACKEE_COARSE_FOG`
+/// says.
+pub fn coarse() -> bool {
+    use ackee_core::cvar::Switch;
+    match ackee_core::cvar::switch("r.coarse_fog") {
+        Switch::On => true,
+        Switch::Off => false,
+        Switch::Auto => cfg!(any(target_os = "ios", target_os = "android")),
+    }
+}
+
+/// The froxel grid this run's fog has.
+pub fn froxels() -> (u32, u32, u32) {
+    match coarse() {
+        true => COARSE_FROXELS,
+        false => FROXELS,
+    }
+}
 /// How far the froxels reach, in world units. Past this a surface takes the last slice, which
 /// is fully fogged -- and anything that far off should be.
 pub const FOG_DISTANCE: f32 = 200.0;
@@ -569,7 +591,11 @@ impl FogPipelines {
                 layout: Some(&layout(label, first, second)),
                 module: &module,
                 entry_point: Some(entry_point),
-                compilation_options: Default::default(),
+                compilation_options: match entry_point {
+                    "cs_resolve" => crate::shader::unzeroed_workgroup_memory(),
+                    // The beams' bins start at nothing.
+                    _ => Default::default(),
+                },
                 cache,
             })
         };
@@ -653,9 +679,9 @@ impl FogGpu {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
-                    width: FROXELS.0,
-                    height: FROXELS.1,
-                    depth_or_array_layers: FROXELS.2,
+                    width: froxels().0,
+                    height: froxels().1,
+                    depth_or_array_layers: froxels().2,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -1082,7 +1108,8 @@ impl FogGpu {
 
     /// Fills the froxels, blends them with last frame's and integrates them.
     pub fn record(&self, encoder: &mut wgpu::CommandEncoder, frame_bind_group: &wgpu::BindGroup) {
-        let groups = (FROXELS.0.div_ceil(8), FROXELS.1.div_ceil(8));
+        let grid = froxels();
+        let groups = (grid.0.div_ceil(8), grid.1.div_ceil(8));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee fog"),
             timestamp_writes: None,
@@ -1093,7 +1120,7 @@ impl FogGpu {
         pass.dispatch_workgroups(groups.0, groups.1, 1);
         pass.set_pipeline(&self.pipelines.resolve);
         pass.set_bind_group(1, &self.resolve_groups[self.parity], &[]);
-        pass.dispatch_workgroups(groups.0, groups.1, FROXELS.2.div_ceil(4));
+        pass.dispatch_workgroups(groups.0, groups.1, grid.2.div_ceil(4));
         pass.set_pipeline(&self.pipelines.integrate);
         pass.set_bind_group(0, &self.empty_group, &[]);
         pass.set_bind_group(1, &self.integrate_groups[self.parity], &[]);

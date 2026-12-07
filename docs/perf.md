@@ -5668,6 +5668,26 @@ Ten minutes of it on Mobile Mid (36,000 frames) held 60: the last ten seconds sh
 with 451 MB resident of the 1.5 GB budget. The phone started warm (`fair`) and had cooled to
 `nominal` three minutes in, where it ended.
 
+### Fog on Apple's GPUs (Phase 100A23)
+
+Found 2026-12-07 with `samples/starter_third_person_rust`, which ran at 8.8 frames a second on an
+iPhone 14: Instruments put 102 ms of each frame in the fog, 921,600 froxels of it, and 6.5 ms in
+the forward pass. Lighting the froxels was not the cost; the resolve after it was. It keeps a tile
+of 600 values in workgroup memory, which wgpu has zeroed first, and on Metal one thread of a group
+writes the zeroes while the other 255 wait. The resolve writes the whole tile before reading any
+of it, so it asks for no zeroes now, and neither do the dynamic probes' blend, the ocean's
+transform and the foliage's cull, which are the same shape. No picture changes.
+
+A phone or a tablet also has an eighth of the froxels (80 × 45 × 32), with one tap of the sun's
+shadow in each; `ACKEE_COARSE_FOG` turns that on or off anywhere.
+
+| M2, `mobile_presets`' scene, Mid, 2152×994 headless | Whole frame |
+|---|---|
+| No fog | 4.47 ms |
+| Fog, as it was | 54.76 ms |
+| Fog, not zeroed | **5.46 ms** |
+| Fog, not zeroed, a phone's grid | **4.48 ms** |
+
 ### Frame pacing on the Mac (Phase 100A12)
 
 The spinner (`samples/spinner_rust`) in a 1280 × 720 window under a frame rate limit, on the

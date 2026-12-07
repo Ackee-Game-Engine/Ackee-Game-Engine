@@ -442,6 +442,7 @@ pub const FEATURE_SETS: &[&[&str]] = &[
     &["TIER_FULL", "RR_GUIDES"],
     &["TIER_FULL", "TEXTURE_FEEDBACK", "EARLY_FEEDBACK"],
     &["TIER_FULL", "LEAN"],
+    &["TIER_FULL", "FOG_COARSE"],
     &["TIER_DOWNLEVEL"],
     &["TIER_DOWNLEVEL", "LEAN"],
     &["TIER_DOWNLEVEL", "DEPTH_PACKED"],
@@ -1033,6 +1034,17 @@ impl State<'_> {
         }
         self.stack.pop();
         Ok(())
+    }
+}
+
+/// The options of a compute stage that writes all of its workgroup memory before it reads any of
+/// it, and so needs none of it zeroed first. On Metal the zeroes are written by one thread of the
+/// group while the others wait: the fog's resolve took an M2 50 ms with them and under 1 ms
+/// without (docs/perf.md, *Fog on Apple's GPUs*).
+pub(crate) fn unzeroed_workgroup_memory() -> wgpu::PipelineCompilationOptions<'static> {
+    wgpu::PipelineCompilationOptions {
+        zero_initialize_workgroup_memory: false,
+        ..Default::default()
     }
 }
 

@@ -52,7 +52,7 @@ pub const CAPABILITY_FEATURES: &[&str] = &[
 /// The defines the renderer adds to the capability ones for a pass of its own, by shader: the
 /// atmosphere's four tables, the water's refraction, the wide software raster, the pre-pass's
 /// Ray Reconstruction guides and object ids, and the forward and meshlet passes for the deferred
-/// G-buffer and for plain materials on Apple's GPUs (`LEAN`). A graph material's builds (`MATERIAL_GRAPH`) are not here: they bring generated
+/// G-buffer and for plain materials on Apple's GPUs (`LEAN`), and a phone's fog. A graph material's builds (`MATERIAL_GRAPH`) are not here: they bring generated
 /// files of their own and always compile at run time.
 pub const PASS_FEATURES: &[(&str, &[&str])] = &[
     (
@@ -63,6 +63,7 @@ pub const PASS_FEATURES: &[(&str, &[&str])] = &[
             "ATMOSPHERE_SKY_VIEW",
         ],
     ),
+    ("fog.wgsl", &["FOG_COARSE"]),
     ("forward.wgsl", &["DEFERRED", "LEAN"]),
     ("meshlet_draw.wgsl", &["DEFERRED", "LEAN"]),
     ("meshlet_mesh.wgsl", &["DEFERRED"]),

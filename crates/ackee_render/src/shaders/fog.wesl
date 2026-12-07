@@ -61,7 +61,9 @@
 // same bits from the same inputs. So do the beams, whose samples sit where the pixel and the
 // frame counter put them and nowhere else.
 
-import package::common::lighting::{fog_volume, local_shadow, shadow_factor};
+import package::common::lighting::{fog_volume, local_shadow};
+@if(!FOG_COARSE) import package::common::lighting::shadow_factor;
+@if(FOG_COARSE) import package::common::lighting::hard_shadow_factor;
 import package::common::frame::{
     LIGHT_SPOT, LocalLight, cluster_light, cluster_of, cluster_range, frame, light_kind,
     local_light, local_shadow_maps, local_shadow_views, shadow_sampler
@@ -112,9 +114,13 @@ struct FogVolume {
 @group(1) @binding(0) var<uniform> fog: FogParams;
 @group(1) @binding(1) var<storage, read> fog_volumes: array<FogVolume>;
 
-const FROXELS_X: u32 = 160u;
-const FROXELS_Y: u32 = 90u;
-const FROXELS_Z: u32 = 64u;
+// FROXELS and COARSE_FROXELS in fog.rs.
+@if(!FOG_COARSE) const FROXELS_X: u32 = 160u;
+@if(!FOG_COARSE) const FROXELS_Y: u32 = 90u;
+@if(!FOG_COARSE) const FROXELS_Z: u32 = 64u;
+@if(FOG_COARSE) const FROXELS_X: u32 = 80u;
+@if(FOG_COARSE) const FROXELS_Y: u32 = 45u;
+@if(FOG_COARSE) const FROXELS_Z: u32 = 32u;
 
 // How far into the frustum a slice sits, from 0 at the camera to 1 at the fog's reach. Squared,
 // so the near slices -- which cover most of the screen and most of what the eye notices -- are
@@ -308,7 +314,11 @@ fn cs_scatter(@builtin(global_invocation_id) id: vec3<u32>) {
         // No normal to offset along or to slope-bias by: fog is not a surface. The normal
         // passed is the direction to the light, which offsets the sample towards it and so
         // never into the caster.
+        @if(!FOG_COARSE)
         let sunlight = shadow_factor(position, to_sun, 1.0, depth);
+        // A froxel is wider than any penumbra: one tap, where a surface's soft shadow is dozens.
+        @if(FOG_COARSE)
+        let sunlight = hard_shadow_factor(position, to_sun, depth);
         scattered += frame.light_color.rgb * sunlight * fog_phase(dot(view, to_sun), air.anisotropy);
         for (var i = 0u; i < frame.light_counts.x; i++) {
             let l = normalize(-frame.extra_directions[i].xyz);

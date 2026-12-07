@@ -92,6 +92,12 @@ pub const RENDERING: &[Def] = &[
     )
     .with_env(&[EnvAlias::value("ACKEE_GPU_SKINNING")]),
     Def::switch(
+        "r.coarse_fog",
+        "Lights the fog on an eighth of the grid, as a phone or a tablet does",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_COARSE_FOG")]),
+    Def::switch(
         "r.lean_forward",
         "Draws plain materials with a smaller forward shader on Apple's GPUs; off draws them \
          with the whole one",

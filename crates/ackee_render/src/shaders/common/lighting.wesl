@@ -723,6 +723,25 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, dep
     return cascade_factor(world_position, normal, n_dot_l, depth) * cloud_shadow(world_position);
 }
 
+// The same for the air on a phone (fog.wesl): one tap of the cascade, moved towards the light.
+fn hard_shadow_factor(world_position: vec3<f32>, to_light: vec3<f32>, depth: f32) -> f32 {
+    let count = u32(frame.shadow_params.y);
+    let cascade = cascade_index(depth);
+    if frame.shadow_params.x < 0.5 || cascade >= count {
+        return cloud_shadow(world_position);
+    }
+    let params = frame.cascade_params[cascade];
+    let at = world_position + to_light * params.y * CASCADE_LIFT;
+    let clip = frame.cascade_view_proj[cascade] * vec4<f32>(at, 1.0);
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0 {
+        return cloud_shadow(world_position);
+    }
+    let lit = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, i32(cascade), ndc.z - params.y / params.z);
+    return lit * cloud_shadow(world_position);
+}
+
 // How many texels of its cascade a surface is looked up away from itself, along its normal.
 const CASCADE_LIFT: f32 = 1.5;
 

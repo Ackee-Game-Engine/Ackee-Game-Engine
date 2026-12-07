@@ -5002,7 +5002,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - Retina scale factor, Cmd shortcuts in the editor, a native app menu.
   - C++ modules build with Apple clang (C++20 and C++23, modules off) and Homebrew LLVM 18 (modules on).
   - **Tests:** the Rust test suite on the Mac; a C++ and a Rust module hot-reload in a running player and keep their state as on Windows.
-  - *Still to do (audited 2026-12-06):* hot reload of a C++ and a Rust module in a running player on the Mac is not recorded (the script host's hot-reload tests pass there, and Apple clang's C++ modules ran all 68 `cpp_modules` tests on an M1, LLVM 18's with modules on not yet); the whole Rust suite on the Mac is not recorded (GitHub's macOS job runs the crates that need no GPU).
+  - *Still to do (audited 2026-12-06):* *(checked 2026-12-07 on the M2: the demo's Rust and C++ modules, rebuilt while it ran, reloaded in 0.30 s and 0.25 s with their 9 instances and 24 properties kept)* (Apple clang's C++ modules ran all 68 `cpp_modules` tests on an M1, LLVM 18's with modules on not yet); the whole Rust suite on the Mac is not recorded (GitHub's macOS job runs the crates that need no GPU).
 
 - [x] **100A2 — Metal.** *(Was 104c, with the Mac added.)*
   - wgpu's Metal backend is verified for both tiers' passes on Apple GPUs:

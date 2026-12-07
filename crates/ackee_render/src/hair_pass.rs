@@ -25,6 +25,7 @@
 //!   blended (McGuire and Bavoil, JCGT 2013).
 //! - **hair resolve**: those two over the lit frame, before the temporal filter and the lens.
 
+use crate::graph::BeginPass as _;
 use std::collections::HashMap;
 
 use crate::shared_pool::PoolSnapshot;
@@ -1555,7 +1556,7 @@ impl HairGpu {
             return;
         };
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee hair opacity depth"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: front,
@@ -1583,7 +1584,7 @@ impl HairGpu {
             // Without the opacity maps in the group: this pass is writing one of them.
             self.draw_strands(&mut pass, true, &self.plain_group);
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee hair opacity layers"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: layers,
@@ -1690,7 +1691,12 @@ impl HairGpu {
     }
 
     /// The strands, into the accumulation and revealage targets.
-    pub fn record_strands(&self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView) {
+    pub fn record_strands(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        depth: &wgpu::TextureView,
+        depth_store: wgpu::StoreOp,
+    ) {
         let (Some(pipeline), Some(accumulation), Some(revealage)) = (
             self.strand_oit.as_ref(),
             self.accumulation.as_ref(),
@@ -1709,7 +1715,7 @@ impl HairGpu {
                 },
             })
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee hair strands"),
             color_attachments: &[
                 clear(accumulation, wgpu::Color::TRANSPARENT),
@@ -1720,7 +1726,7 @@ impl HairGpu {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
+                    store: depth_store,
                 }),
                 stencil_ops: None,
             }),
@@ -1737,7 +1743,7 @@ impl HairGpu {
         let Some(group) = self.resolve_group.as_ref() else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee hair resolve"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: hdr,

@@ -19,6 +19,7 @@
 //! draw. That is what makes the two comparable — the same clusters, the same frame, two ways of
 //! turning them into pixels — and what `virtual_geometry.rs`'s test compares.
 
+use crate::graph::BeginPass as _;
 use bytemuck::{Pod, Zeroable};
 
 use ackee_core::math::Mat4;
@@ -466,7 +467,7 @@ impl VirtualSoftware {
         if frame.is_empty() {
             return;
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee virtual software merge"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: visibility,

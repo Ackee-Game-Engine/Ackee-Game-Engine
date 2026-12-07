@@ -17,6 +17,7 @@
 //! so nothing stalls, and adaptation is advanced by the frame's clamped delta so a replay
 //! settles on the same value every run.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
@@ -484,7 +485,7 @@ impl ExposureGpu {
                 let Some(pipeline) = &self.fragment else {
                     return;
                 };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ackee exposure"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &self.result_view,

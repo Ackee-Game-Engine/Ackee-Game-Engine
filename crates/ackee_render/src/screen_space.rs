@@ -23,6 +23,7 @@
 //!   were traced, a smooth surface's history is looked for where its reflection was as well as
 //!   where the surface was. Both tiers resolve the same way.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -2144,7 +2145,7 @@ fn fullscreen(
     pipeline: &wgpu::RenderPipeline,
     group: &wgpu::BindGroup,
 ) {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some("ackee screen-space pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,

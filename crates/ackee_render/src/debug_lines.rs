@@ -4,6 +4,7 @@
 //! Queue them with [`crate::Renderer::draw_debug_lines`] before rendering a frame; the queue
 //! is cleared once the frame is drawn. Both tiers draw them the same way.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use ackee_core::math::{Mat4, Vec3};
@@ -234,7 +235,7 @@ impl DebugLinesGpu {
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
     ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee debug lines"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

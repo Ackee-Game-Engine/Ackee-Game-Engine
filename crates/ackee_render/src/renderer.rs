@@ -1,6 +1,7 @@
 //! GPU device, render targets, resources, and the frame graph of shadow, forward,
 //! post-processing and UI passes.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use ackee_asset::{ColorSpace, CookedTexture, ImageData, MeshData, TextureData, TextureEncoding};
@@ -3840,7 +3841,7 @@ fn present_held_image(
             label: Some("ackee frame generation held frame"),
         });
     {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee frame generation held frame"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,
@@ -4433,6 +4434,9 @@ pub(crate) struct RenderFrame {
     depth_reuse_on: bool,
     /// [`Renderer::set_lean_forward`].
     lean_forward: bool,
+    /// The passes of the frame the tile audit last looked at, and what it has found.
+    tile_audited: Vec<&'static str>,
+    tile_warnings: std::collections::BTreeSet<crate::graph::TileWarning>,
     /// The scalability settings the frame draws with ([`Renderer::set_scalability`]).
     scalability: crate::scalability::Scalability,
     shadow_light_layout: wgpu::BindGroupLayout,
@@ -6139,6 +6143,8 @@ impl Renderer {
                 opacity_micromaps_on: true,
                 depth_reuse_on: false,
                 lean_forward: true,
+                tile_audited: Vec::new(),
+                tile_warnings: Default::default(),
                 scalability: Default::default(),
                 shadow_light_layout,
                 shadow_maps,
@@ -11780,6 +11786,13 @@ impl Renderer {
     /// pre-pass already took for the nearest surface there, is drawn rather than seen through.
     pub fn set_depth_reuse(&mut self, on: bool) {
         self.assets.settings.depth_reuse = on;
+    }
+
+    /// What the frames drawn so far load and store for nothing (Phase 100A10), in a development
+    /// build, which also logs it; empty in a release one.
+    #[doc(hidden)]
+    pub fn tile_warnings(&self) -> Vec<crate::graph::TileWarning> {
+        self.frame.sync().tile_warnings.iter().cloned().collect()
     }
 
     /// Whether plain materials draw with the lean forward shader, on the devices that build it
@@ -19825,7 +19838,7 @@ impl RenderFrame {
                 });
             }
             graph.add_pass("virtual resolve", &[seen], &[hdr], move |ctx| {
-                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ackee virtual resolve"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: ctx.view(hdr),
@@ -19876,7 +19889,7 @@ impl RenderFrame {
         let record_shadow_view = |encoder: &mut wgpu::CommandEncoder,
                                   index: usize,
                                   target: &wgpu::TextureView| {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee shadow view"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -20200,6 +20213,7 @@ impl RenderFrame {
                     mirror_colour,
                     mirror_depth,
                     Some(wgpu::Color::TRANSPARENT),
+                    wgpu::StoreOp::Discard,
                 );
                 let mut current = None;
                 for b in reflection_batches {
@@ -20281,7 +20295,7 @@ impl RenderFrame {
             let tint_target = graph.import("coloured shadows", tints);
             graph.add_pass("coloured shadows", &[], &[tint_target], move |ctx| {
                 for (cascade, casters) in tint_casters.iter().enumerate().take(layer_count) {
-                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee coloured shadow view"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &shadow_maps.tint_layers[cascade],
@@ -20422,8 +20436,14 @@ impl RenderFrame {
             let foliage_frame = &foliage_frame;
             let vat_frame = &vat_frame;
             let impostor_frame = &impostor_frame;
+            // The pre-pass's own depth buffer, which a frame that does not reuse it needs no longer
+            // than the passes that draw over it.
+            let pre_pass_depth = match depth_reuse {
+                true => depth,
+                false => graph.import_scratch("pre-pass depth", screen_space.depth_buffer_view()),
+            };
             let motion_reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
-            let mut motion_writes = vec![scene_depth, velocity, normals, scatter];
+            let mut motion_writes = vec![scene_depth, velocity, normals, scatter, pre_pass_depth];
             motion_writes.extend(guide_targets.into_iter().flatten());
             graph.add_pass(
                 "depth and motion",
@@ -20442,13 +20462,11 @@ impl RenderFrame {
                         })
                     };
                     let target = |view, clear| attachment(view, wgpu::LoadOp::Clear(clear));
-                    let depth_attachment = |load| {
+                    let last_store = ctx.store(pre_pass_depth);
+                    let depth_attachment = |load, store| {
                         Some(wgpu::RenderPassDepthStencilAttachment {
                             view: screen_space.depth_buffer_view(),
-                            depth_ops: Some(wgpu::Operations {
-                                load,
-                                store: wgpu::StoreOp::Store,
-                            }),
+                            depth_ops: Some(wgpu::Operations { load, store }),
                             stencil_ops: None,
                         })
                     };
@@ -20593,10 +20611,13 @@ impl RenderFrame {
                         target(ctx.view(scatter), wgpu::Color::WHITE),
                     ];
                     let Some([diffuse, f0, guide_depth]) = guide_targets else {
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee depth and motion"),
                             color_attachments: &usual,
-                            depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                            depth_stencil_attachment: depth_attachment(
+                                wgpu::LoadOp::Clear(1.0),
+                                last_store,
+                            ),
                             timestamp_writes: None,
                             occlusion_query_set: None,
                             multiview_mask: None,
@@ -20626,10 +20647,13 @@ impl RenderFrame {
                                 },
                             ),
                         ]);
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee depth and motion with ray reconstruction guides"),
                             color_attachments: &attachments,
-                            depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                            depth_stencil_attachment: depth_attachment(
+                                wgpu::LoadOp::Clear(1.0),
+                                wgpu::StoreOp::Store,
+                            ),
                             timestamp_writes: None,
                             occlusion_query_set: None,
                             multiview_mask: None,
@@ -20638,10 +20662,10 @@ impl RenderFrame {
                     }
                     let keep = [velocity, scene_depth, normals, scatter]
                         .map(|id| attachment(ctx.view(id), wgpu::LoadOp::Load));
-                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee depth and motion"),
                         color_attachments: &keep,
-                        depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Load),
+                        depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Load, last_store),
                         timestamp_writes: None,
                         occlusion_query_set: None,
                         multiview_mask: None,
@@ -20660,7 +20684,7 @@ impl RenderFrame {
                 graph.add_pass(
                     "hair depth and motion",
                     &reads,
-                    &[scene_depth, velocity, normals, scatter],
+                    &[scene_depth, velocity, normals, scatter, pre_pass_depth],
                     move |ctx| {
                         let keep = |view| {
                             Some(wgpu::RenderPassColorAttachment {
@@ -20673,7 +20697,7 @@ impl RenderFrame {
                                 },
                             })
                         };
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee hair depth and motion"),
                             color_attachments: &[
                                 keep(ctx.view(velocity)),
@@ -20686,7 +20710,7 @@ impl RenderFrame {
                                     view: screen_space.depth_buffer_view(),
                                     depth_ops: Some(wgpu::Operations {
                                         load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                        store: ctx.store(pre_pass_depth),
                                     }),
                                     stencil_ops: None,
                                 },
@@ -20707,96 +20731,105 @@ impl RenderFrame {
             {
                 let ids = graph.import("object ids", ids_view);
                 let id_batches = &forward_batches;
-                graph.add_pass("object ids", &[scene_depth, velocity], &[ids], move |ctx| {
-                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("ackee object ids"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: ctx.view(ids),
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: screen_space.depth_buffer_view(),
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    for (i, b) in id_batches.iter().enumerate() {
-                        let (key, material, handle, skin, posed, morph) = b.key;
-                        if key.template == MaterialTemplate::Transparent {
-                            continue;
-                        }
-                        let masked = key.template == MaterialTemplate::Masked;
-                        let path = match (key.skinned, key.morphing, posed.is_some()) {
-                            (true, true, _) => crate::screen_space::MotionPath::MorphSkinned,
-                            (false, true, _) => crate::screen_space::MotionPath::Morphed,
-                            (true, false, _) => crate::screen_space::MotionPath::Skinned,
-                            (false, false, true) => crate::screen_space::MotionPath::Posed,
-                            (false, false, false) => crate::screen_space::MotionPath::Static,
-                        };
-                        let Some(pipeline) = screen_space.object_id_pipeline(masked, path) else {
-                            continue;
-                        };
-                        pass.set_pipeline(pipeline);
-                        pass.set_bind_group(0, &screen_space.view_group, &[]);
-                        let material = materials.get(material).expect("filtered above");
-                        pass.set_bind_group(1, &material.bind_group, &[]);
-                        let (group, offsets, instance) =
-                            screen_space.object_group(objects, b.first);
-                        pass.set_bind_group(2, group, &offsets);
-                        let mesh = meshes.get(handle).expect("filtered above");
-                        if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
-                            continue;
-                        }
-                        if let Some(skin) = skin.filter(|_| !key.morphing) {
-                            pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
-                            let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
-                            pass.set_vertex_buffer(1, skin_buffer.slice(..));
-                        }
-                        if let (true, Some(group), Some(morph), Some(table)) = (
-                            key.morphing,
-                            screen_space.morph_group(handle.to_bits(), key.skinned),
-                            morph,
-                            mesh.vertex_morphs.as_ref(),
-                        ) {
-                            match (key.skinned, skin) {
-                                (true, Some(skin)) => {
-                                    pass.set_bind_group(3, group, &[skin, skin, morph, morph]);
+                graph.add_pass(
+                    "object ids",
+                    &[scene_depth, velocity, pre_pass_depth],
+                    &[ids],
+                    move |ctx| {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("ackee object ids"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: ctx.view(ids),
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: screen_space.depth_buffer_view(),
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: ctx.store(pre_pass_depth),
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        for (i, b) in id_batches.iter().enumerate() {
+                            let (key, material, handle, skin, posed, morph) = b.key;
+                            if key.template == MaterialTemplate::Transparent {
+                                continue;
+                            }
+                            let masked = key.template == MaterialTemplate::Masked;
+                            let path = match (key.skinned, key.morphing, posed.is_some()) {
+                                (true, true, _) => crate::screen_space::MotionPath::MorphSkinned,
+                                (false, true, _) => crate::screen_space::MotionPath::Morphed,
+                                (true, false, _) => crate::screen_space::MotionPath::Skinned,
+                                (false, false, true) => crate::screen_space::MotionPath::Posed,
+                                (false, false, false) => crate::screen_space::MotionPath::Static,
+                            };
+                            let Some(pipeline) = screen_space.object_id_pipeline(masked, path)
+                            else {
+                                continue;
+                            };
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, &screen_space.view_group, &[]);
+                            let material = materials.get(material).expect("filtered above");
+                            pass.set_bind_group(1, &material.bind_group, &[]);
+                            let (group, offsets, instance) =
+                                screen_space.object_group(objects, b.first);
+                            pass.set_bind_group(2, group, &offsets);
+                            let mesh = meshes.get(handle).expect("filtered above");
+                            if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                                continue;
+                            }
+                            if let Some(skin) = skin.filter(|_| !key.morphing) {
+                                pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
+                                let skin_buffer =
+                                    mesh.skin_buffer.as_ref().expect("filtered above");
+                                pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                            }
+                            if let (true, Some(group), Some(morph), Some(table)) = (
+                                key.morphing,
+                                screen_space.morph_group(handle.to_bits(), key.skinned),
+                                morph,
+                                mesh.vertex_morphs.as_ref(),
+                            ) {
+                                match (key.skinned, skin) {
+                                    (true, Some(skin)) => {
+                                        pass.set_bind_group(3, group, &[skin, skin, morph, morph]);
+                                    }
+                                    _ => pass.set_bind_group(3, group, &[morph, morph]),
                                 }
-                                _ => pass.set_bind_group(3, group, &[morph, morph]),
+                                if key.skinned
+                                    && let Some(buffer) = mesh.skin_buffer.as_ref()
+                                {
+                                    pass.set_vertex_buffer(1, buffer.slice(..));
+                                }
+                                pass.set_vertex_buffer(
+                                    morph_row_slot(key.skinned),
+                                    table.rows.slice(..),
+                                );
                             }
-                            if key.skinned
-                                && let Some(buffer) = mesh.skin_buffer.as_ref()
-                            {
-                                pass.set_vertex_buffer(1, buffer.slice(..));
+                            if let (Some(range), Some(skinning)) = (previous_posed[i], skinning) {
+                                let stride = crate::skinning::POSITION_STRIDE;
+                                pass.set_vertex_buffer(
+                                    1,
+                                    skinning
+                                        .previous_positions(range.warm)
+                                        .slice(u64::from(range.current) * stride..),
+                                );
                             }
-                            pass.set_vertex_buffer(
-                                morph_row_slot(key.skinned),
-                                table.rows.slice(..),
-                            );
+                            pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                         }
-                        if let (Some(range), Some(skinning)) = (previous_posed[i], skinning) {
-                            let stride = crate::skinning::POSITION_STRIDE;
-                            pass.set_vertex_buffer(
-                                1,
-                                skinning
-                                    .previous_positions(range.warm)
-                                    .slice(u64::from(range.current) * stride..),
-                            );
-                        }
-                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
-                    }
-                });
+                    },
+                );
             }
             // The highlight mask (highlight.rs, ADR 0153): the highlighted draws again, through
             // the pre-pass's vertex stages. Every one first with no depth test, writing its
@@ -20812,10 +20845,10 @@ impl RenderFrame {
                 let marks = &highlight_marks;
                 graph.add_pass(
                     "highlight mask",
-                    &[scene_depth, velocity],
+                    &[scene_depth, velocity, pre_pass_depth],
                     &[mask],
                     move |ctx| {
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee highlight mask"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                 view: ctx.view(mask),
@@ -20831,7 +20864,7 @@ impl RenderFrame {
                                     view: screen_space.depth_buffer_view(),
                                     depth_ops: Some(wgpu::Operations {
                                         load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                        store: ctx.store(pre_pass_depth),
                                     }),
                                     stencil_ops: None,
                                 },
@@ -21035,7 +21068,8 @@ impl RenderFrame {
                 // occlusion, the reflections and the temporal filter read it after this.
                 let draw_meshlet_motion = &draw_meshlet_motion;
                 // Ray Reconstruction's guides too, where the frame writes them.
-                let mut recovery_writes = vec![scene_depth, velocity, normals, scatter];
+                let mut recovery_writes =
+                    vec![scene_depth, velocity, normals, scatter, pre_pass_depth];
                 recovery_writes.extend(guide_targets.into_iter().flatten());
                 graph.add_pass(
                     "depth and motion recovery",
@@ -21065,7 +21099,7 @@ impl RenderFrame {
                                 .flatten()
                                 .map(|id| target(ctx.view(id))),
                         );
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee depth and motion recovery"),
                             color_attachments: &attachments,
                             depth_stencil_attachment: Some(
@@ -21073,7 +21107,7 @@ impl RenderFrame {
                                     view: screen_space.depth_buffer_view(),
                                     depth_ops: Some(wgpu::Operations {
                                         load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                        store: ctx.store(pre_pass_depth),
                                     }),
                                     stencil_ops: None,
                                 },
@@ -21601,6 +21635,13 @@ impl RenderFrame {
         }
         graph.begin_group(RecordingGroup::pool("record forward"));
         graph.add_pass("forward pass", &forward_reads, opaque_writes, |ctx| {
+            // Kept for the pass it may be cut in two for (below), and for whatever later passes
+            // test against it; a phone's plain frame has neither, and never writes it out.
+            let last_store = ctx.store(depth);
+            let first_store = match opaque_copy.is_some() && outline_pass.is_none() {
+                true => wgpu::StoreOp::Store,
+                false => last_store,
+            };
             let (color, depth) = (ctx.view(hdr), ctx.view(depth));
             // Virtual geometry cleared both and drew into them; without it this is the first
             // pass to touch them, and the frame is what it always was.
@@ -21619,6 +21660,7 @@ impl RenderFrame {
                     color,
                     depth,
                     None,
+                    first_store,
                 ),
                 // The pre-pass's depth, kept: the colour alone starts afresh.
                 true => begin_forward_pass_over_depth(
@@ -21626,8 +21668,16 @@ impl RenderFrame {
                     color,
                     depth,
                     clear.expect("no virtual geometry drew in a frame that reuses the depth"),
+                    first_store,
                 ),
-                false => begin_forward_pass(ctx.encoder, "ackee forward pass", color, depth, clear),
+                false => begin_forward_pass(
+                    ctx.encoder,
+                    "ackee forward pass",
+                    color,
+                    depth,
+                    clear,
+                    first_store,
+                ),
             };
             draw_opaque(&mut pass);
             if outline_pass.is_some() {
@@ -21638,7 +21688,14 @@ impl RenderFrame {
             // is what has no motion vectors of its own. Without one it is one pass, as always.
             if let Some((targets, scene)) = opaque_copy {
                 drop(pass);
-                pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
+                pass = keep_opaque(
+                    ctx.encoder,
+                    scene,
+                    &targets.opaque,
+                    color,
+                    depth,
+                    last_store,
+                );
             }
             draw_blended(&mut pass);
         });
@@ -21663,10 +21720,11 @@ impl RenderFrame {
                 &reads,
                 &forward_writes,
                 |ctx| {
+                    let store = ctx.store(depth);
                     let (color, depth) = (ctx.view(hdr), ctx.view(depth));
                     let mut pass = match opaque_copy {
                         Some((targets, scene)) => {
-                            keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth)
+                            keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth, store)
                         }
                         None => begin_forward_pass(
                             ctx.encoder,
@@ -21674,6 +21732,7 @@ impl RenderFrame {
                             color,
                             depth,
                             None,
+                            store,
                         ),
                     };
                     draw_blended(&mut pass);
@@ -21743,7 +21802,7 @@ impl RenderFrame {
                 &[field, hdr, depth],
                 &[hdr],
                 move |ctx| {
-                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee precipitation"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: ctx.view(hdr),
@@ -21758,7 +21817,7 @@ impl RenderFrame {
                             view: ctx.view(depth),
                             depth_ops: Some(wgpu::Operations {
                                 load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
+                                store: ctx.store(depth),
                             }),
                             stencil_ops: None,
                         }),
@@ -21779,7 +21838,7 @@ impl RenderFrame {
             let mut reads = hair_reads.clone();
             reads.push(hdr);
             graph.add_pass("hair cards", &reads, &[hdr, depth], move |ctx| {
-                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ackee hair cards"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: ctx.view(hdr),
@@ -21794,7 +21853,7 @@ impl RenderFrame {
                         view: ctx.view(depth),
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
+                            store: ctx.store(depth),
                         }),
                         stencil_ops: None,
                     }),
@@ -21819,7 +21878,8 @@ impl RenderFrame {
                 &reads,
                 &[accumulation, revealage],
                 move |ctx| {
-                    hair.record_strands(ctx.encoder, ctx.view(depth));
+                    let store = ctx.store(depth);
+                    hair.record_strands(ctx.encoder, ctx.view(depth), store);
                 },
             );
             graph.add_pass(
@@ -22347,7 +22407,7 @@ impl RenderFrame {
                 graph.add_pass("ui", &ui_reads, &[layer], move |ctx| {
                     let scene_depth = world_canvas_depth.then(|| (ctx.view(depth), depth_size));
                     let target = ctx.view(layer);
-                    ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee ui layer clear"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: target,
@@ -22468,6 +22528,12 @@ impl RenderFrame {
         let mut schedule = std::mem::take(&mut self.copy_schedule);
         let presenter = self.real_presenter.as_ref().filter(|_| late);
         schedule.begin_frame(device, queue, presenter.is_some());
+        // A development build checks what the passes load and store (100A10) each time the
+        // frame's passes change.
+        if cfg!(debug_assertions) && !graph.pass_names().eq(self.tile_audited.iter().copied()) {
+            self.tile_audited = graph.pass_names().collect();
+            graph.audit_tiles();
+        }
         let mut recorded = graph
             .record_submitting(device, graph_pool, timer, vec![head], &mut |commands| {
                 schedule.submit(device, queue, presenter, commands);
@@ -22475,6 +22541,11 @@ impl RenderFrame {
             .expect("the frame graph is well formed");
         self.submitted_early = recorded.submitted_early;
         self.frame_passes = std::mem::take(&mut recorded.passes);
+        for warning in recorded.tile_warnings.drain(..) {
+            if self.tile_warnings.insert(warning.clone()) {
+                tracing::warn!(%warning, "memory bandwidth a tile GPU spends on nothing");
+            }
+        }
         if let Some(capture) = recorded.capture.take() {
             self.pass_capture = Some(capture);
         }
@@ -23877,8 +23948,9 @@ fn begin_forward_pass_over_depth<'e>(
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     clear: wgpu::Color,
+    depth_store: wgpu::StoreOp,
 ) -> wgpu::RenderPass<'e> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some("ackee forward pass over the pre-pass depth"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: color,
@@ -23893,7 +23965,7 @@ fn begin_forward_pass_over_depth<'e>(
             view: depth,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
+                store: depth_store,
             }),
             stencil_ops: None,
         }),
@@ -23911,8 +23983,9 @@ fn begin_forward_pass<'e>(
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     clear: Option<wgpu::Color>,
+    depth_store: wgpu::StoreOp,
 ) -> wgpu::RenderPass<'e> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: color,
@@ -23930,7 +24003,7 @@ fn begin_forward_pass<'e>(
                     Some(_) => wgpu::LoadOp::Clear(1.0),
                     None => wgpu::LoadOp::Load,
                 },
-                store: wgpu::StoreOp::Store,
+                store: depth_store,
             }),
             stencil_ops: None,
         }),
@@ -23940,7 +24013,8 @@ fn begin_forward_pass<'e>(
     })
 }
 
-/// Copies the opaque scene out of the scene target and carries on the forward pass over it:
+/// Copies the opaque scene out of the scene target and carries on the forward pass over it, to
+/// its end:
 /// the cut an upscaler's reactive mask is made at.
 fn keep_opaque<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
@@ -23948,6 +24022,7 @@ fn keep_opaque<'e>(
     opaque: &wgpu::Texture,
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
+    depth_store: wgpu::StoreOp,
 ) -> wgpu::RenderPass<'e> {
     // The scene's size: pooled (dynamic resolution), the copy is bigger and keeps the scene in
     // its corner.
@@ -23958,6 +24033,7 @@ fn keep_opaque<'e>(
         color,
         depth,
         None,
+        depth_store,
     )
 }
 

@@ -24,6 +24,7 @@
 //! switched off by a zero in the uniform rather than by a branch in the graph, and a frame with
 //! neither is the frame this module drew before they existed.
 
+use crate::graph::BeginPass as _;
 use ackee_core::math::{Mat4, Vec3};
 use bytemuck::{Pod, Zeroable};
 
@@ -719,7 +720,7 @@ fn pass(
     pipeline: &wgpu::RenderPipeline,
     group: &wgpu::BindGroup,
 ) {
-    let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut render = encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,

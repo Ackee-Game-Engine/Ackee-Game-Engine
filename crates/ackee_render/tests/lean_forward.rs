@@ -58,15 +58,15 @@ fn scene(renderer: &mut Renderer) -> World {
         ..Default::default()
     };
     let kinds = [
-        plain.clone(),
+        plain,
         MaterialDesc {
             metallic: 1.0,
             roughness: 0.25,
-            ..plain.clone()
+            ..plain
         },
         MaterialDesc {
             template: MaterialTemplate::Masked,
-            ..plain.clone()
+            ..plain
         },
         MaterialDesc {
             extensions: MaterialExtensions {
@@ -78,7 +78,7 @@ fn scene(renderer: &mut Renderer) -> World {
     ];
     for step in 0..16 {
         place(
-            kinds[step % kinds.len()].clone(),
+            kinds[step % kinds.len()],
             Vec3::new(step as f32 % 5.0 * 1.6 - 3.2, 1.0, 2.0 - 2.5 * step as f32),
             Vec3::new(1.0, 2.0, 1.0),
         );

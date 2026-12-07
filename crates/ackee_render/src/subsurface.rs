@@ -15,6 +15,7 @@
 //! Which pixels share a profile comes out of the depth and motion pre-pass: its normal target
 //! has a spare channel, and a profile index rides in it.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
@@ -514,7 +515,7 @@ fn fullscreen(
     pipeline: &wgpu::RenderPipeline,
     group: &wgpu::BindGroup,
 ) {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some("ackee subsurface pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,

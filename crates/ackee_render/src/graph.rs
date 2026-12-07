@@ -258,48 +258,142 @@ struct Pass<'a> {
     writes: Vec<TextureId>,
     group: usize,
     run: PassFn<'a>,
-    /// What the pass does with each attachment as it begins and ends, where it says
-    /// ([`RenderGraph::set_attachments`]), for [`RenderGraph::tile_audit`].
-    attachments: Vec<Attachment>,
 }
 
-/// What a render pass does with an attachment's contents as it begins (Phase 100A10).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachmentLoad {
-    /// Cleared to a value: costs nothing on a tile GPU.
-    Clear,
-    /// Whatever was there is not needed: costs nothing either.
-    DontCare,
-    /// Read from memory into the tile: costs bandwidth, worth it only for what an earlier pass
-    /// wrote this frame (or a long-lived texture).
-    Load,
-}
-
-/// What a render pass does with an attachment's contents as it ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachmentStore {
-    /// Written back to memory: worth it only when something reads it later.
-    Store,
-    /// Thrown away with the tile: depth and MSAA samples nothing reads again.
-    Discard,
-}
-
-/// An attachment of a pass, with its load and store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Attachment {
-    pub texture: TextureId,
-    pub load: AttachmentLoad,
-    pub store: AttachmentStore,
-}
-
-/// What [`RenderGraph::tile_audit`] found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What [`RenderGraph::audit_tiles`] found: memory bandwidth a tile-based GPU (every Apple GPU,
+/// Mali, Adreno) spends on nothing (Phase 100A10). Textures that live past the frame are outside
+/// it, and so are render passes into a view of one mip or layer.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TileWarning {
-    /// A pass stores an attachment no later pass reads: the bandwidth is wasted.
-    StoresUnread { pass: &'static str, texture: String },
-    /// A pass loads an attachment nothing wrote this frame: it reads undefined contents and
-    /// pays the bandwidth for it. Clear or don't-care is what it means.
-    LoadsUnwritten { pass: &'static str, texture: String },
+    /// A pass stores an attachment no later pass uses ([`PassContext::store`] says which).
+    StoresUnused {
+        pass: &'static str,
+        texture: &'static str,
+    },
+    /// A pass loads an attachment nothing wrote this frame: a clear is what it means.
+    LoadsUnwritten {
+        pass: &'static str,
+        texture: &'static str,
+    },
+    /// A pass draws into a frame texture it does not say it writes or reads, so the graph
+    /// cannot tell how long its contents are needed.
+    Undeclared {
+        pass: &'static str,
+        texture: &'static str,
+    },
+}
+
+impl fmt::Display for TileWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StoresUnused { pass, texture } => {
+                write!(
+                    f,
+                    "\"{pass}\" stores \"{texture}\", which nothing after it uses"
+                )
+            }
+            Self::LoadsUnwritten { pass, texture } => {
+                write!(
+                    f,
+                    "\"{pass}\" loads \"{texture}\", which nothing has written"
+                )
+            }
+            Self::Undeclared { pass, texture } => {
+                write!(
+                    f,
+                    "\"{pass}\" draws into \"{texture}\" without declaring it"
+                )
+            }
+        }
+    }
+}
+
+/// One attachment of a render pass a graph pass began: whether it loaded what was there, and
+/// whether it stored what it left. A depth attached read-only does neither.
+#[derive(Debug, Clone)]
+struct Attached {
+    view: wgpu::TextureView,
+    loads: bool,
+    stores: bool,
+}
+
+thread_local! {
+    /// What the pass being recorded on this thread has attached, while the graph is audited.
+    static ATTACHED: std::cell::RefCell<Option<Vec<Attached>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// How the renderer begins its render passes: as wgpu does, noting the attachments where the
+/// graph is being audited ([`RenderGraph::audit_tiles`]).
+pub trait BeginPass {
+    fn begin_pass<'e>(&'e mut self, desc: &wgpu::RenderPassDescriptor<'_>) -> wgpu::RenderPass<'e>;
+}
+
+impl BeginPass for wgpu::CommandEncoder {
+    fn begin_pass<'e>(&'e mut self, desc: &wgpu::RenderPassDescriptor<'_>) -> wgpu::RenderPass<'e> {
+        ATTACHED.with_borrow_mut(|attached| {
+            let Some(attached) = attached else { return };
+            let colours = desc.color_attachments.iter().flatten().map(|a| Attached {
+                view: a.view.clone(),
+                loads: matches!(a.ops.load, wgpu::LoadOp::Load),
+                stores: a.ops.store == wgpu::StoreOp::Store,
+            });
+            attached.extend(colours);
+            if let Some(depth) = &desc.depth_stencil_attachment
+                && let Some(ops) = &depth.depth_ops
+            {
+                attached.push(Attached {
+                    view: depth.view.clone(),
+                    loads: matches!(ops.load, wgpu::LoadOp::Load),
+                    stores: ops.store == wgpu::StoreOp::Store,
+                });
+            }
+        });
+        self.begin_render_pass(desc)
+    }
+}
+
+/// What the audit knows of one pass that ran.
+#[derive(Debug)]
+struct Audited {
+    pass: &'static str,
+    uses: Vec<TextureId>,
+    writes: Vec<TextureId>,
+    /// Filled as the pass records, whichever thread that is on.
+    attached: Mutex<Vec<(TextureId, bool, bool)>>,
+}
+
+/// The warnings for passes in run order; `names` are the frame-only textures' names.
+fn tile_warnings(passes: &[Audited], names: &[Option<&'static str>]) -> Vec<TileWarning> {
+    let mut warnings = Vec::new();
+    for (step, audited) in passes.iter().enumerate() {
+        let pass = audited.pass;
+        let attached = audited.attached.lock().expect("not poisoned");
+        let mut seen = Vec::new();
+        for &(id, loads, _) in attached.iter() {
+            let Some(texture) = names[id.0].filter(|_| !seen.contains(&id)) else {
+                continue;
+            };
+            // A pass may begin several render passes over one attachment: what it loads is
+            // what the first loads, and what it stores is what the last stores.
+            seen.push(id);
+            let stores = attached
+                .iter()
+                .rfind(|(other, ..)| *other == id)
+                .is_some_and(|(.., stores)| *stores);
+            if !audited.uses.contains(&id) {
+                warnings.push(TileWarning::Undeclared { pass, texture });
+                continue;
+            }
+            if loads && !passes[..step].iter().any(|p| p.writes.contains(&id)) {
+                warnings.push(TileWarning::LoadsUnwritten { pass, texture });
+            }
+            if stores && !passes[step + 1..].iter().any(|p| p.uses.contains(&id)) {
+                warnings.push(TileWarning::StoresUnused { pass, texture });
+            }
+        }
+    }
+    warnings
 }
 
 /// What a pass closure gets: the command encoder and its textures' views.
@@ -312,6 +406,9 @@ pub struct PassContext<'f> {
     finished: &'f mut Vec<wgpu::CommandBuffer>,
     /// The pass being recorded, open as a debug group on the encoder (Phase 100A22).
     pass: &'static str,
+    /// Its place in the run order, and each texture's last use in it ([`PassContext::store`]).
+    slot: usize,
+    last_use: &'f [usize],
 }
 
 impl std::fmt::Debug for PassContext<'_> {
@@ -325,6 +422,16 @@ impl<'f> PassContext<'f> {
     /// recording into the encoder.
     pub fn view(&self, texture: TextureId) -> &'f wgpu::TextureView {
         self.views[texture.0]
+    }
+
+    /// What to do with an attachment as this pass ends (Phase 100A10): store it where a later
+    /// pass uses it or it outlives the frame, and otherwise discard it, which saves a tile GPU
+    /// writing it out to memory. Only for the last render pass of the pass that draws into it.
+    pub fn store(&self, texture: TextureId) -> wgpu::StoreOp {
+        match self.last_use[texture.0] > self.slot {
+            true => wgpu::StoreOp::Store,
+            false => wgpu::StoreOp::Discard,
+        }
     }
 
     /// Puts `commands` in the frame's submission straight after what this group has recorded
@@ -380,6 +487,10 @@ pub struct RenderGraph<'a> {
     passes: Vec<Pass<'a>>,
     /// The groups named so far; passes join the last.
     groups: Vec<RecordingGroup>,
+    /// The imported textures whose contents end with the frame.
+    scratch: Vec<TextureId>,
+    /// Whether to check what the passes load and store ([`RenderGraph::audit_tiles`]).
+    audit: bool,
     /// A texture to copy out after a pass, for the frame debugger (Phase 47c).
     inspect: Option<PassInspect>,
 }
@@ -390,6 +501,8 @@ impl Default for RenderGraph<'_> {
             textures: Vec::new(),
             passes: Vec::new(),
             groups: vec![FIRST_GROUP],
+            scratch: Vec::new(),
+            audit: false,
             inspect: None,
         }
     }
@@ -415,6 +528,8 @@ pub struct Recorded {
     pub submitted_early: bool,
     /// The passes that ran, in order ([`RenderGraph::describe`]).
     pub passes: Vec<PassInfo>,
+    /// What [`RenderGraph::audit_tiles`] found, if it was asked for.
+    pub tile_warnings: Vec<TileWarning>,
     /// The texture [`RenderGraph::inspect`] asked for, copied after its pass, once the
     /// commands are submitted; `None` when nothing was asked or the pass did not run.
     pub capture: Option<PassCapture>,
@@ -600,6 +715,14 @@ impl<'a> RenderGraph<'a> {
         TextureId(self.textures.len() - 1)
     }
 
+    /// Adds a texture that lives outside the graph and holds nothing past the frame: a pass
+    /// that nothing later uses it after may discard it ([`PassContext::store`]).
+    pub fn import_scratch(&mut self, name: &'static str, view: &'a wgpu::TextureView) -> TextureId {
+        let id = self.import(name, view);
+        self.scratch.push(id);
+        id
+    }
+
     #[cfg(test)]
     fn import_unbound(&mut self, name: &'static str) -> TextureId {
         self.textures.push(Texture::Imported { name, view: None });
@@ -642,62 +765,42 @@ impl<'a> RenderGraph<'a> {
             writes: writes.to_vec(),
             group: self.groups.len() - 1,
             run: Box::new(run),
-            attachments: Vec::new(),
         });
     }
 
-    /// Says what the pass added last does with its attachments (Phase 100A10). A pass that
-    /// says nothing is left out of [`RenderGraph::tile_audit`].
-    pub fn set_attachments(&mut self, attachments: &[Attachment]) {
-        if let Some(pass) = self.passes.last_mut() {
-            pass.attachments = attachments.to_vec();
-        }
+    /// Checks what the frame's passes load and store as they are recorded
+    /// ([`Recorded::tile_warnings`]).
+    pub fn audit_tiles(&mut self) {
+        self.audit = true;
     }
 
-    /// Checks the kept passes' loads and stores against the frame's data flow: what tile-based
-    /// GPUs (every Apple GPU, Mali, Adreno) pay for in memory bandwidth. Long-lived (imported)
-    /// textures are outside it: what they hold lives past the frame.
-    pub fn tile_audit(&self, compiled: &CompiledGraph) -> Vec<TileWarning> {
-        let transient = |t: TextureId| matches!(self.textures[t.0], Texture::Transient(_));
-        let mut warnings = Vec::new();
-        for (step, &index) in compiled.order.iter().enumerate() {
-            let pass = &self.passes[index];
-            for attachment in &pass.attachments {
-                let texture = attachment.texture;
-                if !transient(texture) {
-                    continue;
-                }
-                let name = || self.textures[texture.0].name().to_owned();
-                if attachment.load == AttachmentLoad::Load {
-                    let written_before = compiled.order[..step]
-                        .iter()
-                        .any(|&earlier| self.passes[earlier].writes.contains(&texture));
-                    if !written_before {
-                        warnings.push(TileWarning::LoadsUnwritten {
-                            pass: pass.name,
-                            texture: name(),
-                        });
-                    }
-                }
-                if attachment.store == AttachmentStore::Store {
-                    let read_after = compiled.order[step + 1..].iter().any(|&later| {
-                        let later = &self.passes[later];
-                        later.reads.contains(&texture)
-                            || later
-                                .attachments
-                                .iter()
-                                .any(|a| a.texture == texture && a.load == AttachmentLoad::Load)
-                    });
-                    if !read_after {
-                        warnings.push(TileWarning::StoresUnread {
-                            pass: pass.name,
-                            texture: name(),
-                        });
-                    }
-                }
-            }
-        }
-        warnings
+    /// The names of the passes added, culled ones included.
+    pub fn pass_names(&self) -> impl Iterator<Item = &'static str> {
+        self.passes.iter().map(|pass| pass.name)
+    }
+
+    /// Whether a texture's contents end with the frame.
+    fn frame_only(&self, texture: TextureId) -> bool {
+        matches!(self.textures[texture.0], Texture::Transient(_)) || self.scratch.contains(&texture)
+    }
+
+    /// Each texture's last use: the place in the run order of the last pass that reads or
+    /// writes it, or past them all for one that outlives the frame.
+    fn last_uses(&self, compiled: &CompiledGraph) -> Vec<usize> {
+        (0..self.textures.len())
+            .map(TextureId)
+            .map(|texture| match self.frame_only(texture) {
+                false => usize::MAX,
+                true => compiled
+                    .order
+                    .iter()
+                    .rposition(|&index| {
+                        let pass = &self.passes[index];
+                        pass.reads.contains(&texture) || pass.writes.contains(&texture)
+                    })
+                    .unwrap_or(0),
+            })
+            .collect()
     }
 
     /// Checks the data flow, culls unused passes and assigns pool slots.
@@ -828,6 +931,32 @@ impl<'a> RenderGraph<'a> {
     ) -> Result<Recorded, GraphError> {
         let mut compiled = self.compile()?;
         let passes_run = self.describe(&compiled);
+        let mut last_use = self.last_uses(&compiled);
+        if let Some(inspect) = &self.inspect {
+            // The frame debugger copies it out after its pass, so it is kept whoever uses it.
+            for (last, texture) in last_use.iter_mut().zip(&self.textures) {
+                if texture.name() == inspect.texture {
+                    *last = usize::MAX;
+                }
+            }
+        }
+        let frame_names: Vec<Option<&'static str>> = (0..self.textures.len())
+            .map(|i| {
+                self.frame_only(TextureId(i))
+                    .then(|| self.textures[i].name())
+            })
+            .collect();
+        let audited: Option<Vec<Audited>> = self.audit.then(|| {
+            let passes = compiled.order.iter().map(|&index| &self.passes[index]);
+            passes
+                .map(|pass| Audited {
+                    pass: pass.name,
+                    uses: pass.reads.iter().chain(&pass.writes).copied().collect(),
+                    writes: pass.writes.clone(),
+                    attached: Mutex::default(),
+                })
+                .collect()
+        });
         // The inspected resource: its pass and what it is. A pool texture's slot is made
         // copyable; an imported texture or a buffer is copied as it is, when it allows copies.
         enum Inspected<'b> {
@@ -996,6 +1125,8 @@ impl<'a> RenderGraph<'a> {
             timer,
             filed: ackee_core::profile::filed_under(),
             capture: capture_copy,
+            last_use: &last_use,
+            audited: audited.as_deref(),
         };
         // From the first group that submits on, everything records into one encoder on this
         // thread, as the frame did before it had groups: a pass that submits its encoder then
@@ -1036,7 +1167,10 @@ impl<'a> RenderGraph<'a> {
                 .collect();
             commands = recorder.record_serial(rest);
         }
+        let tile_warnings =
+            audited.map_or_else(Vec::new, |passes| tile_warnings(&passes, &frame_names));
         Ok(Recorded {
+            tile_warnings,
             compiled,
             commands,
             submitted_early,
@@ -1055,6 +1189,9 @@ struct Recorder<'r> {
     filed: Option<u64>,
     /// The pass after which to copy a texture or buffer into the frame debugger's capture.
     capture: Option<(&'static str, CaptureSource<'r>, CaptureSource<'r>)>,
+    last_use: &'r [usize],
+    /// The audit of each pass that runs, in order ([`RenderGraph::audit_tiles`]).
+    audited: Option<&'r [Audited]>,
 }
 
 impl Recorder<'_> {
@@ -1106,18 +1243,33 @@ impl Recorder<'_> {
             label: segment.group.name,
             finished,
             pass: "",
+            slot: 0,
+            last_use: self.last_use,
         };
         for (slot, pass) in segment.passes {
             let _scope = ackee_core::profile::scope(pass.name);
             // Each pass is a debug group named as the graph names it, so a GPU capture
             // (Xcode's Metal debugger, PIX, RenderDoc) shows the frame pass by pass.
             context.pass = pass.name;
+            context.slot = slot;
             context.encoder.push_debug_group(pass.name);
             if let Some(timer) = self.timer {
                 timer.begin(context.encoder, slot);
             }
             let name = pass.name;
+            if self.audited.is_some() {
+                ATTACHED.set(Some(Vec::new()));
+            }
             pass.run.run(&mut context);
+            if let Some(audited) = self.audited {
+                let found = ATTACHED.take().unwrap_or_default();
+                let found = found.into_iter().filter_map(|attached| {
+                    let id = self.views.iter().position(|view| **view == attached.view)?;
+                    Some((TextureId(id), attached.loads, attached.stores))
+                });
+                let mut slot = audited[slot].attached.lock().expect("not poisoned");
+                slot.extend(found);
+            }
             if let Some(timer) = self.timer {
                 timer.end(context.encoder, slot);
             }
@@ -1371,81 +1523,87 @@ mod tests {
         );
     }
 
+    /// The audit of passes given as name, reads, writes and what each attaches (the texture,
+    /// whether it loads, whether it stores).
+    fn audited(
+        pass: &'static str,
+        reads: &[TextureId],
+        writes: &[TextureId],
+        attached: &[(TextureId, bool, bool)],
+    ) -> Audited {
+        Audited {
+            pass,
+            uses: reads.iter().chain(writes).copied().collect(),
+            writes: writes.to_vec(),
+            attached: Mutex::new(attached.to_vec()),
+        }
+    }
+
     #[test]
-    fn the_tile_audit_catches_a_stored_attachment_nobody_reads() {
-        use AttachmentLoad::*;
-        use AttachmentStore::*;
-        let mut graph = RenderGraph::new();
-        let out = graph.import_unbound("output");
-        let hdr = graph.create(desc("hdr", 8));
-        let depth = graph.create(desc("depth", 8));
-        graph.add_pass("forward", &[], &[hdr, depth], |_| {});
-        // The depth is stored, and nothing after reads it.
-        graph.set_attachments(&[
-            Attachment {
-                texture: hdr,
-                load: Clear,
-                store: Store,
-            },
-            Attachment {
-                texture: depth,
-                load: Clear,
-                store: Store,
-            },
-        ]);
-        graph.add_pass("post", &[hdr], &[out], |_| {});
-        graph.set_attachments(&[Attachment {
-            texture: out,
-            load: DontCare,
-            store: Store,
-        }]);
-        let compiled = graph.compile().unwrap();
+    fn the_tile_audit_catches_what_a_tile_gpu_pays_for_nothing() {
+        let [hdr, depth, out] = [0, 1, 2].map(TextureId);
+        // The output outlives the frame.
+        let names = [Some("hdr"), Some("depth"), None];
+        let frame = |loads_hdr, stores_depth| {
+            [
+                audited(
+                    "forward",
+                    &[],
+                    &[hdr, depth],
+                    &[(hdr, loads_hdr, true), (depth, false, stores_depth)],
+                ),
+                // Drawing over what the forward pass left: a load that is worth it.
+                audited("transparent", &[], &[hdr], &[(hdr, true, true)]),
+                audited("post", &[hdr], &[out], &[(out, true, true)]),
+            ]
+        };
+        assert_eq!(tile_warnings(&frame(false, false), &names), []);
         assert_eq!(
-            graph.tile_audit(&compiled),
-            [TileWarning::StoresUnread {
+            tile_warnings(&frame(false, true), &names),
+            [TileWarning::StoresUnused {
                 pass: "forward",
-                texture: "depth".into()
+                texture: "depth"
+            }]
+        );
+        assert_eq!(
+            tile_warnings(&frame(true, false), &names),
+            [TileWarning::LoadsUnwritten {
+                pass: "forward",
+                texture: "hdr"
+            }]
+        );
+        // A second render pass of the same pass loads what the first stored, and only what the
+        // last one stores leaves the tile.
+        let cut = [audited(
+            "forward",
+            &[],
+            &[depth],
+            &[(depth, false, true), (depth, true, false)],
+        )];
+        assert_eq!(tile_warnings(&cut, &names), []);
+        let secret = [audited("ink", &[], &[out], &[(depth, true, true)])];
+        assert_eq!(
+            tile_warnings(&secret, &names),
+            [TileWarning::Undeclared {
+                pass: "ink",
+                texture: "depth"
             }]
         );
     }
 
     #[test]
-    fn the_tile_audit_catches_a_load_of_nothing_and_passes_a_tile_friendly_frame() {
-        use AttachmentLoad::*;
-        use AttachmentStore::*;
+    fn a_texture_is_kept_until_the_last_pass_that_uses_it() {
         let mut graph = RenderGraph::new();
         let out = graph.import_unbound("output");
         let hdr = graph.create(desc("hdr", 8));
         let depth = graph.create(desc("depth", 8));
         graph.add_pass("forward", &[], &[hdr, depth], |_| {});
-        graph.set_attachments(&[
-            Attachment {
-                texture: hdr,
-                load: Load,
-                store: Store,
-            },
-            Attachment {
-                texture: depth,
-                load: Clear,
-                store: Discard,
-            },
-        ]);
-        // Drawing over what the forward pass left: a load that is worth it.
-        graph.add_pass("transparent", &[], &[hdr], |_| {});
-        graph.set_attachments(&[Attachment {
-            texture: hdr,
-            load: Load,
-            store: Store,
-        }]);
+        graph.add_pass("water", &[hdr, depth], &[hdr], |_| {});
         graph.add_pass("post", &[hdr], &[out], |_| {});
         let compiled = graph.compile().unwrap();
-        assert_eq!(
-            graph.tile_audit(&compiled),
-            [TileWarning::LoadsUnwritten {
-                pass: "forward",
-                texture: "hdr".into()
-            }]
-        );
+        let last = graph.last_uses(&compiled);
+        assert_eq!([last[depth.0], last[hdr.0]], [1, 2]);
+        assert_eq!(last[out.0], usize::MAX, "it outlives the frame");
     }
 
     #[test]

@@ -5664,6 +5664,10 @@ The frames shown in ten seconds are the figure to read on the phone: a trace's m
 leaves out the wait for the display, and the phone's GPU slows its clock to what the display
 needs, so neither it nor a pass's time compares two builds that both hold 60.
 
+Ten minutes of it on Mobile Mid (36,000 frames) held 60: the last ten seconds showed 599 frames,
+with 451 MB resident of the 1.5 GB budget. The phone started warm (`fair`) and had cooled to
+`nominal` three minutes in, where it ended.
+
 ### Frame pacing on the Mac (Phase 100A12)
 
 The spinner (`samples/spinner_rust`) in a 1280 × 720 window under a frame rate limit, on the

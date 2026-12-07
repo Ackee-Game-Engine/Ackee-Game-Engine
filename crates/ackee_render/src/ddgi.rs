@@ -26,6 +26,7 @@
 //! frames and the choice is a pure function of the frame counter — nothing here depends on
 //! what a previous run did, which is what keeps two runs of a frame identical.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use ackee_asset::probes::ProbeVolumeData;
@@ -662,7 +663,7 @@ impl ProbeVolumes {
 
     /// Draws the Probes debug view over `target`.
     pub fn draw_debug(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee probe debug"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

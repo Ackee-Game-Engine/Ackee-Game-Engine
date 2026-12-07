@@ -21,6 +21,7 @@
 //! eight times round its place and a shadow is drawn hard; on the field, both are the field's
 //! true distance (its alpha) read at a wider edge, the shadow softened.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -1699,7 +1700,7 @@ impl UiRenderer {
         }
         if !self.far_cleared {
             // The far plane, once: a depth texture starts undefined.
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            encoder.begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee ui far depth"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1771,7 +1772,7 @@ impl UiRenderer {
                 ))
             })
             .collect();
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee ui pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

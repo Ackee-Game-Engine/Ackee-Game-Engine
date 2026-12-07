@@ -19,6 +19,7 @@
 //! - **The ground** (50c), drawn by the sky pass from the side's parameters; its shadows come
 //!   from the frame group, which the Full tier's sky pipeline binds beside its own.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
@@ -868,7 +869,7 @@ impl EnvironmentGpu {
             return;
         };
         for (index, view) in target.passes.iter().enumerate() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee sky blend"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,

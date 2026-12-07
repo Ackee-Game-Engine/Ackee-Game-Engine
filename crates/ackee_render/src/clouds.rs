@@ -50,6 +50,7 @@
 //! moved: the target from last time is already the right answer for this frame, which is both
 //! exactly repeatable and free.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use ackee_core::math::{Mat4, Vec3};
@@ -828,7 +829,7 @@ impl Clouds {
                 ],
             }),
         );
-        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut render = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee cloud shadow debug"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
@@ -1124,7 +1125,7 @@ fn pass(
     pipeline: &wgpu::RenderPipeline,
     group: &wgpu::BindGroup,
 ) {
-    let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut render = encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,
@@ -1253,7 +1254,7 @@ fn generate_noise(
                     resource: buffer.as_entire_binding(),
                 }],
             });
-            let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut render = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee cloud noise slice"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,

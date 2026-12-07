@@ -12,6 +12,7 @@
 //! GPU each frame in a pass of their own, sampled by the surface for displacement near the
 //! camera, slopes and folding. Visual only: no query reads them.
 
+use crate::graph::BeginPass as _;
 use std::sync::Arc;
 
 use ackee_core::math::{Mat4, Vec3};
@@ -1380,7 +1381,7 @@ impl WaterRenderer {
                 }))
             })
             .collect();
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee water"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: color,

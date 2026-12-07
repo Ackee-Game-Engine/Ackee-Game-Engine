@@ -50,6 +50,7 @@
 //! renderer can see: a pre-pass history that was thrown away, and an upscaler's reset.
 //! Depth and motion are the pre-pass's, which a generating frame always draws.
 
+use crate::graph::BeginPass as _;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -754,7 +755,7 @@ impl FrameGeneration {
         else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee frame generation composite"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

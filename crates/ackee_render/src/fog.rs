@@ -26,6 +26,7 @@
 //! pixel walks only the beams that reach its tile. `fog.wgsl`'s head says why each pass is
 //! there, ADR 0054 why the spot lights went that way and ADR 0061 why there is no count.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use ackee_core::math::{Mat4, Vec3, Vec4};
@@ -1158,7 +1159,7 @@ impl FogGpu {
             pass.set_bind_group(1, &bin_group, &[]);
             pass.dispatch_workgroups(self.beam_tiles.0, self.beam_tiles.1, 1);
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee fog beams"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

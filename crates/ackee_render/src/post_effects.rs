@@ -27,6 +27,7 @@
 //!
 //! [`Renderer::set_post_effect_parameter`]: crate::Renderer::set_post_effect_parameter
 
+use crate::graph::BeginPass as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -569,7 +570,7 @@ impl PostEffectsGpu {
                 },
             ],
         });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee post effect"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

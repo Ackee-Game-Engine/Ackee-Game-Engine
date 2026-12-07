@@ -5120,7 +5120,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - the render graph test fails on a pass that stores an unread attachment;
     - frames are unchanged on the desktop.
-  - *Still to do (audited 2026-12-06):* the render graph's checker is built (`graph.rs`: `set_attachments`, `tile_audit`, with tests on a made-up graph), but no pass of the renderer declares its attachments, so none is audited and nothing warns; no Apple GPU is measured.
+  - *Built 2026-12-07:* every render pass is begun through `graph::BeginPass`, and a development build audits the frame each time its passes change (`RenderGraph::audit_tiles`): a warning for a frame texture stored that no later pass uses, loaded that nothing wrote, or drawn into without being declared. `PassContext::store` discards what no later pass uses: the scene depth and the pre-pass's, on a frame with no water, fog beams, effects or world UI. `tests/tile_passes.rs` draws the mobile presets on both tiers with no warning. *Still to do:* a figure from an Apple GPU.
 
 - [x] **100A11 — ASTC in the cook.** *(Was 101c's ASTC half; ETC2 is 100B7.)*
   - The cook encodes per target:

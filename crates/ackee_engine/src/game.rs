@@ -1551,7 +1551,20 @@ pub fn apply_input_replay(world: &mut World) {
             if let (None, Some((width, height))) = (input.window_size(), rendered) {
                 input.set_window_size(ackee_core::math::Vec2::new(width as f32, height as f32));
             }
+            // Nor does a simulation, which renders nothing: the size a replay is written for.
+            if input.window_size().is_none() && !replay.0.touches.is_empty() {
+                input.set_window_size(ackee_core::math::Vec2::new(1280.0, 720.0));
+            }
             replay.0.apply(frame, input);
+        }
+        // The frame's fingers, now that they are down: on the on-screen controls, where the
+        // screen puts them, and as gestures (Phase 100A14).
+        crate::touch_controls::lay_out(world);
+        let delta = world
+            .resource::<Time>()
+            .map_or(0.0, |t| t.delta().as_secs_f64());
+        if let Some(input) = world.resource_mut::<Input>() {
+            input.advance_touch(delta);
         }
         // A replay presses what the player pressed: with the bindings it was recorded with, and
         // the map's own where it was recorded with none.

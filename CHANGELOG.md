@@ -220,6 +220,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- Touches in a replay press the on-screen controls (Phase 100A14); they were read a step too
+  early and pressed nothing.
 - A run without a window (`--screenshot`, `--simulate`, `--capture`) on an iPhone or iPad no
   longer ends in Metal's `Failed to allocate IOGPUDeviceShmem`: an offscreen frame waits for
   the GPU to finish the one three before it, and on iOS such a run keeps a plain window up so

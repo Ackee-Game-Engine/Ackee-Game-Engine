@@ -5091,7 +5091,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - *Checked 2026-12-06:* `ackee run --device` on the iPhone 14, the 12.9-inch iPad Pro and the Simulator (the samples, parity and traces of 100A2, A16, A17 and A22), on a hosted Mac in CI to the first frame, and the CLI's and the editor's tests (`device_run`, `ackee_editor_core` `build`). The device picker lists Apple devices; Android's join it with 100B5.
 
 #### Shared work, built on Apple first
-- [ ] **100A9 — Mobile presets.** *(Was 101a.)*
+- [x] **100A9 — Mobile presets.** *(Was 101a.)*
   - **Device tiers:**
     - GLES 3.x phones run Downlevel;
     - Vulkan phones and Apple GPUs run Full.
@@ -5108,7 +5108,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - each preset's settings against a recorded table;
     - a frame from each preset on Full and Downlevel on the desktop as references;
     - the device table picks the expected preset for listed GPUs.
-  - *As built:* a phone or tablet starts on the device table's preset (`ackee_engine::mobile_profile`), a game's `devices.ron` in front; the iPhone 14 starts on Mid. **Still to do:** the reference frame from each preset on Full and Downlevel.
+  - *As built:* a phone or tablet starts on the device table's preset (`ackee_engine::mobile_profile`), a game's `devices.ron` in front; the iPhone 14 starts on Mid. `ackee_render`'s `mobile_presets` test holds a frame from each preset on Full and Downlevel to its reference.
 
 - [ ] **100A10 — Tile-friendly passes.** *(Was 101b.)*
   - An audit of every pass's load and store operations:
@@ -5144,7 +5144,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - **Frame pacing** (`ackee_platform::display_link`, `ackee_engine::frame_pacing`). A limit below the display's rate starts each frame on a `CADisplayLink`'s tick: the link runs on its own thread, from the window's `NSView` on macOS 14 and later and from `CADisplayLink` on iOS, and is asked for the limit's rate through `preferredFrameRateRange`. The clock keeps the limit where the link cannot: no link, a hidden window, a limit that is not a whole number of ticks, or the driver's low latency mode.
     - **Even frames on screen.** On Metal each frame is presented to stay up the limit's interval less half a refresh (`presentDrawable:afterMinimumDuration:`, a wgpu-hal patch, third_party/PATCHES.md 11). On the M2 at 60 Hz, the link alone left 30 fps frames in pairs of one and three refreshes (79% even). With the minimum, 98.5% were even with the link and 100% with the clock. At 60 fps, 99.5% were one refresh each (`docs/perf.md`, *Frame pacing on the Mac*).
     - **Heat and battery** on macOS and iOS: the thermal state and Low Power Mode step the resolution ceiling and the frame rate down and back (`docs/book/src/mobile.md`).
-    - **Still to do:** the iPhone 14 run of the pacing test.
+    - **Still to do:** 60 fps on the iPhone 14. Measured there with the handheld sample (2026-12-07): at 30 fps 95.2% of frames were shown for two refreshes; at 60 only 33.9% were shown for one, with the on-screen keyboard up for most of the run. The heat steps were checked there with `ACKEE_THERMAL_STATE=serious` (Mid to Low).
 
 - [x] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
   - Pipelines used by a level are recorded on a test run and compiled at load (wgpu's pipeline cache where the backend has one), so the first explosion does not hitch.
@@ -5152,7 +5152,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:** a recorded level's first frames create no pipelines after load.
   - *Checked 2026-12-06:* `pipeline_warming` (a recorded level's first frames build no pipelines after load) on Metal with a GPU required, and the warm list's tests.
 
-- [ ] **100A14 — Touch.** *(Was 102a.)*
+- [x] **100A14 — Touch.** *(Was 102a.)*
   - Multi-touch events through `ackee_platform` (winit's touch events), with pressure where the device reports it.
   - Gestures: tap, double tap, long press, swipe, pinch and rotate.
   - Touch maps into the existing input actions, so a game written for gamepads gets touch through its action map.
@@ -5160,7 +5160,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - scripted touch sequences produce the expected gestures and actions;
     - a touch replay plays back identically in both languages.
-  - *Still to do (audited 2026-12-06):* touch, gestures, actions and recording are built and tested (`touch.rs`, `actions.rs`); a touch replay played back in both languages has no test (the script host compares Rust and C++ reading the same scripted touches, not a replay).
+  - *As built:* touch, gestures, actions and recording (`touch.rs`, `actions.rs`); `samples/parity.toml`'s `platformer_touch` plays the platformer by its on-screen stick and jump button in Rust and C++ to the same report. Found by it: a replay's fingers were read before they were down, so they pressed no on-screen control.
 
 - [x] **100A15 — On-screen controls.** *(Was 102b.)*
   - Virtual sticks (fixed and floating), buttons and swipe areas as widgets in UI layouts (ABI 1.51's layouts).

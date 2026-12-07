@@ -13,8 +13,8 @@
 //!   itself. A mobile preset's own rate (30 on High) is not imposed on a desktop game.
 //!
 //! What the window asked for is kept when the device first warms and put back once it is
-//! nominal again. The controller's mobile preset steps are logged but not applied: presets are
-//! chosen at start, and nothing changes one in a running game yet. A run that must reproduce
+//! nominal again. A game that started on a mobile preset ([`crate::mobile_profile`]) also draws
+//! with a lower one's scalability while the controller advises it. A run that must reproduce
 //! itself (a replay, a fixed time step) is never stepped down.
 
 use std::time::Instant;
@@ -120,6 +120,10 @@ pub(crate) struct HeatControl {
     baseline: Option<Baseline>,
     /// The state and battery saver last logged.
     shown: (ThermalState, bool),
+    /// On a phone or tablet, the preset in force, which heat steps down (Phase 100A12).
+    preset: Option<MobilePreset>,
+    /// The scalability a stepped-down preset took the place of.
+    scalability: Option<ackee_render::Scalability>,
 }
 
 impl Default for HeatControl {
@@ -130,11 +134,42 @@ impl Default for HeatControl {
             since_poll: POLL_SECONDS,
             baseline: None,
             shown: (ThermalState::Nominal, false),
+            preset: None,
+            scalability: None,
         }
     }
 }
 
 impl HeatControl {
+    /// Heat control for a game that started on a mobile preset, which it steps down as well.
+    pub(crate) fn for_preset(preset: MobilePreset) -> Self {
+        Self {
+            controller: ThermalController::new(preset),
+            preset: Some(preset),
+            ..Self::default()
+        }
+    }
+
+    /// The preset's scalability where the advice asks for a lower preset than the game started
+    /// on, and what the game had once it no longer does.
+    fn apply_preset(&mut self, renderer: &mut Renderer, advised: MobilePreset) {
+        let Some(started) = self.preset else {
+            return;
+        };
+        if advised < started {
+            let lower = advised.settings().scalability;
+            if renderer.scalability() != lower {
+                self.scalability
+                    .get_or_insert_with(|| renderer.scalability());
+                ackee_core::log::info!(preset = advised.name(), "the mobile preset steps down");
+                renderer.set_scalability(lower);
+            }
+        } else if let Some(own) = self.scalability.take() {
+            ackee_core::log::info!(preset = started.name(), "the mobile preset is back");
+            renderer.set_scalability(own);
+        }
+    }
+
     /// One frame: asks the platform when it is time, advances the controller and applies its
     /// advice to `renderer`.
     pub(crate) fn tick(&mut self, renderer: &mut Renderer) {
@@ -177,6 +212,7 @@ impl HeatControl {
                 "the device's heat and power: the game steps down where they ask"
             );
         }
+        self.apply_preset(renderer, advice.preset);
         match (stepped, self.baseline) {
             (false, None) => {}
             // Cool again: what the window asked for comes back.

@@ -694,6 +694,7 @@ dependencies = [
  "ackee_core",
  "ackee_vfs",
  "arboard",
+ "block2 0.6.2",
  "gilrs",
  "libc",
  "objc2 0.6.4",

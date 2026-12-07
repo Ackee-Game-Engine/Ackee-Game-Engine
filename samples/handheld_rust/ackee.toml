@@ -12,3 +12,7 @@ title = "Ackee Handheld (Rust)"
 # Every way up, so the game's own lock is what turns it.
 [ios]
 orientation = "any"
+
+[permissions]
+microphone = "The handheld sample asks, to show the prompt."
+# No reason for the camera: asking for it is refused before iOS sees it.

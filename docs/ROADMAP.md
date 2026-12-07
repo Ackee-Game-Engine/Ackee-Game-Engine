@@ -5082,6 +5082,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - an interruption (a call) pauses and resumes audio;
     - a pack with a graph mod is refused on iOS with a clear reason;
     - a save made before a kill loads after restart.
+  - *As built so far:* off the screen the game draws nothing, its clock stops and it is saved to the slot `background` (on the iPhone 14, sent behind Settings and brought back: saved within 0.03 s, went on from the same second); cpal stops for an interruption and comes back after it; packs that bring code are refused (2.5.2, `layers.rs`). **Still to do:** the iPad's resizing and ten minutes at 120 Hz, a real call, a save loaded after a kill on the device.
 
 - [x] **100A8 — Run on the device.** *(New; the iOS side of the old 100e.)*
   - `ackee run --device` and the editor's **Play on Device** install a development build on a connected iPhone or iPad through the Mac (`xcrun devicectl`), launch it and stream its log into the editor's console.
@@ -5107,7 +5108,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - each preset's settings against a recorded table;
     - a frame from each preset on Full and Downlevel on the desktop as references;
     - the device table picks the expected preset for listed GPUs.
-  - *Still to do (audited 2026-12-06):* the presets and `content/devices.ron` are built and tested (`ackee_render::mobile`), but nothing applies them at run time: a game starts with its own settings on every device, and the heat controller takes it for High. A reference frame from each preset on Full and Downlevel has no test.
+  - *As built:* a phone or tablet starts on the device table's preset (`ackee_engine::mobile_profile`), a game's `devices.ron` in front; the iPhone 14 starts on Mid. **Still to do:** the reference frame from each preset on Full and Downlevel.
 
 - [ ] **100A10 — Tile-friendly passes.** *(Was 101b.)*
   - An audit of every pass's load and store operations:
@@ -5143,7 +5144,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - **Frame pacing** (`ackee_platform::display_link`, `ackee_engine::frame_pacing`). A limit below the display's rate starts each frame on a `CADisplayLink`'s tick: the link runs on its own thread, from the window's `NSView` on macOS 14 and later and from `CADisplayLink` on iOS, and is asked for the limit's rate through `preferredFrameRateRange`. The clock keeps the limit where the link cannot: no link, a hidden window, a limit that is not a whole number of ticks, or the driver's low latency mode.
     - **Even frames on screen.** On Metal each frame is presented to stay up the limit's interval less half a refresh (`presentDrawable:afterMinimumDuration:`, a wgpu-hal patch, third_party/PATCHES.md 11). On the M2 at 60 Hz, the link alone left 30 fps frames in pairs of one and three refreshes (79% even). With the minimum, 98.5% were even with the link and 100% with the clock. At 60 fps, 99.5% were one refresh each (`docs/perf.md`, *Frame pacing on the Mac*).
     - **Heat and battery** on macOS and iOS: the thermal state and Low Power Mode step the resolution ceiling and the frame rate down and back (`docs/book/src/mobile.md`).
-    - **Still to do:** the iPhone 14 run of the pacing test, and the preset steps, which are logged but not applied.
+    - **Still to do:** the iPhone 14 run of the pacing test.
 
 - [x] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
   - Pipelines used by a level are recorded on a test run and compiled at load (wgpu's pipeline cache where the backend has one), so the first explosion does not hitch.
@@ -5202,11 +5203,11 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:** editor-core tests of simulated gestures and of the preview's safe area.
   - *Checked 2026-12-06:* `cargo test -p ackee_editor_core --lib device_preview`: simulated gestures, the preview's safe area, and a game's UI kept in it as the preview turns.
 
-- [ ] **100A19 — Permissions.** *(Was 102e's API and iOS half; Android's is 100B10.)*
+- [x] **100A19 — Permissions.** *(Was 102e's API and iOS half; Android's is 100B10.)*
   - The microphone (voice chat, Phase 95's recording), notifications and other runtime permissions.
   - Requested through one API, with the reason text from `ackee.toml`, written into Info.plist on iOS and the manifest on Android.
   - **Tests:** a refused permission is reported to the game and never retried in a loop.
-  - *Still to do (audited 2026-12-06):* the API, its refused-once behaviour and the Info.plist reasons are built and tested, but there is no iOS side (AVAudioSession, AVCaptureDevice, UNUserNotificationCenter) and the engine does not put a `Permissions` in the world, so on a device `request_permission` answers granted without a prompt.
+  - *As built:* `ackee_platform::ios_permissions` puts up AVFoundation's and UserNotifications' prompts, with the reasons Info.plist carries. On the iPhone 14 (2026-12-07), asked every second: one microphone prompt, refused, read Denied from then on; one notifications prompt, allowed, read Granted; the camera, which the sample gives no reason for, Unavailable and never asked.
 
 - [x] **100A20 — ABI and graphs.** *(Was 102g.)*
   - **ABI:**

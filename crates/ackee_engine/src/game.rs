@@ -2163,6 +2163,28 @@ fn apply_privacy(settings: &ackee_scene::PlayerSettings) {
     ackee_report::set_telemetry_consent(ackee_report::Consent::from_setting(telemetry));
 }
 
+/// The save slot a phone's or tablet's game is kept in as it leaves the screen (Phase 100A7):
+/// a game that iOS ended in the background loads it to go on where the player was.
+pub const BACKGROUND_SLOT: &str = "background";
+
+/// Writes everything the system ending the app now would lose: the game in
+/// [`BACKGROUND_SLOT`], the player's settings, and saves still being written.
+pub fn save_for_background(world: &mut World) {
+    let Some(assets) = world.resource::<GameAssets>().cloned() else {
+        return;
+    };
+    save_player_settings(world, &assets);
+    let path = assets.save_path(BACKGROUND_SLOT);
+    let version = world
+        .resource::<SaveSettings>()
+        .map_or(0, |settings| settings.version);
+    match ackee_scene::save_slot::write(&path, &capture_scene(world), version) {
+        Ok(()) => ackee_core::log::info!(path = %path.display(), "saved for the background"),
+        Err(error) => ackee_core::log::error!(%error, "cannot save for the background"),
+    }
+    crate::typed_saves::flush_typed_saves(world);
+}
+
 /// Writes the player settings if gameplay changed them this frame.
 fn save_player_settings(world: &mut World, assets: &GameAssets) {
     let Some(settings) = world

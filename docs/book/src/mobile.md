@@ -107,12 +107,14 @@ The system's prompt goes up only the first time. Afterwards the call answers whe
 permission stands, so a game can ask where the player reaches what needs it, every frame if
 that is simplest, and the player still sees one prompt. A desktop grants everything.
 
-> **Not yet on iOS.** The reasons go into Info.plist today, but the iOS side that puts up the
-> system's prompt is not built (Phase 100A19): on an iPhone or iPad `request_permission`
-> answers granted without asking, as a desktop does, so do not rely on it there yet.
 
 `lifecycle()` says whether the app is in front. `Inactive` (a call, the app switcher, a system
 sheet over the game) is the moment to pause.
+
+Off the screen (`Background`) nothing runs: the game's clock stops, and iOS may end the app
+without another word. So as it leaves, the engine saves the game to the slot `background`, with
+the player's settings and any save still being written; a game that wants to go on where the
+player left loads that slot when it starts. Audio stops for a call and comes back after it.
 
 ## Presets, heat and battery
 
@@ -121,9 +123,10 @@ A phone draws with one of three presets, Mobile Low, Mid and High, each a full s
 no ray tracing, smaller shadows, and virtual geometry only on High. GLES 3 phones draw with the
 Downlevel tier, and every Apple GPU with the Full tier. Which preset a device should start on
 is in `content/devices.ron`, rules matched against the GPU's name and the device's memory, which
-a game can put rules of its own in front of. **Not applied yet** (Phase 100A9): the table and
-the presets are there and tested, but a game starts with its own settings on every device, and
-the heat controller below takes the game for High.
+a game can put rules of its own in front of. A game's rules are a `devices.ron` at
+its assets' root. The preset is where the game starts: the player's own settings and graphics
+settings gameplay sets by name come after it. `ACKEE_MOBILE_PRESET=mobile_low` (or `mobile_mid`,
+`mobile_high`) picks one by hand, on a desktop too.
 
 As the device warms, the engine steps the cost down in order: the render scale, then the
 preset, then 30 frames a second. It steps back up one step at a time once the device has stayed
@@ -142,8 +145,8 @@ On macOS and iOS the window reads the device's thermal state and Low Power Mode 
 | Low Power Mode | as the state says | 30, or the game's own lower limit |
 
 With dynamic resolution on, its upper bound comes down; without it, the render scale does.
-What the game asked for comes back once the device is nominal again. The preset steps are
-logged but not yet applied: a preset is chosen at start. A replay or a run with a fixed time
+What the game asked for comes back once the device is nominal again. On a phone or tablet the
+preset steps down too, one step when serious and to Low when critical. A replay or a run with a fixed time
 step is never stepped down, so it still reproduces itself. To try a game hot without heating
 the device, set `ACKEE_THERMAL_STATE` to `fair`, `serious` or `critical`.
 

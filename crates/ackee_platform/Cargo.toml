@@ -35,6 +35,11 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 # through winit and the standard library's own users.
 libc = "0.2"
 
+# The blocks the permission prompts answer through (Phase 100A19); wgpu's Metal backend
+# already builds it.
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+
 # The application menu (Phase 100A1): AppKit's menu classes, through the same objc2 crates
 # winit and wgpu already build on a Mac.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -66,6 +66,8 @@ pub mod gameplay_cameras;
 pub mod gpu_capture;
 #[cfg(not(target_arch = "wasm32"))]
 mod heat;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mobile_profile;
 /// Gameplay frameworks (Phase 54): the components, libraries and systems live in `ackee_scene`,
 /// where the script host reaches them too.
 pub use ackee_scene::gameplay;

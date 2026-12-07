@@ -182,6 +182,8 @@ struct Runner {
     /// renderer once it is: the pipelines build on a thread of their own, and a phone that
     /// turns meanwhile (or a window that is resized) says so before there is a renderer.
     resized_meanwhile: Option<winit::dpi::PhysicalSize<u32>>,
+    /// Whether the app is off the screen on a phone or tablet, where it draws nothing.
+    in_background: bool,
     /// The device's heat and Low Power Mode, stepping the game down (Phase 100A12).
     #[cfg(not(target_arch = "wasm32"))]
     heat: crate::heat::HeatControl,
@@ -266,6 +268,7 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         displays: Displays::default(),
         hidden: false,
         resized_meanwhile: None,
+        in_background: false,
         #[cfg(not(target_arch = "wasm32"))]
         heat: crate::heat::HeatControl::default(),
         #[cfg(not(target_arch = "wasm32"))]
@@ -309,6 +312,41 @@ impl Runner {
         self.end_ios_process(false);
     }
 
+    /// A phone's or tablet's app leaving the screen or coming back to it (Phase 100A7). iOS
+    /// may end an app in the background without another word, so leaving writes what would be
+    /// lost: the game, in the save slot [`BACKGROUND_SLOT`](crate::game::BACKGROUND_SLOT),
+    /// the player's settings and any save still being written. The last frame is finished, and
+    /// none runs until the app is back.
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    fn set_background(&mut self, hidden: bool) {
+        if self.in_background == hidden {
+            return;
+        }
+        self.in_background = hidden;
+        ackee_core::log::info!(hidden, "the app is in the background");
+        if let Some(device) = self
+            .app
+            .world
+            .resource_mut::<ackee_platform::device::Device>()
+        {
+            device.lifecycle = if hidden {
+                ackee_platform::device::AppLifecycle::Background
+            } else {
+                ackee_platform::device::AppLifecycle::Inactive
+            };
+        }
+        if hidden {
+            if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
+                if let Err(error) = renderer.finish_drawing() {
+                    ackee_core::log::error!(%error, "the last frame before the background");
+                }
+            }
+            crate::game::save_for_background(&mut self.app.world);
+        } else if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// Reads the device's sensors, orientation and lifecycle into [`Device`], and asks the
     /// screen for the orientation lock the game last set (Phases 100A16 and 100A17).
     ///
@@ -325,6 +363,17 @@ impl Runner {
         };
         ios.poll(device, window);
         ios.request_orientation(device.orientation_lock, window);
+        // What the player answered to a permission prompt (Phase 100A19).
+        if let Some(permissions) = self
+            .app
+            .world
+            .resource_mut::<ackee_platform::permissions::Permissions>()
+        {
+            for (permission, state) in ackee_platform::ios_permissions::answers() {
+                ackee_core::log::info!(permission = permission.name(), ?state, "permission");
+                permissions.answer(permission, state);
+            }
+        }
     }
 
     /// Ends the process where the event loop cannot stop. iOS ignores a loop's exit (an app
@@ -429,6 +478,22 @@ impl Runner {
         {
             self.ios_device = Some(ackee_platform::ios_device::IosDevice::start());
             self.poll_ios_device(&window);
+            // The system's permission prompts, with Info.plist's reasons (Phase 100A19).
+            self.app
+                .world
+                .insert_resource(ackee_platform::ios_permissions::IosPermissions::resource());
+        }
+        // The preset a phone or tablet starts on (Phase 100A9), before a scene loads.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.app.fixed_delta.is_none() && !replaying(&self.app.world) {
+            crate::mobile_profile::start(&mut self.app.world);
+            if let Some(profile) = self
+                .app
+                .world
+                .resource::<crate::mobile_profile::MobileProfile>()
+            {
+                self.heat = crate::heat::HeatControl::for_preset(profile.0);
+            }
         }
         self.app.run_startup();
         window.request_redraw();
@@ -443,6 +508,10 @@ impl Runner {
         // on a thread of their own meanwhile, and the system may ask the window to redraw
         // before they are done (iOS does); the splash is on the window until then.
         if self.window.is_none() {
+            return;
+        }
+        // iOS ends an app that draws while it is in the background (Phase 100A7).
+        if self.in_background {
             return;
         }
         // iOS settles a window's safe area only once it is on its scene and laid out, and
@@ -843,6 +912,8 @@ impl ApplicationHandler for Runner {
                 }
             }
             WindowEvent::RedrawRequested => self.redraw(event_loop),
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            WindowEvent::Occluded(hidden) => self.set_background(hidden),
             _ => {}
         }
     }

@@ -115,3 +115,8 @@ reason = "a frame captured to a .gputrace for Xcode (Phase 100A22): Metal's shar
 crate = "crates/ackee_platform"
 extra = 1
 reason = "the on-screen keyboard's text with an IME's composition on iOS (Phase 100A17): the text view main.m writes hands text over as a C string, read once, in src/ios_text.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 7
+reason = "the system's permission prompts on iOS (Phase 100A19): AVFoundation, UserNotifications and the app's bundle by Objective-C messages, each block with its safety comment, in src/ios_permissions.rs"

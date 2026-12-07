@@ -6,6 +6,8 @@
 //! - **1 s:** a text field takes focus, so the on-screen keyboard comes up; at 20 s it lets
 //!   go. What is typed, what an input method is composing (switch to a Japanese or Chinese
 //!   keyboard to see it) and Backspace and Return are logged as they come.
+//! - **22 s on:** the microphone, the camera and notifications are asked for every second, so
+//!   each of the system's prompts comes up once, whatever the player answers.
 //! - **2 s:** each of the seven haptics, saying which the device played.
 //! - **6 s:** the game locks to portrait, at 9 s to landscape, and at 12 s lets the device
 //!   turn freely again.
@@ -14,7 +16,7 @@
 //! accelerometer (g) and the gyroscope (radians a second), and the text typed so far.
 
 use ackee::prelude::*;
-use ackee::{Haptic, OrientationLock, Sensor};
+use ackee::{Haptic, OrientationLock, Permission, Sensor};
 
 /// Logs the device once a second, and asks for its keyboard, haptics and orientations.
 #[derive(Component, Debug, Default)]
@@ -48,6 +50,19 @@ impl Handheld {
                 .map(|haptic| format!("{haptic:?}={}", ctx.haptic(haptic, 0.8)))
                 .collect();
                 ctx.info(format_args!("handheld: haptics {}", played.join(" ")));
+            }
+            22..=60 => {
+                let states: Vec<String> = [
+                    Permission::Microphone,
+                    Permission::Camera,
+                    Permission::Notifications,
+                ]
+                .into_iter()
+                .map(|permission| {
+                    format!("{permission:?}={:?}", ctx.request_permission(permission))
+                })
+                .collect();
+                ctx.info(format_args!("handheld: permissions {}", states.join(" ")));
             }
             20 => {
                 ctx.set_text_capture(false);

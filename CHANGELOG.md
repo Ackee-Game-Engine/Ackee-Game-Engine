@@ -37,6 +37,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
   back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
   heat.
+- Permission prompts on iOS (Phase 100A19), mobile presets applied at start and stepped down by
+  heat (Phases 100A9 and 100A12), and a game saved to the slot `background` as it leaves the
+  screen (Phase 100A7).
 - The phone's and tablet's own motion, haptics, orientation and keyboard on iOS (Phases 100A16
   and 100A17): `sensor` reads Core Motion's accelerometer and gyroscope, `haptic` plays
   UIKit's impacts, notifications and selection tick where the device has haptics (an iPad

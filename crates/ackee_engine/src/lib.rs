@@ -102,7 +102,6 @@ pub mod privacy_prompt;
 pub mod probe_keyframes;
 pub mod procedural;
 pub mod profile_stream;
-pub mod value_json;
 pub mod property_animation;
 pub mod reactivity_api;
 pub mod reflection_capture;
@@ -114,6 +113,7 @@ pub mod reverb_zones;
 pub mod rigs;
 pub mod rollback;
 mod runner;
+pub mod value_json;
 #[cfg(target_os = "ios")]
 pub use runner::run_beside_a_window;
 pub mod scene_change;

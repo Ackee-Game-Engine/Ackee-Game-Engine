@@ -12,6 +12,9 @@
 //! - **6 s:** the game locks to portrait, at 9 s to landscape, and at 12 s lets the device
 //!   turn freely again.
 //!
+//! Left for another app, the game is saved by the engine to the slot `background`; started
+//! again after the system ended it, it goes on from there, and says so.
+//!
 //! Each second's line has the safe area, which way up the device is, the lifecycle, the
 //! accelerometer (g) and the gyroscope (radians a second), and the text typed so far.
 
@@ -96,6 +99,14 @@ impl Behaviour for Handheld {
             "handheld: started (mobile calls: {})",
             ctx.has_mobile()
         ));
+        // Once a run: the game the engine saved as the last run left the screen.
+        static RESUMED: std::sync::Once = std::sync::Once::new();
+        RESUMED.call_once(|| {
+            if let Some(seconds) = ctx.save_peek("background", "seconds") {
+                ctx.info(format_args!("handheld: going on from {seconds} s"));
+                ctx.load_game("background");
+            }
+        });
     }
 
     fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
@@ -135,6 +146,9 @@ impl Behaviour for Handheld {
             return;
         }
         self.second = second;
+        let played = ctx.global("seconds") + 1.0;
+        ctx.set_global("seconds", played);
+        ctx.info(format_args!("handheld: played {played} s in all"));
         self.ask(ctx, second);
         let safe = ctx.safe_area();
         let accelerometer = ctx.sensor(Sensor::Accelerometer);

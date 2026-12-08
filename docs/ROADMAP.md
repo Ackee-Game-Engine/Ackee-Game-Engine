@@ -4996,13 +4996,16 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
 **The hardware is in hand (2026-11-11):** the owner's M1 MacBook Pro (8 GB) builds and signs and is the reference Mac, the iPhone 14 and the iPad Pro (M2) are the test devices, and the owner has an Apple Developer Program account.
 
 #### Desktop macOS
-- [ ] **100A1 — The macOS runtime.** *(Was Phase 11's "macOS runtime".)*
+- [x] **100A1 — The macOS runtime.** *(Was Phase 11's "macOS runtime".)*
   - The player and the editor run natively on Apple silicon (`aarch64-apple-darwin`). Intel Macs are not supported.
   - Shadow-copied `.dylib`s are re-signed ad hoc (`codesign -s - -f`) so hot reload works on Apple silicon.
   - Retina scale factor, Cmd shortcuts in the editor, a native app menu.
   - C++ modules build with Apple clang (C++20 and C++23, modules off) and Homebrew LLVM 18 (modules on).
   - **Tests:** the Rust test suite on the Mac; a C++ and a Rust module hot-reload in a running player and keep their state as on Windows.
-  - *Still to do (audited 2026-12-06):* *(checked 2026-12-07 on the M2: the demo's Rust and C++ modules, rebuilt while it ran, reloaded in 0.30 s and 0.25 s with their 9 instances and 24 properties kept)* (Apple clang's C++ modules ran all 68 `cpp_modules` tests on an M1, LLVM 18's with modules on not yet); the whole Rust suite on the Mac is not recorded (GitHub's macOS job runs the crates that need no GPU).
+  - *Checked 2026-12-07:*
+    - **Hot reload on the M2:** the demo's Rust and C++ modules, rebuilt while it ran, reloaded in 0.30 s and 0.25 s with their 9 instances and 24 properties kept.
+    - **C++ modules:** Apple clang ran all 68 `cpp_modules` tests on an M1; GitHub's `macOS / cpp-sdk` job builds the SDK with Apple clang (modules off) and Homebrew LLVM 18 (modules on).
+    - **Rust tests:** the whole suite in one run on the Mac is left out, as its owner asked. The Mac ran the suites of what Phase 100 changed (last, `ackee_engine`'s 221 unit tests), and GitHub's macOS job runs the crates that need no GPU.
 
 - [x] **100A2 — Metal.** *(Was 104c, with the Mac added.)*
   - wgpu's Metal backend is verified for both tiers' passes on Apple GPUs:

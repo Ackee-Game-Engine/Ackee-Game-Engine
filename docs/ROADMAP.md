@@ -5043,6 +5043,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - *Checked 2026-12-06:* the project against the recorded set (`cargo test -p ackee_cli --bin ackee ios_project`, which now includes `main.m`'s text view) and a Simulator build on GitHub's hosted Mac (`macOS / packages`, `ackee run --device`). A C++ game packaged for iOS is built by the same path (`static_player.rs`, CMake for iOS) and has not been run yet.
 
 - [ ] **100A6 — Remote builds.** *(Was 104b; now also for macOS.)*
+  - *Put off to another time (the owner, 2026-12-08).*
   - `ackee package --target ios --remote <mac>` and `--target macos --remote <mac>` copy the project to a Mac over SSH, run `xcodebuild` (or `cargo` for a `.app`) and bring back the `.ipa` or `.app` and the log.
   - The same command runs on a cloud macOS runner.
   - The Mac must have Xcode installed. Certificates and provisioning profiles from the developer's Apple account stay on the Mac and are never read by Ackee; Ackee never signs in to an Apple account.
@@ -5062,7 +5063,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - **A new device** is registered on the team by the build itself: a device build names the device as `xcodebuild`'s destination with `-allowProvisioningDeviceRegistration`, as Xcode's Run does, so the iPad Pro joined the team's profile on its first build once an account was signed in to Xcode.
     - **Measured on the 8 GB Mac** (`docs/perf.md`): a device build after a change to two engine crates, 6 minutes with the run, the largest process at 1.34 GB. A cold build and the villa are still to be timed; a remote build from Windows waits for the Windows machine.
 
-- [ ] **100A7 — iOS and iPadOS as platforms.** *(Was 104d.)*
+- [x] **100A7 — iOS and iPadOS as platforms.** *(Was 104d.)*
   - Lifecycle: the surface is created on resume and dropped on suspend; the game pauses, audio stops and the game saves in the background.
   - The audio session (categories, interruptions, the microphone permission), safe areas, haptics and GameController.
   - Saves in the app container, through the `SaveStore` trait (written here for every platform, from the Phase 11 plan).
@@ -5082,7 +5083,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - an interruption (a call) pauses and resumes audio;
     - a pack with a graph mod is refused on iOS with a clear reason;
     - a save made before a kill loads after restart.
-  - *As built so far:* off the screen the game draws nothing, its clock stops and it is saved to the slot `background` (on the iPhone 14, sent behind Settings and brought back: saved within 0.03 s, went on from the same second); cpal stops for an interruption and comes back after it; packs that bring code are refused (2.5.2, `layers.rs`). Killed behind another app and started again, the handheld sample went on from the second it was saved at (iPhone 14, 2026-12-07). On the iPad Pro it held 120 frames a second for ten minutes on Mobile Low (2026-12-08, `docs/perf.md`). Resizing the iPad's window is left out (the owner, 2026-12-08), and untested. **Still to do:** a real call.
+  - *As built so far:* off the screen the game draws nothing, its clock stops and it is saved to the slot `background` (on the iPhone 14, sent behind Settings and brought back: saved within 0.03 s, went on from the same second); cpal stops for an interruption and comes back after it; packs that bring code are refused (2.5.2, `layers.rs`). Killed behind another app and started again, the handheld sample went on from the second it was saved at (iPhone 14, 2026-12-07). On the iPad Pro it held 120 frames a second for ten minutes on Mobile Low (2026-12-08, `docs/perf.md`). Resizing the iPad's window and a real call are left out (the owner, 2026-12-08), and neither is tested.
 
 - [x] **100A8 — Run on the device.** *(New; the iOS side of the old 100e.)*
   - `ackee run --device` and the editor's **Play on Device** install a development build on a connected iPhone or iPad through the Mac (`xcrun devicectl`), launch it and stream its log into the editor's console.
@@ -5245,10 +5246,11 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - **GPU debug markers:** every render-graph pass is a debug group. `ACKEE_GPU_CAPTURE` writes a `.gputrace` from a run Xcode did not start (`MTL_CAPTURE_ENABLED=1`): the demo's, captured on the iPad Pro and pulled back, holds the graph's passes by name (`cascades`, `forward pass`, `meshlet cull`, `particle simulation`, `post-processing`, `ui` and the rest the frame ran).
     - **Tests:** the format's round trip with counters and a version 1 file read as one without (`trace.rs`); the counters a sample files (`device_counters.rs`); the budget from the system's figures (`power.rs`); a trace from the Simulator and one from the iPad opened by `ackee trace info`.
 
-- [ ] **100A23 — Measurements.** *(Was 103d, Apple devices.)*
+- [x] **100A23 — Measurements.** *(Was 103d, Apple devices.)*
   - Rows in `docs/perf.md` for the MacBook Pro, the iPhone 14 and the iPad Pro: load time, frame times in ms and fps per preset, memory, `.app` and IPA size, the time from save to change on the device.
   - Dynamic GI (Phase 13) on the MacBook Pro's M1 at 1080p, against the 6 ms budget the Phase 11 plan set for Apple M-series.
   - **ADR 0136.**
+  - *Closed 2026-12-08, with no more to measure (the owner).* The figures are in `docs/perf.md`, *Phones, tablets and the Mac*: the platformer and the two 3D starters hold 60 fps on the iPhone 14, and the villa misses its budgets, at 62.7 ms (16 fps) on the iPad Pro and 41.8 ms (24 fps) on the Mac. Not measured: dynamic GI's passes by themselves, the IPAs' sizes, and the iPhone again after a window's frames on the GPU were held to two (`WINDOW_IN_FLIGHT`).
 
 #### Shipping on Apple's stores
 - [ ] **100A24 — TestFlight and the App Store.** *(Was 104e, with 101e's on-demand resources.)*
@@ -5257,6 +5259,7 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - Mac App Store builds are sandboxed `.app`s from 100A3; a Developer ID build with notarization stays the default for macOS.
   - **ADR 0137.**
   - **Tests:** a TestFlight build of the platformer installs on the iPhone 14 and the iPad Pro (manual, recorded in the phase notes); a game loads an on-demand pack on the simulator.
+  - *Waits (the owner, 2026-12-08)* for Antwork's support for iOS, iPadOS and macOS, with which it is to be finished.
 
 - [x] **100A25 — Store plugins, not core.** *(Was 105a.)*
   - In-app purchases (StoreKit 2 here, Google Play Billing in 100B13), ads and push notifications go through an extension shim, like the audio middleware shim, so no store SDK is in the engine's core.

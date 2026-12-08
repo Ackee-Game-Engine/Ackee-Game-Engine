@@ -5668,6 +5668,19 @@ Ten minutes of it on Mobile Mid (36,000 frames) held 60: the last ten seconds sh
 with 451 MB resident of the 1.5 GB budget. The phone started warm (`fair`) and had cooled to
 `nominal` three minutes in, where it ended.
 
+### 120 frames a second on the iPad Pro (Phase 100A7)
+
+`samples/handheld_rust` with no frame rate limit on the 12.9-inch iPad Pro (M2), ten minutes each
+(2026-12-08):
+
+| Preset | Frames a second |
+|---|---|
+| Mobile Low, Downlevel | **119 or 120 in 596 of the 600 seconds**, 102 in the worst |
+| Mobile High, Full | 120 for five minutes and three quarters, then about 92; the thermal state stayed nominal |
+
+It ran at 37 on Mobile High before the forward pass, the window's images and the pixels drawn were
+seen to (below).
+
 ### Forty frames a second on the iPhone (Phase 100A23)
 
 With the fog fixed (below), the two 3D starters both ran at exactly 41 frames a second on the

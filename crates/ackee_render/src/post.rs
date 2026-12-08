@@ -249,6 +249,8 @@ struct Spatial {
     /// Behind a lock because the frame graph holds the post-processing by shared reference, and
     /// recording writes FSR 1's constants; it is taken once a frame.
     fsr1: std::sync::Mutex<ackee_upscale::fsr1::Fsr1>,
+    /// MetalFX, which takes FSR 1's place where a game asks for it and the device has it.
+    metalfx: std::sync::Mutex<ackee_upscale::metalfx::MetalFx>,
     /// The composite's result at the render size, in the output's format: sRGB where the output
     /// is, so the composite's pipeline serves both and FSR 1 reads the bytes it would have
     /// written (see `ackee_upscale::fsr1` on sRGB sources).
@@ -636,14 +638,16 @@ impl PostProcess {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let fsr1 = match self.spatial.take() {
-            Some(spatial) => spatial.fsr1,
-            None => {
-                std::sync::Mutex::new(ackee_upscale::fsr1::Fsr1::new(device, self.output_format))
-            }
+        let (fsr1, metalfx) = match self.spatial.take() {
+            Some(spatial) => (spatial.fsr1, spatial.metalfx),
+            None => (
+                std::sync::Mutex::new(ackee_upscale::fsr1::Fsr1::new(device, self.output_format)),
+                Default::default(),
+            ),
         };
         self.spatial = Some(Spatial {
             fsr1,
+            metalfx,
             intermediate,
             size,
             output_size,
@@ -921,10 +925,11 @@ impl PostProcess {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        frame: &mut dyn ackee_upscale::FrameCommands,
         output: &wgpu::TextureView,
         delta: f32,
     ) {
+        let encoder = frame.encoder();
         for pass in &self.down_passes {
             let pipeline = if pass.target == 0 {
                 &self.bright
@@ -958,10 +963,12 @@ impl PostProcess {
             let auto = crate::exposure::AutoExposure::default();
             self.exposure.record(queue, encoder, &auto, delta);
         }
-        let composite_target = match (&self.spatial, &self.fxaa_pass) {
-            (Some(spatial), _) => &spatial.intermediate,
-            (None, Some((target, _))) => target,
-            (None, None) => output,
+        // FXAA is at the render size, before a spatial upscaler, and is the stretch without one.
+        let (composite_target, fxaa_target) = match (&self.spatial, &self.fxaa_pass) {
+            (Some(spatial), Some((target, _))) => (target, &spatial.intermediate),
+            (Some(spatial), None) => (&spatial.intermediate, output),
+            (None, Some((target, _))) => (target, output),
+            (None, None) => (output, output),
         };
         fullscreen(
             encoder,
@@ -970,7 +977,33 @@ impl PostProcess {
             &self.composite,
             &[&self.composite_pass.0, &self.composite_pass.1],
         );
-        if let Some(spatial) = &self.spatial {
+        if let Some((_, pass)) = &self.fxaa_pass {
+            fullscreen(
+                encoder,
+                fxaa_target,
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                &self.fxaa,
+                &[&pass.bind_group],
+            );
+        }
+        if let Some(spatial) = &self.spatial
+            && !(ackee_upscale::metalfx::wanted()
+                == ackee_upscale::metalfx::SpatialUpscaler::MetalFx
+                && spatial
+                    .metalfx
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .record(
+                        device,
+                        frame,
+                        &ackee_upscale::metalfx::MetalFxFrame {
+                            source: &spatial.intermediate,
+                            output,
+                            output_size: spatial.output_size,
+                        },
+                    ))
+        {
+            let encoder = frame.encoder();
             let size = [spatial.size.0, spatial.size.1];
             spatial
                 .fsr1
@@ -990,15 +1023,6 @@ impl PostProcess {
                         sharpness: self.settings.sharpness.clamp(0.0, 1.0),
                     },
                 );
-        }
-        if let Some((_, pass)) = &self.fxaa_pass {
-            fullscreen(
-                encoder,
-                output,
-                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                &self.fxaa,
-                &[&pass.bind_group],
-            );
         }
     }
 }

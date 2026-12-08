@@ -117,11 +117,12 @@ mod vulkan_raw;
 pub mod water;
 pub mod wind_volume;
 
-/// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
 pub use ackee_upscale::Quality as UpscalerQuality;
 /// The network DLSS Super Resolution runs ([`Renderer::set_dlss_model`]).
 pub use ackee_upscale::dlss::DlssModel;
 pub use ackee_upscale::dlss::set_project_id as set_dlss_project_id;
+/// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
+pub use ackee_upscale::metalfx;
 pub use appearance::Appearance;
 pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};

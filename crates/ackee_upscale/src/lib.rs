@@ -34,13 +34,13 @@
 //! - **Output** is an `Rgba16Float` texture at the output size created with
 //!   `STORAGE_BINDING | TEXTURE_BINDING`, still linear HDR: exposure, bloom and tonemapping come
 //!   after the upscaler.
-// The unsafe code is DLSS's, which is Windows only; elsewhere the crate has none and the
-// workspace's `deny` holds.
+// The unsafe code is DLSS's, which is Windows only, and MetalFX's, which is Apple's; elsewhere
+// the crate has none and the workspace's `deny` holds.
 #![cfg_attr(
-    windows,
+    any(windows, all(target_vendor = "apple", not(target_abi = "sim"))),
     expect(
         unsafe_code,
-        reason = "DLSS and FSR reach the GPU through wgpu-hal and NGX"
+        reason = "DLSS and MetalFX reach the GPU through wgpu-hal"
     )
 )]
 
@@ -49,6 +49,7 @@ pub mod dlss;
 pub mod frame_generation;
 pub mod fsr1;
 pub mod fsr3;
+pub mod metalfx;
 
 /// How far below the output the renderer draws. `Native` draws at the output size and uses the
 /// upscaler as anti-aliasing alone (DLAA, or FSR's native anti-aliasing).

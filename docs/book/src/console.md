@@ -48,6 +48,7 @@ a.max_voices = 24
 
 A dotted name is the variable's name, quoted or not. `ackee package` copies `[cvars]` into the
 game's `game.toml`. `ackee_player --cvar-profile low` picks a profile.
+An iPhone or iPad, which is started with no command line, takes the one named `ios` if there is one.
 
 ### The old environment variables
 

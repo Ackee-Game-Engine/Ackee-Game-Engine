@@ -273,8 +273,9 @@ fn build_output(project: &Project, output: Output) -> Result<(PathBuf, Vec<Strin
          {dependencies}\n\
          # A workspace of its own, even when the project sits inside another workspace.\n\
          [workspace]\n\
-         {patches}",
+         {patches}{game_patches}",
         patches = engine_patches(&engine)?,
+        game_patches = game_sdk_patches(project, &engine)?,
         build = if build_script.is_some() {
             "build = \"build.rs\"\n"
         } else {
@@ -401,6 +402,147 @@ fn engine_patches(engine: &Path) -> Result<String, String> {
     Ok(patches_from(&text, engine))
 }
 
+/// A `[patch]` for each git source the game takes the engine's SDK from, pointing its crates
+/// at this engine checkout. A game outside the engine's tree depends on the SDK through git,
+/// pinned to a commit; the player depends on it by path. Without the patch Cargo builds two
+/// `ackee`s, and the module's `ackee_module_init` is not the one the player links against.
+/// Empty where the game has no lock file or takes no engine crate from git.
+fn game_sdk_patches(project: &Project, engine: &Path) -> Result<String, String> {
+    let Some(lock) = project
+        .dir
+        .ancestors()
+        .map(|d| d.join("Cargo.lock"))
+        .find(|l| l.is_file())
+    else {
+        return Ok(String::new());
+    };
+    let text = std::fs::read_to_string(&lock)
+        .map_err(|e| format!("cannot read `{}`: {e}", lock.display()))?;
+    Ok(git_sdk_patches(&text, &engine_crates(engine)?))
+}
+
+/// The engine workspace's crates, by package name, with their absolute directories.
+fn engine_crates(engine: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let manifest = engine.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .map_err(|e| format!("cannot read `{}`: {e}", manifest.display()))?;
+    let mut crates = Vec::new();
+    for member in workspace_members(&text) {
+        let dir = engine.join(&member);
+        let Ok(member_manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        if let Some(name) = package_name(&member_manifest) {
+            crates.push((name, dir));
+        }
+    }
+    Ok(crates)
+}
+
+/// The paths in `[workspace] members = [...]`, written one or more to a line.
+fn workspace_members(manifest: &str) -> Vec<String> {
+    let mut members = Vec::new();
+    let mut inside = false;
+    for line in manifest.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if !inside {
+            let Some(rest) = trimmed.strip_prefix("members") else {
+                continue;
+            };
+            let Some(rest) = rest.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            inside = true;
+            members.extend(quoted(rest));
+            if rest.contains(']') {
+                break;
+            }
+            continue;
+        }
+        members.extend(quoted(trimmed));
+        if trimmed.contains(']') {
+            break;
+        }
+    }
+    members
+}
+
+/// The `name` of a manifest's `[package]`.
+fn package_name(manifest: &str) -> Option<String> {
+    let mut inside = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            inside = trimmed == "[package]";
+            continue;
+        }
+        if inside
+            && let Some(rest) = trimmed.strip_prefix("name")
+            && let Some(value) = rest.trim_start().strip_prefix('=')
+        {
+            return quoted(value).into_iter().next();
+        }
+    }
+    None
+}
+
+/// Every double-quoted string in `text`.
+fn quoted(text: &str) -> Vec<String> {
+    text.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// [`game_sdk_patches`] over the game's lock file: for each git source that brings the SDK
+/// (`ackee`), its engine crates, patched to their directories in `crates`. A git source that
+/// does not bring the SDK is another project's and is left alone.
+fn git_sdk_patches(lock: &str, crates: &[(String, PathBuf)]) -> String {
+    // (source url, package names), in the order the lock file names them.
+    let mut sources: Vec<(String, Vec<String>)> = Vec::new();
+    let mut name: Option<String> = None;
+    for line in lock.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[package]]" {
+            name = None;
+        } else if let Some(value) = trimmed.strip_prefix("name = ") {
+            name = quoted(value).into_iter().next();
+        } else if let Some(value) = trimmed.strip_prefix("source = ") {
+            let Some(source) = quoted(value).into_iter().next() else {
+                continue;
+            };
+            let (Some(url), Some(package)) = (source.strip_prefix("git+"), name.take()) else {
+                continue;
+            };
+            // `?rev=...` and `#commit` are not part of the source a `[patch]` names.
+            let url = url.split(['?', '#']).next().unwrap_or(url).to_owned();
+            match sources.iter_mut().find(|(u, _)| *u == url) {
+                Some((_, packages)) => packages.push(package),
+                None => sources.push((url, vec![package])),
+            }
+        }
+    }
+    let mut out = String::new();
+    for (url, packages) in sources {
+        if !packages.iter().any(|p| p == "ackee") {
+            continue;
+        }
+        out.push_str(&format!(
+            "\n# The game's git copy of the SDK is this engine's.\n[patch.\"{url}\"]\n"
+        ));
+        for package in packages {
+            if let Some((_, dir)) = crates.iter().find(|(n, _)| *n == package) {
+                out.push_str(&format!(
+                    "{package} = {{ path = \"{}\" }}\n",
+                    forward_slashes(dir)
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// [`engine_patches`] over the manifest's text. Only the `name = { path = "..." }` form the
 /// engine writes is understood; anything else in the section is copied as it is.
 fn patches_from(manifest: &str, engine: &Path) -> String {
@@ -456,6 +598,63 @@ mod tests {
             "\n[patch.crates-io]\nwgpu-hal = { path = \"C:/engine/third_party/wgpu-hal\" }\n"
         );
         assert_eq!(patches_from("[workspace]\n", Path::new("C:/engine")), "");
+    }
+
+    /// A game that pins the SDK by git gets that source patched to this engine's crates, so
+    /// the player and the module build one `ackee` (a game like Antwork, outside the engine).
+    #[test]
+    fn a_game_pinning_the_sdk_by_git_gets_this_engines_sdk() {
+        let lock = "version = 4\n\n\
+                    [[package]]\nname = \"ackee\"\nversion = \"0.1.0\"\n\
+                    source = \"git+https://github.com/Studio/Engine?rev=abc#abc\"\n\
+                    dependencies = [\n \"ackee_macros\",\n]\n\n\
+                    [[package]]\nname = \"ackee_macros\"\nversion = \"0.1.0\"\n\
+                    source = \"git+https://github.com/Studio/Engine?rev=abc#abc\"\n\n\
+                    [[package]]\nname = \"game\"\nversion = \"0.1.0\"\n\n\
+                    [[package]]\nname = \"other\"\nversion = \"0.2.0\"\n\
+                    source = \"git+https://github.com/Someone/Other#def\"\n\n\
+                    [[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n\
+                    source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        let crates = vec![
+            (
+                "ackee".to_owned(),
+                PathBuf::from("C:/engine/sdk/rust/ackee"),
+            ),
+            (
+                "ackee_macros".to_owned(),
+                PathBuf::from("C:/engine/sdk/rust/ackee_macros"),
+            ),
+            ("other".to_owned(), PathBuf::from("C:/engine/other")),
+        ];
+        assert_eq!(
+            git_sdk_patches(lock, &crates),
+            "\n# The game's git copy of the SDK is this engine's.\n\
+             [patch.\"https://github.com/Studio/Engine\"]\n\
+             ackee = { path = \"C:/engine/sdk/rust/ackee\" }\n\
+             ackee_macros = { path = \"C:/engine/sdk/rust/ackee_macros\" }\n"
+        );
+        // A game inside the engine depends on the SDK by path: nothing to patch.
+        assert_eq!(
+            git_sdk_patches("[[package]]\nname = \"ackee\"\n", &crates),
+            ""
+        );
+    }
+
+    /// The members of the engine's workspace, one or several to a line, comments left out.
+    #[test]
+    fn the_engines_members_and_package_names_are_read() {
+        let manifest = "[workspace]\nresolver = \"3\"\nmembers = [\n    \"crates/a\", # first\n    \
+                        \"sdk/rust/ackee\",\n]\n[workspace.package]\nname = \"not-this\"\n";
+        assert_eq!(workspace_members(manifest), ["crates/a", "sdk/rust/ackee"]);
+        assert_eq!(
+            workspace_members("[workspace]\nmembers = [\"a\", \"b\"]\n"),
+            ["a", "b"]
+        );
+        assert_eq!(
+            package_name("[package]\nname = \"ackee\"\nversion = \"0.1.0\"\n").as_deref(),
+            Some("ackee")
+        );
+        assert_eq!(package_name("[workspace]\nname = \"x\"\n"), None);
     }
 
     #[test]

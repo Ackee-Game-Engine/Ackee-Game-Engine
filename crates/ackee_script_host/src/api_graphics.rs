@@ -104,6 +104,11 @@ fn get(world: &World, name: &str) -> f32 {
         "upscaler_available_fsr" => {
             f32::from(renderer.upscaler_available(ackee_render::AntiAliasing::Fsr))
         }
+        // What takes a frame to the window's size where no temporal upscaler does (the Downlevel
+        // tier): 0 as the anti-aliasing mode has it, 1 FSR 1, 2 Apple MetalFX. And whether this
+        // machine has MetalFX.
+        "spatial_upscaler" => f32::from(ackee_render::metalfx::wanted() as u8),
+        "upscaler_available_metalfx" => f32::from(ackee_render::metalfx::supported()),
         "upscaler_available_dlss" => {
             f32::from(renderer.upscaler_available(ackee_render::AntiAliasing::Dlss))
         }
@@ -359,6 +364,7 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         "motion_blur" if !(0.0..=MOTION_BLUR_MAX).contains(&value) => return false,
         // Read-only: what the machine can do is not a setting.
         "upscaler_available_fsr"
+        | "upscaler_available_metalfx"
         | "upscaler_available_dlss"
         | "upscaler_available_ray_reconstruction"
         | "dlss_model_active"
@@ -407,6 +413,14 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
                 return false;
             };
             renderer.low_latency().set_mode(mode);
+            return true;
+        }
+        // Stored on any machine, and acted on by one that has MetalFX, from the next frame.
+        "spatial_upscaler" => {
+            let Some(upscaler) = ackee_render::metalfx::SpatialUpscaler::from_index(value) else {
+                return false;
+            };
+            ackee_render::metalfx::set_wanted(upscaler);
             return true;
         }
         // Rendered frames a second, 0 for none; only a window acts on it.

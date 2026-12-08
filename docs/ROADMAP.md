@@ -5274,10 +5274,11 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:** the generated icon sets have every required size.
   - *Checked 2026-12-06:* `cargo test -p ackee_cli --bin ackee app_icons` (every macOS, iOS and iPadOS size from one image); store screenshots from the device preview (`ackee edit --screenshot --device N --store`); the launch screen is a black storyboard, which the game's first frame replaces, and the window's splash is `[window.splash]`.
 
-- [ ] **100A27 — Samples on Apple.** *(Was 105c, Apple side.)*
+- [x] **100A27 — Samples on Apple.** *(Was 105c, Apple side.)*
   - The platformer, the top-down starter and a 3D starter template on macOS, iOS and iPadOS, in Rust and C++; the 2D showcase (99g) joins when Phase 99 lands.
   - A parity job that runs their reports on the simulator and on the devices.
   - **Tests:** reports identical to the desktop in deterministic mode.
+  - *Checked 2026-12-07 and 08:* `ackee parity platformer starter_top_down starter_third_person --device` passes on the iPhone 14, the 12.9-inch iPad Pro and the iPhone 17 Simulator, in Rust and C++: the reports are the Mac's byte for byte (with the samples' ordinary physics; every machine compared is an arm64 one), and the frames within the tolerance. The two 3D templates have on-screen controls; their hints still name the keyboard's keys.
 
 - [x] **100A28 — Budgets and the book.** *(Was 105d; written for both parts.)*
   - Frame-time, memory and size budgets per reference device, as rows in `docs/perf.md` in ms and fps.

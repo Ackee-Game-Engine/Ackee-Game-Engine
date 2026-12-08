@@ -57,7 +57,7 @@ pub struct MetalFxFrame<'a> {
     pub output_size: [u32; 2],
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(all(target_vendor = "apple", not(target_abi = "sim"))))]
 mod imp {
     /// MetalFX is Apple's.
     pub fn supported() -> bool {
@@ -81,7 +81,7 @@ mod imp {
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
 mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;

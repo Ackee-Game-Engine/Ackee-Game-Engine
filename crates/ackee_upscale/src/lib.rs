@@ -37,7 +37,7 @@
 // The unsafe code is DLSS's, which is Windows only, and MetalFX's, which is Apple's; elsewhere
 // the crate has none and the workspace's `deny` holds.
 #![cfg_attr(
-    any(windows, target_vendor = "apple"),
+    any(windows, all(target_vendor = "apple", not(target_abi = "sim"))),
     expect(
         unsafe_code,
         reason = "DLSS and MetalFX reach the GPU through wgpu-hal"

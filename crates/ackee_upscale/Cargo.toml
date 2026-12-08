@@ -21,8 +21,8 @@ ash.workspace = true
 libloading.workspace = true
 windows-core.workspace = true
 
-# MetalFX, through the objc2 crates wgpu's Metal backend already builds.
-[target.'cfg(target_vendor = "apple")'.dependencies]
+# MetalFX, which the Simulator has not, through the objc2 crates wgpu's Metal backend already builds.
+[target.'cfg(all(target_vendor = "apple", not(target_abi = "sim")))'.dependencies]
 objc2 = "0.6"
 objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice", "MTLPixelFormat", "MTLTexture", "MTLCommandBuffer"] }
 objc2-metal-fx = { version = "0.3", default-features = false, features = ["std", "MTLFXSpatialScaler"] }

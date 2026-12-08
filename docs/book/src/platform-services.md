@@ -20,6 +20,10 @@ game was started from -- or none.
 steam_app_id = 480
 ```
 
+**In-app purchases** are calls of their own, with the App Store behind them on iOS: see
+[Phones and tablets](mobile.md#purchases). An Epic Online Services backend is in the engine but a
+game cannot choose it yet ([Networking](networking.md#anti-cheat-and-eos)).
+
 **Steam** goes through `ackee_steam`, a small C shim loaded at run time, as DLSS goes through
 `ackee_ngx` ([ADR 0082](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0082-platform-services.md)).
 Nothing of Valve's is in the engine or its repository: the shim is built where `STEAMWORKS_SDK`

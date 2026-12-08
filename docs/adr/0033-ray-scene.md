@@ -1,6 +1,6 @@
 # ADR 0033: The ray scene, and reflections traced through it
 
-- **Status:** Accepted
+- **Status:** Accepted; amended 2026-10-03 by [ADR 0077](0077-opacity-micromaps.md) (Phase 28h: opacity micromaps)
 - **Date:** 2026-09-17
 
 ## Context
@@ -106,7 +106,8 @@ its own structures into.
 
 **What it costs.**
 
-- *A second copy of the geometry.* The arena duplicates every mesh's vertices and indices, plus
+- *A second copy of the geometry.* (*Update 2026-12-08:* since Phase 33a the arena is the only
+  copy and meshes draw from it.) The arena duplicates every mesh's vertices and indices, plus
   a per-entity copy for each skinned character and a 65² grid per resident terrain tile.
 - *A wider pre-pass.* The depth and motion pre-pass writes a third target — the octahedral
   shading normal and the roughness — which means the material is bound for every pre-pass draw
@@ -136,7 +137,8 @@ missing and the backend gets the blame for the compiler's limit. Shipping `dxcom
 `dxil.dll` beside the binary is enough: wgpu's default `Dx12Compiler::Auto` loads them and
 falls back to FXC. (wgpu can also link DXC statically, which would save shipping the two files;
 that wants Visual Studio's ATL component to build and is not done here.) Metal has no
-implementation. The check is the adapter's
+implementation. *(Update 2026-12-08: wgpu's Metal backend now offers ray queries on Apple GPUs that
+support them.)* The check is the adapter's
 own answer rather than a backend list, so none of this is a special case; what the engine adds
 is `RenderCaps::why_no_ray_query`, because "this card cannot trace" and "this build cannot
 compile the shader" are the same silence otherwise.

@@ -1,6 +1,6 @@
 # ADR 0028: Terrain
 
-- **Status:** Accepted
+- **Status:** Accepted (extended by [ADR 0088](0088-procedural-terrain.md): procedural terrain; Phase 55 added sparse grids and larger stored tiles ([ADR 0092](0092-a-floating-origin.md) covers the larger tiles), with 128 GPU tile slots; Phase 36 the graph nodes for the height, normal and layer queries)
 - **Date:** 2026-09-15
 
 ## Context

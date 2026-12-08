@@ -69,4 +69,5 @@ goes again on the next frame, held to the server's last list.
   to allocated network ids (and spawn messages); the editor numbers from 1, so neither is near.
 - A namespace is reused after its scene is removed; a reference kept across that by gameplay
   would point into the new scene. Handles, not ids, are what gameplay keeps.
-- HLOD proxies and a world-partition grid are left for when a game's world needs them.
+- HLOD proxies and a world-partition grid are left for when a game's world needs them. (Built in
+  Phase 77 on these added scenes: [ADR 0116](0116-long-views.md).)

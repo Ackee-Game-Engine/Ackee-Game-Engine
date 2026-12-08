@@ -1,6 +1,6 @@
 # ADR 0006: Content packs behind a virtual file system; cooked models; `game.toml`
 
-- **Status:** Accepted
+- **Status:** Accepted (`ackee_project::launcher` is `ackee_project::game_file` since [ADR 0150](0150-the-ackee-launcher.md); the file is still `game.toml`)
 - **Date:** 2026-09-13
 
 ## Context
@@ -14,7 +14,7 @@ We considered:
 ## Decision
 Use option 3.
 - **`ackee_vfs`** owns the `.ackpak` format and a global mount table. `mount(root, pack)` makes the pack's files appear under `root`, a directory that need not exist. `read(path)` looks in mounted packs (most recent mount first) and falls back to `std::fs`. Every engine loader (`ackee_asset`, `ackee_scene`, `ackee_platform`, `ackee_audio`) reads through it, so gameplay paths and engine code are unchanged, and writes (save games, reports) still go to the disk.
-- **The pack format** is a header, an index (name, offset, stored size, size, flags, FNV-1a hash) and the data. Entries are sorted and compressed with LZ4 only when that saves space, so a pack is deterministic. Every read checks the hash. The format carries a version; readers refuse other versions and tell the user to cook again.
+- **The pack format** is a header, an index (name, offset, stored size, size, flags, FNV-1a hash) and the data. Entries are sorted and compressed with LZ4 only when that saves space, so a pack is deterministic. Every read checks the hash. The format carries a version; readers refuse other versions and tell the user to cook again. *Update 2026-12-08: the format is version 2 when a pack lists removed files, and readers take 1 and 2.*
 - **Cooked models:** `ackee cook` imports each glTF and stores the resulting `ModelData` (meshes, materials, decoded images, skeleton, clips) in a versioned binary form under the original name. `load_gltf` recognizes the magic, so the renderer and animation code see exactly the data the importer produced; tests compare the two bit for bit. Textures stay PNG (already compressed), and sounds stay WAV.
 - **Cooking validates:** the startup scene is parsed with its prefabs resolved, every prefab file is parsed, the input map is parsed, and each model and texture a scene or prefab references must exist inside the asset directory. References that leave the directory fail the cook, which is why the demo's crate model moved into `demo_assets/models`.
 - **`game.toml`** (in `ackee_project::launcher`) describes a packaged game: modules, pack, scene, input map and window. `ackee package` writes it next to a copy of the player named after the project, the release-built module and the pack. The player reads it when started without arguments (or with `--game`); command-line options still override it, which is how CI replays input against a packaged build.

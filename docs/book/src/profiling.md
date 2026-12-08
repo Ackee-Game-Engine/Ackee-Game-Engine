@@ -103,8 +103,9 @@ Tracing only reads: it changes no frame and no report.
 (Phase 85d):
 
 ```bash
-ackee perf samples/villa --sequence flythrough.sequence.ron --out perf/villa.json
-ackee perf samples/villa --sequence flythrough.sequence.ron --baseline perf/villa-base.json --threshold 5
+ackee perf samples/villa_rust --replay samples/villa_assets/replays/tour.ron --out perf/villa.json
+ackee perf samples/villa_rust --replay samples/villa_assets/replays/tour.ron \
+    --baseline perf/villa-base.json --threshold 5
 ackee perf --compare perf/villa-base.json perf/villa.json --json
 ```
 

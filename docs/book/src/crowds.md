@@ -27,7 +27,9 @@ fixed tick.
 Rectangles and goals are on the ground, given as x and z relative to the crowd's entity. Each
 agent walks to the goal its number picks, in turn. The ground is a grid over `area`, with
 `cell`-sized cells. Where the scene has a [navigation mesh](navigation.md), only the cells on the
-mesh are walkable, so walls, stalls and water stop agents as they stop characters.
+mesh are walkable, so walls, stalls and water stop agents as they stop characters; `blocked` lists
+rectangles no one walks through besides. `max_speed` (1.4 m/s), `radius` (0.3 m), `walk_clip`
+(`"Walk"`) and `idle_clip` (`"Idle"`) are the agents' own.
 
 ## How they walk
 
@@ -132,7 +134,9 @@ whether it has arrived.
 - **Removing a crowd.** Its agents go with it.
 
 The step walks the same `CrowdAgent` column on the worker pool, each agent reading the state at
-the start of the step, and gives the same bits as before agents were entities.
+the start of the step, and gives the same bits as before agents were entities. Agents as entities
+(Phase 67a, 2026-11-15) cost about 1 ms of a 10,000-agent step over the crowd keeping them in slots
+of its own (see `docs/perf.md`); the steering itself is the step's cost.
 
 ## Drawing many of them
 
@@ -171,6 +175,3 @@ after the step's pushes.
 
 - **Ground following.** Agents walk on the plane of their crowd's entity; a market on a slope
   needs one crowd a level.
-- **Agents as entities** (Phase 67a, 2026-11-15) cost about 1 ms of a 10,000-agent step over
-  the crowd keeping them in slots of its own (see `docs/perf.md`); the steering itself is the
-  step's cost.

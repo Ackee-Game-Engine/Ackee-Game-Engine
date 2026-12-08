@@ -21,7 +21,9 @@ uniform array walked whole by every pixel that could see one.
 The budget is `max_tlas_instance_count`, capped by what one storage binding holds of the 80-byte
 ray objects beside the instances: the renderer asks for a 128 MiB binding, which is 1,677,721 on
 either backend here. Raising the binding would resize the geometry arena and virtual geometry's
-page pool, which size themselves by it, and change every frame they draw. The instance and object
+page pool, which size themselves by it, and change every frame they draw. (*Update 2026-12-08:*
+since [ADR 0065](0065-the-geometry-arena-has-one-owner.md)'s "Large arenas" the device does ask for
+a larger binding, for the arena alone; this budget still counts 128 MiB.) The instance and object
 buffers still start at 64 and double. Past the budget, the instances nearest the camera are kept
 (squared distance to each bounds centre, ties to the earlier), in their original order.
 

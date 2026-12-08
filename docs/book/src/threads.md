@@ -37,7 +37,8 @@ and what one thread runs. **Layers** come from that order plus the declarations 
 serial order, each system lands in the first layer after everything earlier it must follow or
 could see.
 
-`cargo run -p ackee_engine --example describe_schedule` prints the current schedule:
+`cargo run -p ackee_engine --example describe_schedule` prints the current schedule. These
+are a few of the fixed step's systems, the rest left out and the layers numbered without them:
 
 ```text
 FixedUpdate
@@ -253,6 +254,9 @@ then either the work belongs in a request, or the type should not be `parallel`.
 
 `on_begin_play` always runs on the main thread, because constructing an instance can change the
 world's shape. Graph components are always serial.
+
+A module's [systems](data-and-systems.md#parallel-and-main-thread-systems) join the schedule with
+their declarations, as the engine's own do, and run beside whatever they cannot collide with.
 
 ## Physics, cooking and baking
 

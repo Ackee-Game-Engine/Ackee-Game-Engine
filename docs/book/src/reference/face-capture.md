@@ -112,9 +112,9 @@ face is a few tens of kilobytes of text. Saving a clip that was loaded gives the
 same text back, so a clip in version control does not churn. See [the
 command-line reference](cli.md) for its options.
 
-A clip is played by the **face layer** of a character's animation graph, which
-writes the 52 weights and the three rotations over whatever the rest of the
-graph produced. A performance is authored against the ARKit vocabulary and not
+A clip is played by the character's **face**, a layer that runs after the
+animation graph and writes the 52 weights and the three rotations over whatever
+the graph produced. A performance is authored against the ARKit vocabulary and not
 against your character, so the two have to be introduced:
 
 - If the character's morph targets carry the ARKit names — after the folding

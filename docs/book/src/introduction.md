@@ -58,22 +58,29 @@ impl Behaviour for Spinner {
 - **Geometry at scale:** the GPU culls and draws a scene one [meshlet](gpu-driven.md) at a
   time, and [virtual geometry](virtual-geometry.md) streams meshes of millions of triangles at
   the detail the frame can resolve.
-- **2D rendering:** sprites, sprite sheets and animations, and an orthographic camera.
-- **Terrain:** streamed heightfield tiles with splat layers, grass and trees, and ground
-  queries for gameplay code.
+- **2D:** sprites and sprite animation, tilemaps, 2D physics, 2D lights and 2D skeletons, and an
+  orthographic camera.
+- **Terrain and water:** streamed heightfield tiles with splat layers, grass and trees, terrain
+  generated from graphs, and [water](water.md) with waves, buoyancy and swimming.
 - **[Weather and time of day](weather.md):** one deterministic, replicated state — a clock that
   turns the sun and the moon, presets that are render overrides, wind and wind zones, rain and
   snow in the air, wet ground, puddles, settling snow and footprints in it, storms with seeded
   lightning and thunder delayed by distance.
-- **Particles**, **in-game UI** (text, rectangles, images), **physics** (rapier) with joints,
-  motors and **ragdolls**, **audio** (kira), **input action maps**, and recording and replaying
-  input.
+- **Particles**, **in-game UI** with layouts, rich text, localisation and accessibility,
+  **physics** (rapier) with joints, motors, **ragdolls**, vehicles and destruction,
+  **navigation** and crowds, **audio** (kira) with buses, effects and synths, **input action
+  maps** for keys, pads and touch, and recording and replaying input.
+- **Characters:** animation graphs, sequences, inverse kinematics, faces, hair and cloth, and a
+  character creator.
+- **[Data and systems](data-and-systems.md):** plain-data components and systems on the engine's
+  ECS, for thousands of things at once, in both languages.
 - **Networking:** server-authoritative replication with client prediction, interpolation, RPCs
   and lag compensation, and a dedicated server.
 - **Visual scripting:** graphs as a third gameplay language, beside native code or on their
   own, with a graph editor and a debugger.
 - **An editor** with a viewport, gizmos, hierarchy, inspector, content browser, play-in-editor
-  (networked too), terrain tools, undo/redo and a profiler.
+  (networked too), terrain tools, graph editors, a sequencer, undo/redo and a profiler; and
+  [a launcher](launcher.md) for projects and starter templates.
 - **AI assistants:** an [MCP server](assistants.md) through which an assistant reads and edits
   a project, builds it and runs it.
 - **Shipping:** `ackee package` builds a release module, cooks the assets into one content pack
@@ -106,5 +113,5 @@ The first chapters get you from a fresh checkout to a running game. The middle c
 each engine feature, always with both languages side by side. The reference chapters describe
 the command-line tool, the file formats and the engine's architecture.
 
-Every sample in the repository exists in both languages, and CI checks that the C++ and Rust
-versions play and render identically.
+Nearly every [sample](samples.md) in the repository exists in both languages, and `ackee parity`
+checks that the C++ and Rust versions play and render identically.

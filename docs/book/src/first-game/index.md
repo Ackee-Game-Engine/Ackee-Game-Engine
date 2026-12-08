@@ -39,7 +39,8 @@ target/debug/ackee new my_game --template fps --lang rust --dir ..
 
 Use `--lang cpp` for C++ or `--lang graph` for graphs alone: the three versions of a template
 are the same game, number for number. The editor makes one too: **Help > Templates & Samples**
-(or the **Getting Started** panel's first step) has the four, a language, a name and a folder.
+(or the **Getting Started** panel's first step) has the four, a language, a name and a folder. So
+does [the launcher](../launcher.md#new-project), on its **New Project** page.
 
 `my_game` holds:
 

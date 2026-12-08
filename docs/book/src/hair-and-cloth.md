@@ -91,7 +91,7 @@ A character names its grooms and its cloth side-cars in its `*.character.ron`:
 ```ron
 (
     model: "Ada.glb",
-    ragdoll: "Ada.ragdoll.ron",
+    ragdoll: Some("Ada.ragdoll.ron"),
     hair: [
         (groom: "Ada.bob.ackhair", joint: "head", simulate: Some(true)),
     ],
@@ -330,7 +330,7 @@ Gameplay that wants to run before or after either orders itself with the labels:
 
 ```rust
 use ackee_engine::game::labels::{CLOTH, HAIR};
-app.add_system(Stage::FixedUpdate, system(my_system).after(CLOTH));
+app.add_system_to(Stage::FixedUpdate, system(my_system).after(CLOTH));
 let _ = HAIR;
 ```
 
@@ -357,8 +357,8 @@ breakdowns.
   Raise `iterations` before `substeps`: a sweep is cheaper than an integration.
 - **`blend: 0.0` is free**, which makes it the right thing for a far level of detail or a paused
   cut-scene.
-- **Twelve capsules and six** are hard limits; a longer list is truncated nearest-first, so a
-  garment keeps the hips and loses an arm rather than the other way about.
+- **Twelve capsules a garment and eight a groom** are the renderer's hard limits; a longer list is
+  truncated nearest-first, so a garment keeps the hips and loses an arm rather than the other way about.
 - **Morph targets do not move cloth.** A garment's particles are skinned by the joints alone. A
   blendshape that moves a chest moves the skin under the garment and not the garment.
 - **Hair does not cast into the shadow cascades**, and cards do not follow the renderer's own

@@ -1,7 +1,8 @@
 # ADR 0138: Store readiness
 
-- **Status:** Accepted for the decisions below; the measurements they set up are Phase 100A23's
+- **Status:** Accepted for the decisions below; the measurements they set up were taken in Phase 100A23 (`docs/perf.md`)
 - **Date:** 2026-12-03
+- **Phase:** 100A25 to 100A28
 - **Builds on:** [ADR 0016](0016-static-module-linking.md) (one binary with the modules linked in),
   [ADR 0071](0071-scalability-settings.md) (scalability settings),
   [ADR 0135](0135-touch-and-the-phone.md) (touch and the phone as a platform)

@@ -95,7 +95,9 @@ requests) asks which cells it wants — through `ackee_pcg::stream::CellSource`,
 cells of the box within `radius` of the streaming sources of Phases 43c/55, nearest first — makes
 at most `budget` of the missing ones on the CPU, spawns what they place as unreplicated entities,
 and despawns the cells it no longer wants. A `ProceduralCellRequests` component replaces the
-sources: the hook Phase 77's world-partition streaming cells (77c, not built yet) attach to. The
+sources: the hook Phase 77's world-partition streaming cells (77c, not built yet) attach to.
+*(Update 2026-12-08: 77c's grid is built ([ADR 0116](0116-long-views.md)) but does not use the
+hook; only gameplay's `procedural_request_cells` sets the component.)* The
 ground under a runtime volume is a plane at the entity's height: each peer streams terrain round
 its own camera, and a cell must not depend on what is resident. Tested over the loopback with
 100 ms latency and 5% loss: the server walks a replicated source 200 m, never makes more than two
@@ -111,7 +113,8 @@ cells a frame, and its client makes every cell it makes with the same hash, late
 
 - One spline interface, no second spline type: `SplinePath` is implemented for Phase 51's terrain
   splines (and a plain polyline). Phase 78's `ackee_geometry::spline::Spline` (on its own branch)
-  gets an implementation once both are merged.
+  gets an implementation once both are merged. *(Update 2026-12-08: it has one, in
+  `ackee_pcg::sources`.)*
 - Scripts and graphs cannot yet ask for a volume's cells or regenerate one: the calls are listed
   for ABI 1.51. *(2026-11-07: added in ABI 1.51, [ADR 0125](0125-abi-1-51.md): `procedural_cells`,
   `procedural_request_cells`, `procedural_follow_sources`, `procedural_instances_near`,

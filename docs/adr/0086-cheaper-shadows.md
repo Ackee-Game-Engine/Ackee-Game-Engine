@@ -1,6 +1,6 @@
 # ADR 0086: Cheaper shadows are measured on the reference machine first; the path-traced reference view is built
 
-- **Status:** Proposed (Phase 48). 48b is built; 48a's measurements are not yet taken.
+- **Status:** Proposed (Phase 48). The path-traced reference view (48b) is built. Which shadow technique to build (48a) is undecided: the villa's cascades were measured on 2026-10-11, and the Veilwood and the two candidates are not yet.
 - **Date:** 2026-10-09
 
 ## Context

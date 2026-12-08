@@ -70,7 +70,8 @@ and play-in-editor covers the live half.
 ### Permissions, not sandboxing alone
 `[mcp] allow` in `ackee.toml` says what an assistant may do: `read`, `edit`, `code`, `build`,
 `run`, `live`. The default is everything but `live`, so a server never takes hold of a window
-unless the project says it may. A tool the server is not allowed is not listed, and calling it
+unless the project says it may. (*Update 2026-12-08:* `network`, also off by default, came with
+the asset libraries of Phase 24.) A tool the server is not allowed is not listed, and calling it
 anyway comes back with the permission it needed.
 
 Underneath that, and whatever the list says: every path is relative and checked against the

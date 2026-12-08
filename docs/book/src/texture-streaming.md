@@ -26,7 +26,8 @@ const bool streaming = graphics("texture_streaming_active") != 0.0f;
 It is one of the [scalability settings](scalability.md): kept in the player's settings like the
 others, and in force before the first scene of the next run loads. **0 is the renderer as it was**:
 every level of every texture loaded, the shaders built exactly as before, every frame the same
-bytes.
+bytes. A phone or a tablet starts with a budget, from its [mobile
+preset](mobile.md#presets-heat-and-battery): 384, 768 or 1,536 MiB.
 
 ## What streams
 

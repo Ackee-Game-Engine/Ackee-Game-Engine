@@ -20,7 +20,8 @@ mods are all mounted at one root in that order; a patch is a pack of only what c
 file the new version dropped is a *removed* entry (pack format 2, written only by packs that
 have one, so others are byte-identical to before) that hides the file in the mounts before it
 and on the disk beneath them. Mounts stay process-wide: the asset cache is shared by every world
-of a process, so a pack mounted for one world only would leak into the others (ADR 0021).
+of a process, so a pack mounted for one world only would leak into the others
+([ADR 0006](0006-content-packs.md)).
 
 ### One trait, three backends, and a record that is the run's
 
@@ -71,6 +72,8 @@ has.
 - Leaderboard entries are not downloaded through the shim yet (interface 1 submits only); the
   trait has `scores` for when they are.
 - Consoles need their vendors' agreements; Epic Online Services can follow as a second backend.
+  (Its engine side came in Phase 88, [ADR 0109](0109-dedicated-servers-and-scale.md); a shim built
+  against Epic's SDK has not.)
 - Graph modules declare no tests: `test_fail` and `test_pass` have no node.
 
 ## Amendment (2026-10-10, the audit of Phases 36-67)

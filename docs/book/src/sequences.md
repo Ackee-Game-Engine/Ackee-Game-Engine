@@ -143,7 +143,7 @@ ackee render samples/villa_rust --sequence cutscenes/tour.sequence.ron --out fra
 
 ## Cinematics
 
-Phase 81 adds what a cutscene or a trailer is cut from ([ADR 0118](../../adr/0118-cinematics.md)).
+Phase 81 adds what a cutscene or a trailer is cut from ([ADR 0118](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0118-cinematics.md)).
 
 ### Curves, shots, sub-sequences, fades and takes
 

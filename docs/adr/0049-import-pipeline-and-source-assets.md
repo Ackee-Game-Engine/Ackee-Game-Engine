@@ -105,6 +105,8 @@ or overrides its own in `import_presets/`. Nothing in the engine knows what Maya
 - **Punctual lights** in glTF are accepted and counted in a warning, not made into entities.
 - **FBX in-between blend shapes** keep only their full-weight shape.
 - **Generated levels** are not made for skinned models, and drop vertex colours and morph targets.
+  *(Update 2026-12-08: skinned models get them since Phase 75f. Phase 35e also added BVH motion as a
+  source, with a tenth built-in preset.)*
 - **USD and USDZ** are not read; they are on the stretch list.
 
 ## Alternatives considered

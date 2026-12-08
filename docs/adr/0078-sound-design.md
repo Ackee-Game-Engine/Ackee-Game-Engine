@@ -92,7 +92,8 @@ force event with whether it passed a threshold the pair asked for itself, so gam
   music file is never a container voice.
 - Sound files under `samples/` that are new are FLAC written uncompressed by
   `scripts/make_impact_sounds.py`, since `samples/**/*.wav` goes to Git LFS.
-- HRTF waits until a headphone setting or VR asks for it, as the roadmap says.
+- HRTF waits until a headphone setting or VR asks for it, as the roadmap says. (Built in Phase 83,
+  behind the `audio.hrtf` setting: [ADR 0108](0108-the-mix-desk.md).)
 
 ## Addendum: the audit's gaps (2026-10-10)
 

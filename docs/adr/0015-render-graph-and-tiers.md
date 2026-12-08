@@ -1,6 +1,6 @@
 # ADR 0015: A frame graph, two capability tiers, and preprocessed hot-reloadable WGSL
 
-- **Status:** Accepted
+- **Status:** Accepted (the WGSL preprocessor replaced by WESL for most shaders, [ADR 0124](0124-wesl-shader-modules.md))
 - **Date:** 2026-09-13
 - **Supersedes:** the "grows into a render graph" wording in ADR 0003, which described a render
   graph that didn't exist.
@@ -43,7 +43,9 @@ Reloading shaders meant restarting the program.
     (`crates/ackee_render/src/renderer.rs`).
 - **Tiers (`RenderCaps`, `Tier`).**
   - `Full` needs compute shaders, at least 8 storage buffers per stage with vertex storage,
-    and a non-GL backend.
+    and a non-GL backend. *Update 2026-12-08: also 32 sampled textures per stage, cube map
+    arrays and comparison samplers (`RenderCaps::FULL_SAMPLED_TEXTURES`,
+    `FULL_DOWNLEVEL_FLAGS`).*
   - Everything else is `Downlevel`.
   - `ACKEE_RENDER_TIER=downlevel` or `Renderer::set_tier(Tier::Downlevel)` forces Downlevel
     on any GPU. Full can only be selected where it is supported.

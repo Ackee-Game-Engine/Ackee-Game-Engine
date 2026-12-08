@@ -1,6 +1,7 @@
 # ADR 0056: Gamepads through gilrs, read as recorded input, and the mouse wheel
 
-- **Status:** Accepted
+- **Status:** Accepted; on macOS and iOS the pads Apple supports are read through GameController
+  since Phase 100A17, and native Steam Input came with [ADR 0095](0095-local-players.md)
 - **Date:** 2026-09-28
 
 ## Context

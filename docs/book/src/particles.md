@@ -50,6 +50,7 @@ exhaust, sparks, dust, magic, explosions and star fields, in 2D and 3D alike.
 | `collision`, `sub_emitters` | none | [Collision and sub-emitters](#collision-and-sub-emitters) |
 | `mesh`, `stretch` | none, `0.0` | [Meshes and streaks](#meshes-and-streaks) |
 | `trail` | none | [Trails](#trails) |
+| `keep_density` | `false` | Drawn whole at every [particle density](#fewer-particles-on-a-slower-card) |
 
 Particles live in world space: moving the emitter leaves a trail.
 
@@ -66,13 +67,15 @@ spark or a splash wants `0`, because a spark is heavy and fast and the air barel
 The wind is read once, when a particle is born, and carried for the rest of its life as a
 constant velocity added to the closed form — so a particle that is `wind: 1.0` and two seconds
 old in a five-metre-a-second wind is ten metres downwind of where still air would have left it.
-A gust that arrives after a puff of smoke has left moves the next puff, not that one.
+A gust that arrives after a puff of smoke has left moves the next puff, not that one. On the Full
+tier, particles the GPU places also answer the change in the wind where they now are, read from
+the [wind volume](weather-map.md#the-wind-field) round the camera.
 
 ```ron
 particles: Some((rate: 20.0, speed: (0.1, 0.4), size: (0.8, 2.0), additive: false, lit: true, wind: 1.0)),
 ```
 
-The wind itself is the world's one wind, which the weather drives; a world where nothing sets
+The wind itself is the world's, which the weather drives; a world where nothing sets
 one is still air, and an emitter whose `wind` is zero never looks at it either way. An emitter
 standing inside a [wind zone](weather.md#wind-zones) — a fan, a vent, the lee of a wall — is born
 into that zone's wind instead: the field is sampled once per emitter, at where the emitter stands.
@@ -354,7 +357,8 @@ shows their size; drawing them in the renderer's particle pass is still to come.
 
 **Grids.** A `Grid` module simulates smoke or a simple fluid on a 2D or 3D grid on the Full tier:
 advection, buoyancy and a pressure projection, with neighbour queries for particle fluids. The
-Downlevel tier keeps CPU particles at `downlevel_fraction` of the count instead.
+Downlevel tier keeps CPU particles at `downlevel_fraction` of the count instead. So far the solver runs
+only in `ackee_fx`: the engine does not yet run or draw a grid in a game.
 
 **Light.** A `Light` module makes up to `max_lights` of the emitter's particles point lights
 through the clustered lights, each in its particle's colour. At most 64 particle lights a frame
@@ -392,4 +396,4 @@ The `effects.*` MCP tools do the same for an assistant.
 
 The [fire-and-smoke sample](samples.md) (`samples/fire_smoke_*`) has all of it: flames that light
 the stones, smoke a CPU module swirls, and embers with a GPU module. See
-[ADR 0121](../../adr/0121-effect-graphs.md).
+[ADR 0121](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0121-effect-graphs.md).

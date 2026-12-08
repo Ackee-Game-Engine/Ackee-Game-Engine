@@ -236,6 +236,7 @@ let written = baked.write(Path::new("assets/characters"))?;
 | `micro_tiling` | 52.0 | How many times the pore map repeats across the skin atlas |
 | `head_map` | 2048 | The head's own texture sheet, in texels; 0 leaves the head on the body's atlas |
 | `mass` | 70.0 | What the ragdoll weighs, in kilograms |
+| `level_maps` | 0 | Texels a side of a normal map baked for the first lower level from the full-detail mesh, halved for each level after; 0 bakes none |
 
 `BakeOptions::small()` is the same thing with 64/32/32 maps, a 64-texel head sheet and one
 level — a bake a test can afford. The head sheet is small rather than off, because the split is
@@ -535,9 +536,8 @@ beside it — `ackee import` warns when a model is not in one.
 
 ## What is not there yet
 
-- **Wrinkle maps and region masks are not generated.** The `Skin` template takes them (see
-  [3D rendering](rendering.md#skin-eyes-and-teeth)); the bake writes a base colour, an
-  occlusion-and-roughness map, a pore normal and an iris, and a material that wants the other two
-  names files of its own.
+- **Wrinkle maps are not generated.** The `Skin` template takes them (see
+  [3D rendering](rendering.md#skin-eyes-and-teeth)), and a material that wants them names files of
+  its own. Region masks are generated for the head only.
 - **One base, one body type.** The shipped pack is a single 1.659 m figure with eighteen sliders.
   Bringing a richer base is the import path above.

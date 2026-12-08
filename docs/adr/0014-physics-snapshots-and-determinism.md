@@ -56,4 +56,5 @@ no SIMD differences), which makes the simulation slower.
     must match it before the cross-platform claim holds. The test fails loudly if they don't.
   - `ackee_physics` on wasm32 is not yet checked. *Update: `scripts/ci-local.sh wasm-check` now
     runs `cargo check --target wasm32-unknown-unknown -p ackee_physics --features deterministic`;
-    the reference hash itself is still only computed on x86-64 Windows.*
+    the reference hash itself was then only computed on x86-64 Windows. Update 2026-12-08: hosted
+    CI (`.github/workflows/ci.yml`) also checks it on Ubuntu.*

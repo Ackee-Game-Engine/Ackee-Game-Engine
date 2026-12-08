@@ -17,9 +17,10 @@ on a machine where the launcher has not been built.
 
 The window reads from the top down: the menu bar, with the project and the open scene in the
 middle of it (and a dot while there are unsaved changes); the toolbar, with the move, rotate
-and scale tools, world or local axes, snapping and the three snap sizes (metres, degrees and
-scale steps), and **Simulate** on the left, **Play**, pause and step in the middle, and
-**Build** on the right; the docked panels; and the status bar.
+and scale tools, world or local axes, snapping with the three snap sizes (metres, degrees and
+scale steps) and their **Presets**, surface snapping, measuring and **Simulate** on the left,
+**Play**, pause and step in the middle, and **Build** and **[Graphics](#graphics)** on the
+right; the docked panels; and the status bar.
 While the game runs, the window wears a Rust-orange line along its top, the scene's name
 becomes `PLAYING`, and the view is framed in the same color, so a running game is never
 mistaken for the scene.
@@ -71,10 +72,16 @@ as it is everywhere else.
     side views; turning the view goes back to perspective, and the right button pans an axis
     view); the **Show** menu — **Game View (G)**, which hides everything the editor draws over
     the scene, the grid and its spacing, camera and light icons, selection bounds and gizmos,
-    physics shapes, the world axes in the corner, and **Stats** (frame rate, meshes drawn and
-    culled, draw calls, lights, particles and entity counts); and the **Camera** menu — fly
+    physics shapes, the navigation, the [weather map](weather-map.md), rooms, the world axes in
+    the corner, and **Stats** (frame rate, meshes drawn and
+    culled, draw calls, lights, particles and entity counts), with the
+    [path-traced reference](#checking-lighting-against-ground-truth), **Colour Vision** and
+    **Language** previews ([Strings, captions and accessibility](accessibility.md)) and
+    **Device**, which plays the Game view inside a phone's or tablet's screen
+    ([Phones and tablets](mobile.md#trying-it-in-the-editor)); and the **Camera** menu — fly
     speed, field of view, bookmarks, piloting and snapping. On its right: the **Scene / Game**
-    camera switch, the shading menu, and the **Physics** and **Collider** overlays.
+    camera switch, the pipeline the view draws with (the project's, **Forward** or
+    **Deferred**), the shading menu, and the **Physics** and **Collider** overlays.
   - **Split views:** the number at the strip's left splits the scene view in two, or in four
     as Unreal's 4-up. The first view is the rendered scene; the others are wireframe views,
     Top, Front and Side at first, each with its own camera, a view angle menu and a button to
@@ -103,7 +110,8 @@ as it is everywhere else.
     them are the buffer and optimization views: **Normals**, **Light clusters** (how many point
     and spot lights reach each part of the view: blue for none, green, red at 16, white beyond),
     **Shadow cascades** (red, green, blue and yellow bands for the sun's shadow cascades),
-    **Overdraw** (brighter where surfaces are drawn over each other) and the rest.
+    **Overdraw** (brighter where surfaces are drawn over each other) and the rest; and at the
+    bottom the deferred pipeline's G-buffer, a channel at a time, in a view drawn deferred.
   - The view's **Physics** toggle outlines every collider, joint and contact, while editing
     (colliders where the scene puts them) and in play mode (where the simulation has them).
   - The selection's own collider is outlined in green and its joint drawn in orange: the
@@ -129,12 +137,12 @@ as it is everywhere else.
   the top. Click one to place it in front of the camera, or drag it into the scene view to put
   it on the surface under the cursor. Besides the primitives, lights and cameras there are rect
   and disc lights, a sky atmosphere, a fog volume, a decal, a post process volume, light probe
-  and reflection probe volumes, a wind zone, a reverb zone, a room and a portal, trigger boxes
+  and reflection probe volumes, a wind zone, a reverb zone, a streaming volume, a room and a portal,
+  trigger boxes
   and spheres and a blocking volume.
 - **Hierarchy:** the scene as a tree, with a filter and an icon for what each entity is
-  (light, camera, mesh, physics body, script, sprite, particles). Create entities from presets (Empty, Cube,
-  Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
-  Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename (double-click or **F2**), duplicate
+  (light, camera, mesh, physics body, script, sprite, particles). Create entities from the presets
+  Place Actors has, at the top level or as children (right-click > Create Child); rename (double-click or **F2**), duplicate
   (Ctrl+D) and delete them. Ctrl+click adds to the selection and Shift+click selects a range;
   duplicate, delete and dragging act on the whole selection as one undo step. Selecting in the
   scene view opens the entity's parents and scrolls it into sight.
@@ -150,14 +158,16 @@ as it is everywhere else.
   - Right-click > Make Prefab writes the entity and its children to `prefabs/<name>.ron`
     (numbered if that file exists) and turns the entity into an instance of it, in place. It
     is one undo step, and undoing it takes the file away again.
-- **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
-  point, spot, rect and disc light, light probes, reflection probe, sky atmosphere, fog volume,
-  decal, terrain, streaming source, rigid body, collider, joint, character controller,
-  replicated, sprite, 2D camera, particles, wind zone, reverb zone, room, portal, animator,
-  ragdoll, character,
-  socket) and
-  gameplay
-  component properties. Each component is a card that folds away, with its icon, a language
+- **Inspector:** edits the engine's components (transform, mesh, material, camera, directional,
+  point, spot, rect and disc light, light probes, reflection probe, planar reflection, sky
+  atmosphere, fog volume, decal, render volume, lens flare, terrain, streaming source and
+  volume, rigid body, collider, joint, character controller, destructible, soft body,
+  replicated, sprite, 2D camera, particles, trail, wind zone and motor, weather volume, storm
+  cell, reverb zone, room, portal, navigation link and area, gameplay tags, attributes,
+  abilities, smart object, state machine, pawn, camera rig, cinematic camera, blockout, spline,
+  impostor, crowd, animator, ragdoll, character, socket) and gameplay component properties. The
+  scene's other sections (2D physics and lights, world canvases, water and the rest) have no card:
+  write them in the [scene file](scenes.md), or through an assistant's `scene.set_section`. Each component is a card that folds away, with its icon, a language
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
   right end that removes it; a component that comes from a prefab is tagged **PREFAB** and
   stays. The filter above the cards narrows them by name, which is the quick way to one
@@ -176,8 +186,11 @@ as it is everywhere else.
   - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
     Duplicate point at each other's copies.
 - **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, ambient
-  occlusion, gravity), the weather and the time of day (see [Weather](#weather) below), the
-  anti-aliasing and upscaler (see [Upscaling](#upscaling) below) and globals.
+  occlusion, gravity), the scene's [sky asset](skies.md), [toon shading and
+  outlines](rendering.md#toon-shading-and-outlines), the weather and the time of day (see
+  [Weather](#weather) below), the [forecast](weather-map.md#forecasts), the
+  anti-aliasing and upscaler (see [Upscaling](#upscaling) below), globals, and what the render
+  volumes at the camera come to.
 - **Content:** the asset directory: its folders as a tree down the left, and the open folder
   as tiles colored by kind, with the path above them and chips that narrow the folder to
   models, textures, materials, prefabs, scenes, graphs or sounds (folders always show). A
@@ -193,9 +206,11 @@ as it is everywhere else.
     (every scene, prefab and asset that refers to it is rewritten; the open scene in memory, as
     an undo step, so its unsaved edits stay), **Duplicate**, or **Delete**, which says what
     still uses it and moves it into `<project>/.ackee/trash` rather than deleting it.
-    Right-click between the tiles for **Import Files Here...**, **New Folder** or **New
-    Material**; a material or a texture's menu also has **Assign to Selection**, and an
-    imported model's has **Reimport** and **Open Source File**.
+    Right-click between the tiles for **Import Files Here...**, **New Folder**, **New
+    Material**, **New Particles**, **New Sequence** or **New Graph**; a material or a texture's menu also has **Assign to Selection**, and an
+    imported model's has **Reimport** and **Open Source File**; an `.hdr` or `.exr` has **Make
+    Sky** and a `*.sky.ron` **Use as Sky** ([Skies](skies.md)); and in a project under Git or
+    Perforce every file has **Source Control** ([Source control](pipeline.md#source-control)).
   - **The asset database** (Phase 73) stands behind the browser: a registry of every file's
     id, type, tags, licence, references and sizes, kept current by the editor's file watcher
     (a look at the disk every two seconds, and after every file the editor writes). **Rename**
@@ -224,7 +239,8 @@ as it is everywhere else.
   closer) over the scene's sky or any `.hdr` in the project, **Lit**, **Unlit**, as a
   **Wireframe**, as its **Normals** or as its **UV** layout, with a slider through its levels
   of detail and their triangle counts; a texture is shown a channel at a time (**RGBA**, **R**,
-  **G**, **B**, **A**), which is how a packed occlusion-roughness-metallic map is read; a
+  **G**, **B**, **A**), which is how a packed occlusion-roughness-metallic map is read, and
+  with **As cooked** on as the cook stores it, a mip level at a time; a
   material is shown on a sphere.
 - **Library:** Poly Haven and ambientCG, searched and imported from without leaving the
   editor; see [The asset library](#the-asset-library) below. Off until **Online asset
@@ -236,7 +252,8 @@ as it is everywhere else.
   **Assign to Selection** puts it on the selected entities.
 - **Console:** the engine log and build output. Each severity (info, warnings, errors, build
   output) has a switch with its count, **Collapse** folds a run of the same line into one with
-  a count, and the filter narrows by text.
+  a count, and the filter narrows by text. The line at the bottom takes
+  [console variables and commands](console.md#the-editor-and-mcp).
 - **Problems:** what is wrong, in a list that stays: the compile errors and warnings of every
   open graph (a graph is compiled when it is saved, and **Compile open graphs** does them
   all), each a link to its node; imported models whose source has changed, each with
@@ -246,7 +263,8 @@ as it is everywhere else.
   its asset; under **Asset rules**, what the asset database finds each time a file is saved or
   changes on disk -- references that cannot be followed (a missing id, a redirected path) and
   the project's [`[assets]` rules](packaging.md#asset-checks) -- each with its asset, line and
-  fix, a link to the asset; and the latest errors the log has seen.
+  fix, a link to the asset; under **This GPU**, the features this machine has off and why; and
+  the latest errors the log has seen.
 - **History:** the scene's undo steps, newest first, with undone steps above the current one.
   Click a step to undo or redo as far as it. Steps an attached
   [assistant](assistants.md) made carry its mark, and the menu bar shows when one is
@@ -263,7 +281,30 @@ as it is everywhere else.
 - **Graph editor:** visual scripts open in their own tabs; see
   [Visual scripting](visual-scripting.md#the-graph-editor). An animation graph
   (`*.animgraph.ron`) opens in the same editor, with pose pins and state machines; see
-  [Animation graphs](animation-graphs.md).
+  [Animation graphs](animation-graphs.md). So do the
+  [other kinds of graph](visual-scripting.md#graph-files).
+
+The **Window** menu has the rest, each described with its subject:
+
+| Panel | What it is for |
+|---|---|
+| **Frame Debugger**, **Timeline** | The last frame's passes, and a trace's frames ([Profiling](profiling.md)) |
+| **Network** | Networked play ([below](#playing-a-networked-game)) |
+| **Audio** | Voices, buses, meters and why a sound is silent ([Audio](audio.md)) |
+| **Animation** | Clips, retargeting, motion matching and keying ([The animator's desk](animators-desk.md)) |
+| **Sequencer** | A sequence's tracks ([Sequences](sequences.md)) |
+| **Particles** | An emitter or an effect, with a live preview ([Particles](particles.md#the-particle-editor)) |
+| **Tiles** | Painting tilemaps ([Tilemaps](two-d.md#painting-in-the-editor)) |
+| **Level Design** | Blockouts, splines, vertex paint and scattering ([Level design](level-design.md)) |
+| **Procedural** | Point graphs ([Point graphs](point-graphs.md#in-the-editor)) |
+| **World** | Streaming cells, data layers and the foliage brush ([The World panel](far-field.md#the-world-panel)) |
+| **UI Designer** | Menus and HUDs as layouts ([In-game UI](ui.md#layouts-and-the-ui-designer)) |
+| **Systems** | The modules' systems and resources ([Data and systems](data-and-systems.md#tools)) |
+| **Find in Graphs** | Searching every graph ([Visual scripting](visual-scripting.md#the-graph-editor)) |
+| **Pipeline**, **Source Control** | Batch actions and scripts; status, locks and check-outs ([Pipeline](pipeline.md)) |
+| **Getting Started**, **Templates & Samples** | [Help](#help) |
+
+The panels of the project's [editor extensions](editor-extensions.md) are listed after them.
 
 ## Working in the scene
 
@@ -333,8 +374,9 @@ The editor keeps the launcher's list up to date from its side:
   is how the launcher knows the project is open and says so on its card. The lock is the
   operating system's, so an editor that crashed leaves none. Clicking that card asks the
   editor to come forward: the editor looks for the request about once a second, restores its
-  window if it is minimised, and takes the focus. A second editor on the same project still
-  opens; the launcher goes on meaning the first.
+  window if it is minimised, and takes the focus. `ackee edit` on an open project does the same.
+  A second editor started directly (`ackee_editor --project`) still opens; the launcher goes on
+  meaning the first.
 
 ## Importing assets
 
@@ -358,8 +400,9 @@ The dialog lists the batch down the left: each file with its format and what rea
   that name that another source made.
 - **Settings**, for a model: scale (on top of the source's own units, which become metres),
   up axis, merging meshes, keeping or regenerating tangents, the collider (none, by Unreal's
-  `UCX_`/`UBX_`/`USP_` names, a box, a convex hull or the triangles) and generated levels of
-  detail. **Apply to all** gives every model in the batch the same.
+  `UCX_`/`UBX_`/`USP_` names, a box, a convex hull, the triangles or convex pieces), generated
+  levels of detail and **Bake maps**, which bakes a high-poly model's normals, occlusion and other
+  maps onto the model ([Importing assets](importing.md#settings)). **Apply to all** gives every model in the batch the same.
 - **Licence:** author, an SPDX licence (`CC0-1.0`, `CC-BY-4.0`, ...) and the source URL. They
   write the file's line in the nearest `LICENSES.md` above the destination (a new one at the
   asset root when there is none), which is the file `ackee import` reads to tell whether a
@@ -381,7 +424,7 @@ its place, its material overrides and its references, and the scene view picks t
 by itself. **Reimport Changed Sources** in the command palette does them all.
 
 A model whose import gave it colliders — from Unreal's `UCX_`, `UBX_` and `USP_` names, or the
-box, convex hull or triangles the **Collider** setting asks for — is solid wherever it is
+box, convex hull, triangles or convex pieces the **Collider** setting asks for — is solid wherever it is
 placed: dropped on the scene view, dragged from the Content panel, placed from the library or
 the live link. Each collider its `<model>.model.ron` lists becomes a child entity of the placed
 model with a `collider` component, at its place in the model's frame (a hull or a triangle mesh
@@ -435,8 +478,13 @@ form:
 - **Colour space:** as the material slot using it says (sRGB for base colour and emissive,
   linear for the rest), or sRGB or linear whatever the slot.
 - **Compression:** Auto (BC5 for a normal map, BC6H for an opaque HDR picture, BC7 for the
-  rest), or BC7, BC5, BC6H or none.
-- **Mip filter:** Box averages, Nearest keeps the top-left texel, for masks and pixel art.
+  rest), or BC7, BC5, BC6H, the half-size BC1 (opaque colour) and BC4 (one channel), the smallest
+  that holds the texture, or none ([Smaller block formats](small-cards.md#smaller-block-formats)).
+- **Mip filter:** Box averages, Kaiser is sharper and keeps normals unit length, Nearest keeps
+  the top-left texel, for masks and pixel art.
+- **Keep alpha coverage:** for masked foliage and fences, so they do not thin out with distance.
+- **Texture group:** a group of `ackee.toml`'s `[texture_groups]`, over the one its folder puts it
+  in ([Texture groups](small-cards.md#texture-groups)).
 - **DirectX normal map:** turns green over, for maps Unreal's and Substance's DirectX presets
   write.
 - **Channels:** where each of red, green, blue and alpha comes from (a channel, one minus a
@@ -469,7 +517,7 @@ tab shows until then; before that nothing in the editor reaches the network. Onc
   one after another on a worker thread and kept in the per-user cache, under `thumbs/`, so a
   second look costs nothing.
 - Click a tile for its name, its authors, its page (a link), its licence and the resolutions
-  it comes in, from 1K up.
+  it comes in, from 1K up. An HDRI also has **360° Preview**, to look round it before importing.
 - **Download and Import** downloads it at the resolution picked into the per-user cache
   (`%LOCALAPPDATA%\Ackee\library` on Windows, shared by every project), and imports it into
   the folder the Content panel shows: a model through the same pipeline as the import dialog,
@@ -646,7 +694,8 @@ character or a glTF mesh, and it is the same view either way.
 - **Primitives**, **Sockets**, **Hair** and **Cloth** list what the character is made of:
   the meshes with their materials and the material each outfit variant puts on them, the
   joints things attach to, the grooms with their strand and point counts, and the painted
-  cloth regions. See [Rigs and IK](rigs-and-ik.md) and [Character side-car
+  cloth regions. **Rig debugger** records what an entity's rig does while the scene plays, a node
+  at a time. See [Rigs and IK](rigs-and-ik.md) and [Character side-car
   files](reference/character-sidecars.md).
 - **Face performance** plays a `*.facecap.ron` on the preview through the character's face
   map and says which of the fifty-two ARKit shapes this character cannot make. Double-clicking
@@ -774,6 +823,9 @@ is CodeLLDB for Rust or GDB for C++. Files you have changed are never overwritte
   bakes on the CPU unless **Bake Lighting on the GPU** is ticked under it
   ([Baking on the GPU](rendering.md#baking-on-the-gpu)); without a GPU to bake on it bakes on the
   CPU and the log says why. The log's last line is the time it took.
+- **Project > Capture Reflections** draws the reflection probes that name a captured file
+  ([Skies](skies.md)), and **Bake from Dynamic GI** fills the light probe volumes from the
+  probes the viewport is tracing ([3D rendering](rendering.md)).
 - **Project > Bake Navigation** bakes the navigation meshes the scene's
   `environment.navigation` asks for, in the background, writes `<scene>.nav` beside the scene and
   turns on **Show > Navigation**: polygons tinted by area, links as arcs, and, with two entities
@@ -782,8 +834,11 @@ is CodeLLDB for Rust or GDB for C++. Files you have changed are never overwritte
   Component menu has both.
 - **Project > Package Game** runs `ackee package`
   ([Cooking and packaging](packaging.md)).
+- **Project > Play on Device**, in an editor on a Mac, runs the game on a connected iPhone or
+  iPad or in the Simulator ([macOS, iPhone and iPad](macos.md#running-on-a-device-while-you-work)).
 - **Project > Project Settings** edits `ackee.toml`'s startup scene, input map, window
-  (title, size, v-sync, [frame generation](upscaling.md#frame-generation) and
+  (title, size, v-sync, [frame generation](upscaling.md#frame-generation),
+  [Reflex](low-latency.md) and
   [dynamic resolution](upscaling.md#dynamic-resolution)) and
   collision layers (names and a matrix of which pairs collide), keeping the file's comments.
   Layer changes apply to the open scene right away.
@@ -797,4 +852,6 @@ target/debug/ackee edit samples/demo_cpp --screenshot editor.png --size 1600x900
 ```
 
 Add `--play 120` to press Play and capture the 120th frame, and `--graph path/to/File.graph.ron`
-to open a graph in the graph editor first.
+to open a graph in the graph editor first. `--device N` shows the Game view inside a phone's or
+tablet's screen, and `--store` with it saves the game alone at that device's own pixels
+([Phones and tablets](mobile.md#trying-it-in-the-editor)).

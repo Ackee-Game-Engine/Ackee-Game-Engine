@@ -87,7 +87,8 @@ The manifest lists the tile grid, the layers painted on it, and a content hash f
 )
 ```
 
-Tools write the tiles and their hashes. The layer settings (see [Layers](#layers)) can be
+A larger terrain can store bigger tiles, or only some of its grid: see
+[Large worlds](large-worlds.md#larger-terrains). Tools write the tiles and their hashes. The layer settings (see [Layers](#layers)) can be
 edited by hand. Each tile holds:
 
 - **Heights:** 257 × 257 16-bit samples. The last row and column repeat the neighbouring
@@ -125,6 +126,9 @@ Each layer can have up to three textures, named relative to the asset directory:
 - `size`: how many meters one repeat of the textures covers (4 m by default).
 - `albedo`, `roughness` and `normal_scale` multiply the textures (and give an untextured layer
   its colour and roughness).
+- `albedo_parameter` and `roughness_parameter` name global material parameters that multiply the
+  layer's colour (rgb) and roughness (x): one value can tint or wet the ground with everything
+  else that names it.
 
 All textures of one kind (every layer's albedo, say) are drawn at one size. Give them the same
 size, or sizes that are powers of two apart (a 2048² texture next to 1024² ones is drawn from
@@ -162,7 +166,7 @@ it). The renderer draws nearby ground in full detail and distant ground coarser:
 - Both render tiers draw it the same way: heights are read in the vertex shader with
   `textureLoad`, which the Downlevel tier supports.
 
-The GPU holds up to 64 tiles of a terrain at once; streaming decides which (see below).
+The GPU holds up to 128 tiles of a terrain at once; streaming decides which (see below).
 
 Renderer code can draw terrains without scenes: `Renderer::create_terrain` makes a GPU
 terrain, `upload_terrain_tile` and `remove_terrain_tile` add and remove tiles, and a
@@ -195,12 +199,19 @@ Grass and trees are *foliage layers*, each described by a `*.foliage.ron` file:
 - `slope` (degrees) and `height` (meters above the terrain's base): where they may grow.
 - `cull_distance`: nothing farther from the camera is drawn.
 - `wind`: how far tops sway per meter of height, and how often. Which way they lean is the
-  world's one wind, which the weather drives; `strength` is what this layer scales it by, so
+  world's wind, which the weather drives (on the Full tier, the wind where each stands: see
+  [The wind field](weather-map.md#the-wind-field)); `strength` is what this layer scales it by, so
   a birch bends where a fir barely moves. The metres are quoted at ten metres a second with
   no gust — the wind a scene with no weather in it has — and a harder wind or a gust bends
   the layer further.
 - `shadows`: whether the layer casts shadows (costly for dense grass; good for trees).
 - `collider`: an upright capsule (`radius`, `height`) per painted instance, scaled with it.
+- `tint_parameter`: a global material parameter whose rgb multiplies the layer's colour, such as
+  a [season](weather-map.md#seasons)'s tint.
+- `impostor`: distant instances drawn as
+  [impostors](terrain-generation.md#impostors-in-the-distance).
+- `virtual_geometry`: the layer drawn as
+  [virtual geometry](virtual-geometry.md#foliage-as-virtual-geometry) where the device can.
 
 The terrain manifest names its foliage:
 
@@ -268,7 +279,7 @@ stream in around the streaming sources every frame, and old ones are dropped:
   budget that covers the camera's `load_radius`: with 250 m tiles, a 500 m radius needs about
   25 tiles.
 - The renderer receives at most two new tiles a frame, nearest the camera first. The budget is
-  limited to the 64 tiles the GPU holds.
+  limited to the 128 tiles the GPU holds.
 - A dedicated server has no cameras, so it loads only the tiles under its players' colliders.
 - In the editor, terrain streams around the editor camera.
 

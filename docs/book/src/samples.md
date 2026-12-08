@@ -1,7 +1,8 @@
 # The samples
 
-Every sample but the newest exists in both languages. The two versions share their assets and scene, and CI
-checks that they play and render identically. The demo also exists as graphs alone
+Every sample but Breachline and the handheld exists in both languages. The two versions share their
+assets and scene, and `ackee parity` checks that they play and render identically. The demo, the
+graph probe, the sentry and the starter templates also exist as graphs alone
 (`samples/demo_graph`), held to the same check.
 
 | Sample | Rust | C++ | Shows |
@@ -28,15 +29,15 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Buggy (vehicles) | `samples/buggy_rust` | `samples/buggy_cpp` | A buggy on the island's beach road: the physics' vehicle with sphere-cast wheels, an automatic gearbox and a handbrake, its wheels drawn where the physics puts them, a synthesized engine that backfires on gear changes, tyre and skid sounds and a thump when it lands |
 | Highlands (procedural terrain) | `samples/highlands_rust` | `samples/highlands_cpp` | An 8 × 8 km valley none of whose tiles are committed: a generator graph of ridged mountains worn by rain (hydraulic erosion) and rock falls and cut by streams, a river network traced from the water routed over the whole valley, with water in the main river, a road levelled along it and laid as a mesh from its spline, ground painted by slope, height, flow and biome, a pine forest scattered into the tiles, ferns grown around the walker at runtime, and the biome and the ferns underfoot read by gameplay |
 | Harbour (water) | `samples/harbour_rust` | `samples/harbour_cpp` | A harbour of boxes and water: an ocean inside and beyond a breakwater whose waves follow the weather, a river running down its channel into it, two boats moored on rope, a dinghy to push, a sailor who walks off the quay and swims, and a storm the harbour master calls in that raises the sea |
-| Platformer (2D) | `samples/platformer_rust` | `samples/platformer_cpp` | A level of tiles painted by rule, a skeletal hero who runs and jumps as a 2D character and takes coins by emptying their tiles, a crate and 2D lights (see [2D](two-d.md)) |
+| Platformer (2D) | `samples/platformer_rust` | `samples/platformer_cpp` | A level of tiles painted by rule, a skeletal hero who runs and jumps as a 2D character and takes coins by emptying their tiles, a crate and 2D lights, played with keys, a pad or on-screen touch controls (see [2D](two-d.md)) |
 | Reach (graph probe) | `samples/reach_rust` | `samples/reach_cpp` | A probe that spawns and parents a child, pushes a crate and reads a ray's hit, the crate's velocity and position and its children into globals; `samples/reach_graph` does the same in a graph, and the three reports must agree (see [Visual scripting](visual-scripting.md)) |
 | Fire and smoke (effects) | `samples/fire_smoke_rust` | `samples/fire_smoke_cpp` | A camp fire that is one effect of module stacks: flames whose particles light the stones round them through the clustered lights, smoke a CPU module swirls through the graph VM on the fixed step, and embers with a GPU module, with a stoker throwing a shower on the beat (see [Particles](particles.md)) |
 | Swarm (data and systems) | `samples/swarm_rust` | `samples/swarm_cpp` | Thousands of flocking agents written entirely as data components and systems: hatched and caught through commands, steered across the workers in parallel pieces, counted in a module resource the scene sets, and a player written as a behaviour that steers through them and writes its own data component (see [Data and systems](data-and-systems.md)) |
 | Sentry (state graphs) | `samples/sentry_rust` | `samples/sentry_cpp` | A sentry whose machine is a state graph (`ai/sentry.states.ron`) run by the engine's state-graph runner in `samples/sentry_graph`, and written by hand in both SDKs, following the runner's step exactly; the three report the same numbers (see [Behaviour](behaviour.md)) |
 | Dissolve (material graphs) | `samples/dissolve_rust` | `samples/dissolve_cpp` | Shapes burned away and back by a material graph (`materials/dissolve.matgraph.ron`): noise over the world position against the global material parameter `dissolve`, cut out below it and glowing just above, with gameplay setting only that one value (see [Appearance](appearance.md)) |
 | Panning water (material graphs) | `samples/panning_water_rust` | `samples/panning_water_cpp` | Water drawn by a material graph (`materials/water.matgraph.ron`) whose normals pan with the game's time, and buoys bobbing on it (see [Your first game: materials](first-game/materials.md)) |
+| Handheld (phones and tablets) | `samples/handheld_rust` | not yet | What a phone or tablet tells a game, written to the log once a second: the on-screen keyboard, haptics, orientation, sensors, permissions, the app's lifecycle and purchases; run it with `ackee run samples/handheld_rust --device` (see [Phones and tablets](mobile.md)) |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
-| Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
 Two more show tools rather than games: `samples/level_tools_extension` (Rust) and
 `samples/level_tools_extension_cpp` (C++) are an editor extension, a panel, an inspector, a gizmo
@@ -48,7 +49,7 @@ and menu items for a spawner component ([Editor extensions](editor-extensions.md
 
 Four small games that [`ackee new --template`](first-game/index.md) makes projects from, each in
 C++, Rust and graphs: `samples/starter_<template>_cpp`, `_rust` and `_graph`, sharing their
-levels in `samples/starter_assets`. CI holds the three languages of each to the same report and
+levels in `samples/starter_assets`. `ackee parity` holds the three languages of each to the same report and
 the same picture, packaged too (`samples/parity.toml`).
 
 | Template | Shows |
@@ -75,7 +76,8 @@ target/debug/ackee run samples/demo_rust
 
 WASD or arrows to move, Space to jump, Q/E to orbit the camera, F5 quick save, F9 quick load.
 Collect all six pickups; walk into crates to push them. The player is a skinned glTF robot that
-blends between Idle, Walk and Wave animations.
+blends between Idle, Walk and Wave animations. A gamepad plays too, and two pads are two players:
+each joins with its bottom face button or Start.
 
 Components: `PlayerController`, `CameraFollow`, `Pickup`, `ScoreManager`.
 Assets: `samples/demo_assets`.
@@ -126,9 +128,12 @@ lists every file. The moonlit sky
 (`sky/night.hdr`) lights the scene through image-based lighting, and a light probe volume
 (`lighting/market.probes`) adds the light bouncing between the stalls and the ground.
 
+Five thousand shoppers walk the square, a [crowd](crowds.md) the engine steers (Phase 67).
+
 Components: `Flicker` (reads the entity's `PointLight` or `SpotLight` intensity when play begins,
-then sets it each frame through reflection) and `CameraOrbit`.
-Assets: `samples/lights_assets`. `tools/generate_market.py` writes `level.ron` and the sky; after
+then sets it each frame through reflection), `CameraOrbit` and `Shoppers` (sends members of the
+crowd to the stalls).
+Assets: `samples/lights_assets`, whose `tools/generate_market.py` writes `level.ron` and the sky; after
 changing the scene, bake the probes again with `target/debug/ackee bake samples/lights_rust`
 (about nine minutes with this many lights).
 
@@ -558,7 +563,7 @@ that cast the shadows. Skin, cotton, denim, leather, hair and the cornea are all
 the roughness map is what tells them apart, from 0.14 on the eye to 0.84 on the trousers — and
 the base colour's alpha cuts the hairline out, so the material is `Masked`.
 
-Components: `StudioCamera`, `CharacterStage`.
+Components: `StudioCamera`, `CharacterStage`, `Reach`.
 Assets: `samples/character_assets`.
 
 ## Villa
@@ -571,7 +576,7 @@ target/debug/ackee run samples/villa_rust
 
 Andrea Palladio's Villa Almerico Capra, "La Rotonda", as he printed it in *I quattro libri* (1570) and as Scamozzi finished its dome: a square block on a podium, a six-columned Ionic portico on each face reached by a full-width flight of steps, and a round hall thirty Vicentine feet across rising through the house to a frescoed dome with an oculus. Every model was made in Blender by the scripts in `tools/blender_art/villa` and brought in through `ackee import` (Phase 71); [`samples/villa_assets/reference/README.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/samples/villa_assets/reference/README.md) says what it follows and where from.
 
-Nothing to press. The villa drives itself — the camera pulls focus from the table at the foot of the south steps to the portico, then climbs the steps on a curve, passes between the middle columns and goes in through the door; a visitor walks ahead of it into the hall; the armillary sphere on the table turns — and all of it is a function of the elapsed time, so every run is the same run. It is a sample to look at rather than to play, which is the point: everything in the frame is the renderer doing its work, and none of it is scripted.
+Nothing to press but P, which switches between the forward and the deferred pipeline where the GPU can. The villa drives itself — the camera pulls focus from the table at the foot of the south steps to the portico, then climbs the steps on a curve, passes between the middle columns and goes in through the door; a visitor walks ahead of it into the hall; the armillary sphere on the table turns — and all of it is a function of the elapsed time, so every run is the same run. It is a sample to look at rather than to play, which is the point: everything in the frame is the renderer doing its work, and none of it is scripted.
 
 What to look for, roughly in the order Phase 19 built it:
 
@@ -626,7 +631,7 @@ from a few hundred bytes of recipe (`Ada.creator.ron`), baked into a glTF and co
 cargo run --release -p ackee_engine --example make_portrait_assets
 ```
 
-writes the whole of `samples/portrait_assets` -- 16.67 MiB of it -- the same bytes every time.
+writes nearly all of `samples/portrait_assets` -- about 24 MiB of it -- the same bytes every time.
 
 Six of the seven components are each one thing the phase added, and each leaves a number in the
 report; the seventh, `PortraitCamera`, swings the lens through a thirty-degree arc in front of
@@ -741,20 +746,20 @@ own passes are at most 1.0 ms; the breakdown and the other two moments of the da
 Two things the sample does not do yet, written down rather than hidden:
 
 - The snow underfoot is the **weather's** `snow_cover`, not the surface grid's. The grid is the
-  authoritative per-cell state and ABI 1.15 has no call for it, so a walk through the hut's
+  authoritative per-cell state and the sample does not read it (ABI 1.51's `deep_snow_at` would), so a walk through the hut's
   doorway in a blizzard would still crunch. Nothing in this sample walks indoors.
 - No material here sets `weather: false` or a `porosity` of its own. The flag and the dial both
   exist, but nothing in this scene is indoors and nothing in it is glass or polished stone, so
   every surface takes the default: the weather touches it, and it darkens by half when it is wet.
 
-Components: `DayCycle`, `Forecast`, `Walker`, `Lightning`, `SeasonsHud`.
-Assets: `samples/seasons_assets`.
-
-
 Since Phase 53 the island's weather varies over it: a weather volume makes everything thirty
 metres up and more three degrees below freezing, so the hilltop snows (precipitation `Auto`)
 while the shore rains from the same clouds, and a squall line born out to sea in the west drifts
 over the island on the wind, raining, gusting and striking hardest at its heart.
+
+Components: `DayCycle`, `Forecast`, `Walker`, `Lightning`, `SeasonsHud`.
+Assets: `samples/seasons_assets`.
+
 ## Import gallery
 
 ```bash
@@ -943,30 +948,22 @@ Assets: `samples/breachline_assets`.
 
 ## Fogbound
 
-Fogbound has its own repository, [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound). It moved there on
-2026-10-01, with its history: the game module (`samples/fogbound_rust`), its assets
-(`samples/fogbound_assets`, with `DESIGN.md`), the Blender scripts that make them
-(`tools/blender_art/fogbound`) and its integration tests. It depends on the engine through Cargo
-git dependencies pinned to one commit; its README covers building `ackee` and the player from
-that commit to run it.
-
 ![Fogbound](images/fogbound.png)
 
-A first-person wave-survival game, and the sample for the look the engine's [toon shading and
-ink outlines](rendering.md) give. The fog has come down over Hollow Pines, a mill town on the
-north-west coast in late autumn, and the Hollow come out of it: creatures of bark, moss and
-lantern-light. Hold out wave after wave, earn scrap, buy guns off walls, drink tonics for perks,
-spend sparks on an upgrade tree at the workbench, and watch the weather turn.
+A first-person wave-survival game that was once a sample here. It moved to a private repository of
+its own on 2026-10-01, with its assets and the Blender scripts that make them, so there is nothing
+of it to build or run in this one.
 
-Much of the engine came from what it needed: the toon shading and ink outlines, first-person
-view-model materials, `load_scene`, navigation meshes, gamepads, bus reverb, spot-light shafts,
-the visibility switch, rooms and portals, the appearance override, scalability settings and
-whole-model levels of detail. The ADRs and `docs/perf.md` still cite its maps and source
-files by the paths they had here, which are the same paths in its repository.
+Much of the engine came from what it needed: the [toon shading and ink outlines](rendering.md),
+first-person view-model materials, `load_scene`, navigation meshes, gamepads, bus reverb,
+spot-light shafts, the visibility switch, rooms and portals, the appearance override, scalability
+settings and whole-model levels of detail. The ADRs and `docs/perf.md` still cite its maps and
+source files by the paths they had here (`samples/fogbound_rust`, `samples/fogbound_assets`,
+`tools/blender_art/fogbound`).
 
 ## Watching a recorded run
 
-Both games include input recordings:
+Most samples have input recordings in their assets' `replays` folder:
 
 ```bash
 target/debug/ackee run samples/blaster_rust --replay samples/blaster_assets/replays/play.ron
@@ -977,8 +974,7 @@ Record your own with `--record my_run.ron`. Recordings are frame-indexed and rep
 
 ## Checking that C++ and Rust agree
 
-Every sample exists in both languages and must behave identically. `samples/parity.toml` lists
-them:
+A sample in both languages must behave identically in both. `samples/parity.toml` lists them:
 
 ```toml
 [[sample]]
@@ -996,7 +992,9 @@ target/debug/ackee parity          # every sample; or name some: ackee parity de
 
 runs each sample in the player for both languages with the same input and requires
 byte-identical screenshots and reports. With `package = true` it also packages both and
-compares the packaged runs with the dynamic ones. `cargo test -p ackee_engine --test parity`
+compares the packaged runs with the dynamic ones. `--pipeline deferred` runs the table in the
+deferred pipeline, and `--device` compares an iPhone's, iPad's or Simulator's run with the Mac's
+([macOS, iPhone and iPad](macos.md)). `cargo test -p ackee_engine --test parity`
 simulates the samples that have a replay without a GPU. To add a sample, create
 `samples/<name>_cpp` and `samples/<name>_rust` and add it to the table; both checks pick it up.
 
@@ -1011,11 +1009,11 @@ sample = "villa"                            # runs samples/villa_cpp and samples
 frames = 420
 replay = "villa_assets/replays/tour.ron"
 package = true
-graphics = { anti_aliasing = 3, upscaler_quality = 1 }   # FSR at Quality
+graphics = { anti_aliasing = 3, upscaler_quality = 1, ray_traced_reflections = 0 }   # FSR at Quality
 ```
 
 The settings reach the player through the `ACKEE_GRAPHICS` environment variable
-(`anti_aliasing=3,upscaler_quality=1`) and are laid over the scene on its first frame, so the
+(`anti_aliasing=3,upscaler_quality=1,ray_traced_reflections=0`) and are laid over the scene on its first frame, so the
 C++ and Rust builds, loose and packaged, all draw with them. A name the engine does not know, or
 a value outside its range, is refused when the table is read. `villa_fsr` and `seasons_fsr` are
 the rows that hold the portable FSR to the same byte-for-byte standard as everything else; see

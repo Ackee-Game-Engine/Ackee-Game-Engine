@@ -1,6 +1,6 @@
 # ADR 0004: Heap-allocated script objects with reflected hot reload
 
-- **Status:** Accepted (the V1 property model, plain `(name, type, offset)` triples, was extended by [ADR 0012](0012-reflection-v2.md))
+- **Status:** Accepted (the V1 property model, plain `(name, type, offset)` triples, was extended by [ADR 0012](0012-reflection-v2.md); [ADR 0151](0151-data-and-systems.md) adds data components and systems beside behaviours)
 - **Date:** 2026-09-12
 
 ## Context

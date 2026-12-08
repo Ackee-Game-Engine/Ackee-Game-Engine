@@ -124,7 +124,9 @@ message rather than smeared over the wrong vertices.
 vertex for each of Phase 74's material layers, by the layer's name, in the same vertex order
 and the same runs. It is read and written so that paint survives a round trip through this
 editor; nothing paints or draws it yet. When Phase 74 lands, the brush gains a layer channel
-and the generated copy gains the weights as a vertex attribute its layered material reads.
+and the generated copy gains the weights as a vertex attribute its layered material reads. *Update 2026-12-08:* Phase 74 is built
+([ADR 0117](0117-material-graphs.md)), but this is not: no brush paints `layers`, and the Paint
+Weights node reads zero.
 
 ### Placement and prefabs
 

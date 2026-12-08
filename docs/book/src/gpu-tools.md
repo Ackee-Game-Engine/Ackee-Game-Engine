@@ -11,6 +11,7 @@ every GPU path is held to it.
 | `ackee.toml` | `[tools] device = "auto" \| "gpu" \| "cpu"`, `verify = true` |
 | `ackee cook`, `ackee package` | `--gpu`, `--cpu`, `--verify` |
 | `ackee nav bake` | `--gpu`, `--cpu`, `--verify` (and the bake's time) |
+| `ackee pcg run` | `--gpu`, `--cpu`, `--verify` for a [point graph](point-graphs.md) |
 | `ackee bake --reflections` | `--gpu`, `--cpu`, `--verify` for the captured cubes' prefilter |
 | The editor | `Editor::tool_device`: terrain dabs, the import dialog's previews, packing and mesh maps, captured probes |
 | A game | the `ImpostorBaking` resource bakes its models' impostors through the jobs |
@@ -52,6 +53,7 @@ without a GPU.
 | A captured reflection probe's prefilter | the sky's GGX prefilter and SH projection (above); the cube is drawn by the renderer either way | the sky's tolerances | no |
 | A generator graph over a whole terrain (noise, erosion, rivers) | Phase 51b's kernels over every sample at once, the water routed on the CPU | every height within 1/256 of the range | no |
 | Terrain height dabs (raise, lower, smooth, flatten) | one invocation a vertex, in exact soft floats; the CPU keeps the tiles and the undo | the same heights | no: the editor's `tool_device` must be `Gpu` |
+| A point graph's point-wise nodes | one invocation a point, in exact soft floats | the same bytes | no: measured slower than the worker pool; `--gpu` takes it |
 | Navmesh rasterization (heightfield spans) | one invocation per triangle of a tile, in exact soft floats (`SOFT_F32`) | the same bytes | no: measured no faster than the worker pool; `--gpu` takes it |
 | Navmesh filters (low obstacles, ledges, low ceilings) | one invocation a column of a batch of tiles, in integers | the same bytes | no: the pool filters faster than the spans reach the GPU; `--gpu` takes it |
 
@@ -125,6 +127,7 @@ Every GPU path goes through `ackee_gpu_jobs`:
   `Unverified`. `run` picks the device from the setting and the equivalence. It falls back with
   the reason and, under `--verify`, compares the two results.
 
-The cook cache (`[cook]`'s virtual geometry, micromaps and sky exposure) holds only CPU results
-so far: none of the cached tasks has a GPU path yet. A task that gains one adds the device to
-its key, so that a GPU cook never serves a CPU parity run.
+The cook's caches never let a GPU cook serve a CPU parity run. Built virtual geometry, micromaps,
+sky exposure and navigation are cached without the device, because every GPU path among them gives
+the CPU's bytes; the incremental cook's cache of whole files adds the GPU's name to its keys under
+`gpu`.

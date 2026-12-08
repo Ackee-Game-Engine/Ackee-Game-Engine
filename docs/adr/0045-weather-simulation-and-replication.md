@@ -1,6 +1,7 @@
 # ADR 0045: The weather is one small state on the fixed step, and everything else reads it
 
-- **Status:** Accepted
+- **Status:** Accepted; extended by [ADR 0090](0090-weather-over-the-world.md) (Phase 53: this state
+  becomes the base of a field with regions, storms, forecasts and a climate)
 - **Date:** 2026-09-22
 
 ## Context
@@ -97,7 +98,7 @@ evenly over the disc rather than crowding them at the player's feet.
 **A strike is a seed, not a shape.** `LightningStrike` is a tick, a position and a seed;
 `ackee_engine::lightning::bolt_mesh` grows the whole forked channel from that seed alone — nothing
 from the clock, the camera or whatever floating-point state ran before it. Two machines that agree
-on eighteen bytes draw the same kilometre and a half of lightning.
+on a position and a seed, twenty bytes, draw the same kilometre and a half of lightning.
 
 ### Presets are profile overrides, blended after the volumes
 A `*.weather.ron` (`ackee_scene::weather::WeatherPreset`) is a named weather: the targets each
@@ -339,6 +340,7 @@ are hashed.
 
 - **No per-entity or per-region weather.** One state for the world. A region that wanted its own
   rain would need a volume-like blend over the state itself, which nothing in this design has.
+  *Update 2026-12-08:* built in Phase 53, [ADR 0090](0090-weather-over-the-world.md).
 - **`cloud_base`, `bolt_frames`, `flash_frames` and `thunder` are scene settings, not preset
   overrides.** A preset is a set of targets that the weather *walks* towards, and `cloud_base` is
   read only at the instant a bolt is built, so easing it would be easing a value nobody looks at
@@ -349,7 +351,10 @@ are hashed.
   answer, and the sample is where it belongs.
 - **The moon lights nothing but itself.** A `moon`-flagged light is turned and faded like the sun,
   and the atmosphere draws its disc, but there is no star field, no seeded twinkle and no
-  moonlight-specific treatment of the night sky.
+  moonlight-specific treatment of the night sky. *Update 2026-12-08:* Phase 21 built the stars and
+  the moon's scattering after this was drafted
+  ([ADR 0046](0046-precipitation-surface-state-and-clouds.md), "Night"), and
+  [ADR 0070](0070-an-appearance-override.md) lets the moon be the key light.
 - **No time zones, no longitude, no equation of time**, and the moon is not an ephemeris. See the
   list at `solar_declination` and `moon_direction`.
 
@@ -380,7 +385,7 @@ are hashed.
   desynchronises the stream between two machines that disagree about one tick. One comparison a
   tick is the same distribution at the rates a storm uses.
 - **Sending bolt geometry.** A kilometre and a half of tube per strike, to deliver something both
-  machines can build from eighteen bytes.
+  machines can build from twenty bytes.
 - **Dropping a bolt that arrived after its tick.** Tidier, and it means one player saw lightning
   and the other did not.
 - **Per-particle wind sampling.** Every particle asking `WindField::at` where it is, so a smoke

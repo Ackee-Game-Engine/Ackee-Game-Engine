@@ -1,6 +1,6 @@
 # ADR 0031: Screen-space reflections
 
-- **Status:** Accepted
+- **Status:** Accepted (on GPUs with ray queries [ADR 0033](0033-ray-scene.md)'s traced reflections come first and this trace fills what they skip; [ADR 0153](0153-six-things-a-game-asked-for.md) adds planar reflections)
 - **Date:** 2026-09-16
 
 ## Context
@@ -112,13 +112,12 @@ back to a skybox the room cannot see.
 
 ## Consequences
 - **One frame of latency**, which is what screen-space reflections always have, and a copy of
-  the HDR target (8 MB at 1080p) each frame they are on.
+  the HDR target (16 MB at 1080p) each frame they are on.
 - Asking for reflections asks for the depth pre-pass, as ambient occlusion and TAA already do.
 - **Transparent surfaces neither reflect nor are reflected**: they are not in the pre-pass, and
   they are drawn after the trace.
 - Reflections are traced at half resolution and read with a bilinear sample, so a reflection of
   a thin object softens. The alternative is full resolution at four times the cost, which the
   phase's 3 ms budget does not have room for beside the probes.
-- The roadmap's "falling back to reflection probes" is the *next* milestone: this falls back to
-  the prefiltered environment, and a reflection probe replaces that fallback without changing
-  anything here.
+- Behind the trace is a reflection probe where one covers the surface (above), and the
+  prefiltered environment elsewhere.

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (Phase 82)
 - **Date:** 2026-10-27
+- **Builds on:** [ADR 0007](0007-immediate-mode-ui.md) (immediate-mode UI)
 
 ## Context
 
@@ -84,7 +85,8 @@ state's value (or back to rest) by the layout's transition. Tweens use Phase 31f
 curves (`ackee::ease`, identical to the bit in both languages) through a `TweenCurve` interface.
 **Deviation:** the roadmap asked for Phase 81's curves, which do not exist yet (Phase 80's curve
 editor is being built on another branch); when they do, they become one more kind of
-`TweenCurve`, named by a track's `curve` beside its `ease`.
+`TweenCurve`, named by a track's `curve` beside its `ease`. *(Update 2026-12-08: the curves exist
+(`ackee_curve`, [ADR 0118](0118-cinematics.md)), but a track still takes only an `ease`.)*
 
 ### 82d: a stack of screens in the SDKs
 

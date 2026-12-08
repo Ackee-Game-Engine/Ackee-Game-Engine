@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-10-27
 - **Phase:** 76 ("Emitter Graph")
+- **Extends:** [ADR 0079](0079-effects.md)
 
 ## Context
 

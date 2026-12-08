@@ -18,4 +18,4 @@ Phase 5 adds a 2D sprite renderer, particles, skeletal animation and in-game UI.
 - **Good:** 2D and 3D share lighting-independent effects, post-processing, physics, prefabs, the editor and packaging; the Blaster sample needed no engine code of its own.
 - **Good:** UI and effects behave identically in both languages and in headless tests.
 - **Cost:** immediate-mode UI is redrawn every frame by gameplay code. That's fine for HUDs and menus, but complex interfaces (scrolling lists, text input) will need a retained layer on top later.
-- **Cost:** particles simulate on the CPU, which limits emitters to thousands rather than millions of particles; GPU simulation can come later without changing the scene format.
+- **Cost:** particles simulate on the CPU, which limits emitters to thousands rather than millions of particles; GPU simulation can come later without changing the scene format. *Update 2026-12-08: the Full tier simulates particles on the GPU since Phase 7, and layout files ([ADR 0115](0115-ui-layouts.md)) are drawn as immediate-mode calls, so the UI still has no retained layer.*

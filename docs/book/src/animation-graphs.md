@@ -14,13 +14,14 @@ An animation graph is a `*.animgraph.ron`, named by the character:
 (
     model: "models/guard.glb",
     animations: ["animations/locomotion.glb"],
-    animation_graph: "guard.animgraph.ron",
+    animation_graph: Some("guard.animgraph.ron"),
 )
 ```
 
 `animations` lists other models whose clips this character can also play — a library of free clips
 retargeted onto its skeleton, see [Retargeting](#retargeting) — and the character's own model
-supplies the rest.
+supplies the rest. An entity's `animator` section can name a graph too
+(`animator: Some((graph: Some("guard.animgraph.ron")))`), which plays instead of the character's.
 
 ## How it runs
 
@@ -219,6 +220,7 @@ animation graph has **exactly one** event graph and **exactly one** Output Pose 
 | `anim.BlendSpace2D` | Blend Space 2D | `Point` ((0,0)), `Speed` (1.0), `SyncGroup` (`""`) | `samples`: `[{clip, position}]` with a `(x, y)` position |
 | `anim.Blend` | Blend | `A`, `B` (poses), `Alpha` (0.0) | — |
 | `anim.LayeredBlend` | Layered Blend | `Base`, `Layer` (poses), `Weight` (1.0), `MaskRoot` (`""`) | — |
+| `anim.Slot` | Slot | `Source` (pose), `Slot` (`"UpperBody"`), `MaskRoot` (`""`) | — |
 | `anim.Additive` | Additive | `Base`, `Additive` (poses), `Weight` (1.0) | — |
 | `anim.StateMachine` | State Machine | — | `machine`: the name of one of the asset's state machines |
 | `anim.MotionMatch` | Motion Match | `Velocity` ((0,0)), `Facing` ((0,0)), `FromController` (false), `Interval` (0.1), `Bias` (0.1), `Blend` (0.2) | `clips`: `[clip]` or `[{clip, looping}]`; empty is every clip |
@@ -228,11 +230,18 @@ animation graph has **exactly one** event graph and **exactly one** Output Pose 
 | `anim.DistanceMatch` | Distance Match | `Clip` (`""`), `Distance` (0.0), `Start` (false) | — |
 | `anim.OrientationWarp` | Orientation Warp | `Source` (pose), `Angle` (0.0), `Weight` (1.0) | — |
 | `anim.SlopeWarp` | Slope Warp | `Source` (pose), `Normal` ((0,1,0)), `Weight` (1.0) | — |
+| `anim.FullBodyIk` | Full Body IK | `Source` (pose), a position and a `…Weight` (0.0) for `Hips`, `Head`, `LeftHand`, `RightHand`, `LeftFoot` and `RightFoot`, `PinFeet` (true) | — |
+| `anim.SplineIk` | Spline IK | `Source` (pose), `Root` (`""`), `Tip` (`""`), `Target` ((0,0,0)), `Weight` (1.0) | — |
+| `anim.Aim` | Aim | `Source` (pose), `Joint` (`""`), `Axis` ((0,0,1)), `Target` ((0,1.5,2)), `Weight` (1.0) | — |
+| `anim.Constraint` | Constraint | `Source` (pose), `Kind` (`"Parent"`), `Joint` (`""`), `Target` (`""`), `Weight` (1.0) | — |
+| `anim.Spring` | Spring | `Source` (pose), `Root` (`""`), `Tip` (`""`), `Stiffness` (0.2), `Damping` (0.1), `Gravity` (9.81), `Weight` (1.0) | — |
 | `anim.RestPose` | Rest Pose | — | — |
 | `anim.Output` | Output Pose | `exec`, `Pose` | — |
 
-The last five are Phase 80's; [The Animator's Desk](animators-desk.md) has what they are for,
-with notify states, curves, chain retargeting and the animation debugger. Every one but `Output
+`Slot` is where [montages](sequences.md#montages) play. [The Animator's Desk](animators-desk.md) has
+what Phase 80's five (Motion Match Database to Slope Warp) are for, with notify states, curves,
+chain retargeting and the animation debugger, and [Full-body IK and rig nodes](full-body-ik.md) has
+the five from Full Body IK to Spring. Every one but `Output
 Pose` is a **pure** node with one `Pose` output. An unconnected pose input
 is the rest pose. `Rest Pose` calls nothing at all — the rest pose is the arena's handle 0.
 
@@ -300,7 +309,7 @@ six tenths in would blend a planted foot with a swinging one. **Sync markers** f
 // characters/guard.character.ron
 (
     model: "models/guard.glb",
-    animation_graph: "guard.animgraph.ron",
+    animation_graph: Some("guard.animgraph.ron"),
     sync_markers: {
         "Walk": [(time: 0.1, name: "LeftFoot"), (time: 0.6, name: "RightFoot")],
         "Run":  [(time: 0.43, name: "LeftFoot"), (time: 0.08, name: "RightFoot")],
@@ -431,8 +440,8 @@ canvas, so there is one node per type:
 
 | Node | |
 |---|---|
-| `native.set_animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | Sets one parameter |
-| `native.animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | Reads one back; a parameter the graph holds as another type reads as that type's zero |
+| `native.set_animation_parameter_f32`, `_bool`, `_i32`, `_vec2`, `_vec3`, `_text` | Sets one parameter |
+| `native.animation_parameter_f32`, `_bool`, `_i32`, `_vec2`, `_vec3`, `_text` | Reads one back; a parameter the graph holds as another type reads as that type's zero |
 | `native.play_animation_graph`, `native.animation_state` | Swaps the graph; the state a machine is in |
 
 ## Clip events
@@ -645,7 +654,8 @@ not paused by the graph debugger. And a graph whose tick fails is logged **once*
 character holds the pose it had rather than snapping to rest — so one bad graph makes a character
 stiff, not epileptic, and the log line is where to look.
 
-To see what a graph is actually doing at run time, read it back: `animation_state` says which
+To see what a graph is actually doing at run time, record it with the Animation tab's
+[debugger](animators-desk.md#the-animation-debugger), or read it back from gameplay: `animation_state` says which
 state a machine is in, and `animation_parameter` says what the graph is being told.
 
 ## Determinism

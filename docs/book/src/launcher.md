@@ -106,8 +106,8 @@ otherwise. Nothing on this page, or the Samples page, needs the network.
 ## Where the lists are kept
 
 The lists of projects and engines are yours, not any project's. They are two small files in
-your settings folder: `%APPDATA%\Ackee` on Windows, and `$XDG_CONFIG_HOME/ackee` (or
-`~/.config/ackee`) elsewhere. The launcher, `ackee` and the editor all write them.
+your settings folder: `%APPDATA%\Ackee` on Windows, `~/Library/Application Support/ackee` on
+macOS, and `$XDG_CONFIG_HOME/ackee` (or `~/.config/ackee`) elsewhere. The launcher, `ackee` and the editor all write them.
 [`ackee projects` and `ackee engines`](reference/cli.md#ackee-projects-and-ackee-engines) do
 from a terminal what the pages do, and `launcher.toml` beside them holds the launcher's own
 settings:

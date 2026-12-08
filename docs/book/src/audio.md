@@ -9,7 +9,7 @@ play_sound("sounds/jump.wav", 0.8f);
 ```
 
 The path is relative to the asset directory; the volume is linear (1.0 is the file's own
-level). Ackee plays WAV and Ogg Vorbis files through
+level). Ackee plays WAV, Ogg Vorbis, MP3 and FLAC files through
 [kira](https://github.com/tesselode/kira) on its own audio thread.
 
 Without an audio device (headless runs, CI, or `--mute`), sounds are silent but still recorded
@@ -91,7 +91,7 @@ touching what is playing on it:
 audio::set_bus_volume(world, Bus::Music, 0.3);
 ```
 
-One-shots go to `sfx` unless another bus is named; `master` carries the other three.
+One-shots go to `sfx` unless another bus is named; `master` carries the others.
 
 A bus's volume is the player's to choose, so it is kept in their settings
 (`audio.music_volume` and so on, beside the saves in `player_settings.ron`) and set again when
@@ -361,11 +361,13 @@ one a kilometre away is at a third, arriving 2.9 s after the flash. A scene that
 `thunder` has a silent storm. There is no pitch variation from the strike's seed, tempting as it
 looks: a one-shot is fired by path and volume through the request queue and has no handle to set
 a rate on (`set_pitch` takes a `SoundHandle`, which only a loop has). Thunder that varies is two
-or three files and a seeded pick between them.
+or three files and a seeded pick between them, which the weather's `sky_events` makes from its
+`thunder_near` and `thunder_far` lists (see [Weather over the world](weather-map.md#the-sky)).
 
 ## Ambience
 
-The `Ambience` resource holds three beds — wind, rain and snow — and the level of each. The
+The `Ambience` resource holds seven beds — wind, rain, snow, sleet, hail, dust and ash — and
+the level of each. The
 weather writes the levels ([Weather and time of day](weather.md#audio)); the engine starts a bed
 when its level rises, fades it as the level changes and stops it when the weather passes, with
 enough hysteresis that a level hovering around the threshold does not start and stop the loop
@@ -587,9 +589,10 @@ banks = "banks"           # under the asset root
 load = ["Master.bank", "Master.strings.bank"]
 ```
 
-FMOD Studio and Wwise are loaded at run time through `ackee_audio_shim.dll`, which is built against
+FMOD Studio and Wwise are loaded at run time through `ackee_audio_shim.dll`
+(`libackee_audio_shim.dylib` or `.so` elsewhere), which is built against
 whichever SDK the `FMOD_SDK` or `WWISE_SDK` environment variable names (neither SDK is in the
-repository; each has its own licence). Without the DLL, or one built without that backend, the
+repository; each has its own licence). Without the library, or with one built without that backend, the
 game runs with no middleware and logs why. The engine places the middleware's listener every
 frame; events and parameters are posted through `ackee_engine::mix_desk`, and from gameplay
 (ABI 1.51) with `ctx.post_middleware_event("event:/Ambience/Wind", Some(entity))` (its number, for

@@ -90,7 +90,9 @@ icon = "art/game.ico"   # relative to ackee.toml
 Every image in the `.ico` goes in (give it 16, 32, 48 and 256 pixel ones), with Windows' own
 resource updater, after the player is copied in; the player itself is the same build for every
 game. Packaging on Linux leaves the icon out (a Linux desktop takes its icon from a `.desktop`
-file), and Steam shows the icons uploaded to Steamworks, not this one.
+file), and Steam shows the icons uploaded to Steamworks, not this one. On Apple's platforms the
+icon is `[package] app_icon`, one square PNG of 1024 pixels or more (a Mac app falls back to the
+`.ico`).
 
 **The running window has it too.** The taskbar, the title bar and Alt+Tab show the window's own
 icon, not the executable's, so the player gives its window the icon written into it, loaded at
@@ -117,6 +119,9 @@ status endpoint, a `Dockerfile`, a systemd unit and an Agones fleet (Phase 88b; 
 [Networking](networking.md#dedicated-servers-in-production)). The server (`--server-exe`) and a
 Rust or C++ module (`--server-module`) are built for `x86_64-unknown-linux-gnu` on Linux or in
 WSL first; a graph game packages from any machine.
+
+For the Mac, the iPhone and the iPad, `--target macos` and `--target ios` make a `.app` and an
+Xcode project; see [macOS, iPhone and iPad](macos.md).
 
 For shipping, use release builds of the tools, so the player itself is optimized:
 
@@ -146,8 +151,8 @@ target/debug/ackee package samples/blaster_cpp --static
 ```
 
 With `--static` there is no module library: the gameplay code is linked into an executable
-built for the game. The web player needs this (browsers can't load libraries), and it's the
-simpler choice for signed macOS builds. Hot reload is off for linked modules.
+built for the game. `--target macos` and `--target ios` always link it in: iOS loads no libraries
+at run time, and a signed Mac app is simpler without one. Hot reload is off for linked modules.
 
 ```text
 samples/blaster_cpp/dist/blaster_cpp/
@@ -188,7 +193,8 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
   use) become *cooked textures* under the same name: the full mip chain, block-compressed as
   BC7 (color, metallic-roughness and occlusion maps) or BC5 (normal maps). Textures that are
   also sprites, that mix normal and other uses, or whose size isn't a multiple of 4 keep their
-  mips as uncompressed RGBA8. GPUs without BC support decode them when they load. PNG, JPEG,
+  mips as uncompressed RGBA8. GPUs without BC support decode them when they load. A cook for iOS
+  writes ASTC in place of the BC formats. PNG, JPEG,
   EXR, TIFF, TGA, WebP and DDS are all read; 16-bit and floating-point images keep their
   precision through the mip chain, and an HDR colour map with no transparency cooks to BC6H.
 - **Texture settings** (`<texture>.texture.ron`) are checked, packed and applied: the Full
@@ -294,7 +300,7 @@ texture_max_size = 8192     # the largest side of any texture; 0 for no limit
 lod_triangles = 100000      # a model with more triangles and no levels of detail is reported
 require_licence = true      # an asset that came from outside (a Library download) needs one
 
-[assets.texture_groups]     # limits by folder until Phase 75c's texture groups
+[assets.texture_groups]     # limits by folder, for this check alone
 "ui" = 2048
 
 [assets.naming]
@@ -321,7 +327,8 @@ map, texture, model or sound, goes through Ackee's virtual file system. It looks
 packs first and falls back to the disk, so gameplay code uses the same relative paths
 (`"prefabs/laser.ron"`) in development and in the shipped game.
 
-Save games are written to a per-user directory: `%APPDATA%\<name>\saves` on Windows and
+Save games are written to a per-user directory: `%APPDATA%\<name>\saves` on Windows,
+`~/Library/Application Support/<name>/saves` on macOS and
 `$XDG_DATA_HOME/<name>/saves` (usually `~/.local/share/<name>/saves`) on Linux.
 
 You can run any pack directly with the player:
@@ -374,7 +381,7 @@ packs = ["breachline_rust_sounds.ackpak", "breachline_rust_patch1.ackpak"]
   exactly the files it contains. A load order naming a pack that is not there is a warning,
   not an error; a pack the game itself names that is missing stops it.
 
-Mounts are for the whole process: one world never sees a pack another does not (ADR 0021).
+Mounts are for the whole process: one world never sees a pack another does not (ADR 0006).
 The dedicated server mounts the game's packs and its DLC, never a player's mods.
 
 ## The pack format

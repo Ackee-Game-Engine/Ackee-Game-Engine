@@ -165,7 +165,7 @@ Refusals go to the log and the editor's Problems panel.
 
 ### Engine components
 
-Three engine components can be query terms:
+Four engine components can be query terms:
 
 - `Transform` (`TransformData` in C++), read or written;
 - `GlobalTransform` (`GlobalTransformData`), read only;

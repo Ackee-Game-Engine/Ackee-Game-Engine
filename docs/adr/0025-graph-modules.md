@@ -74,7 +74,8 @@ code at run time.
 - **Cost:** a graph module compiles against what is loaded when it loads; a module loaded later
   doesn't recompile existing graph modules (a reload does).
 - **Not yet:** graph components have no `ClientConnected` / `ClientDisconnected` events and
-  can't emit events of their own yet.
+  can't emit events of their own yet. *Update 2026-12-08: both came with Phase 37f
+  (`event.ClientConnected`, `event.ClientDisconnected`, `event.Emit.*`).*
 
 ## Addendum: graph modules in projects (Phase 10g)
 - **Declared by projects.** `ackee.toml` lists graph modules as `[[graphs]]` tables

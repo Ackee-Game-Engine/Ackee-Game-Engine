@@ -1,6 +1,8 @@
 # ADR 0042: Poses are handles, and a rig is a correction
 
-- **Status:** Accepted
+- **Status:** Accepted; extended by [ADR 0100](0100-full-body-ik-and-rig-nodes.md) (Phase 65:
+  full-body IK, and IK and rig nodes inside the graph) and
+  [ADR 0112](0112-the-animators-desk.md) (Phase 80: animation windows, chain retargeting)
 - **Date:** 2026-09-19
 
 ## Context

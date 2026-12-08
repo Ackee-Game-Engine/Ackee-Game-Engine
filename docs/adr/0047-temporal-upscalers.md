@@ -1,6 +1,7 @@
 # ADR 0047: Temporal upscalers: one pass where the frame changes size, and a port we own
 
-- **Status:** Accepted
+- **Status:** Accepted; the extra submission a DLSS frame made superseded by
+  [ADR 0076](0076-the-engines-own-changes-to-wgpu-hal.md)
 - **Date:** 2026-09-23
 
 ## Context
@@ -140,7 +141,8 @@ executable, and the shim's NGX finds `nvngx_dlss.dll` (and `nvngx_dlssd.dll`, `n
 beside it. `scripts/fetch-dlss.ps1` copies the production libraries and the SDK's licence out of
 an SDK the user downloaded; `ackee package` carries them into Windows games when they are there.
 The shim's interface is versioned and additive — 1 is Super Resolution and DLAA, 2 adds Ray
-Reconstruction, 3 adds Frame Generation — so a caller checks the version before looking the newer
+Reconstruction, 3 adds Frame Generation (4 to 6 came later: the game's project id, the render
+presets, and ADR 0076's D3D12 evaluations into a list the caller gives) — so a caller checks the version before looking the newer
 functions up and an older shim still serves what it has.
 
 **A shim rather than a Rust FFI over NGX**, because NGX is not a C library with an import
@@ -156,6 +158,11 @@ executable alone does not. Where it is missing the shim does not load, and the g
 FSR as it would on any other machine.
 
 ### One extra submission a frame
+*Update 2026-12-08:* no longer: since [ADR 0076](0076-the-engines-own-changes-to-wgpu-hal.md)
+(2026-10-03) NGX's commands are recorded into a command buffer of their own that is spliced into the
+frame, so a DLSS frame is one submission. What follows is the path kept for a shim older than
+interface 6 on D3D12 and for `ACKEE_DLSS_SPLICE=off`.
+
 wgpu 30 cannot interleave raw backend commands with its own in one encoder, and its D3D12
 encoder has no accessor for the raw command list. So a DLSS `record`:
 

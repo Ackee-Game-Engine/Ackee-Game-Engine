@@ -4,7 +4,7 @@
 
 | For | You need |
 |---|---|
-| The engine, editor, player, CLI and Rust gameplay | Rust 1.97.1 or newer ([rustup](https://rustup.rs)); on Windows the MSVC toolchain |
+| The engine, editor, player, CLI and Rust gameplay | Rust 1.97.1 or newer ([rustup](https://rustup.rs)); on Windows the MSVC toolchain. Building the engine also needs CMake and a C++ compiler, for the C and C++ libraries some crates compile in |
 | C++ gameplay | CMake 3.28+ and MSVC 19.38+ (Visual Studio 2022 17.8), Clang 17+ or GCC 13+ |
 | `import ackee;` (C++ modules, optional) | Ninja or Visual Studio 17.8+, and GCC 14+ on Linux |
 | Linux | Vulkan drivers and the ALSA development headers (`libasound2-dev`) |
@@ -12,13 +12,13 @@
 
 ## Download a build
 
-Each release has an archive for Windows and for Linux with the tools already built: the
-[latest stable release](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/releases/latest),
-or the [nightly](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/releases/tag/nightly),
+Each build has an archive for Windows and for Linux with the tools already built. There is no
+stable release yet; use the [nightly](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/releases/tag/nightly),
 built from `main` every night it changes. Unpack one anywhere. It holds the engine's whole
 tree, with `ackee`, `ackee_player`, `ackee_editor` and `ackee_server` in `bin/`; `ackee` finds
 the engine around itself, so where this page says `target/debug/ackee`, use `bin/ackee`.
-`ackee --version` says which build it is. You still need the requirements above to build
+`ackee --version` says which build it is. The launcher is not in it: build it with the line
+below if you want it, or work from the terminal. You still need the requirements above to build
 gameplay.
 
 ## Build the tools

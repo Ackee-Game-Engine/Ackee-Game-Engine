@@ -1,6 +1,6 @@
 # ADR 0008: A staged schedule with a fixed-rate update and opt-in render interpolation
 
-- **Status:** Accepted
+- **Status:** Accepted; the single-threaded schedule superseded by [ADR 0034](0034-parallel-schedule.md)
 - **Date:** 2026-09-13
 
 ## Context

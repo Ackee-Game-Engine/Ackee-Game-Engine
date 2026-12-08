@@ -28,7 +28,7 @@ All of that is named by one file.
     },
     root_motion: true,
     hair: [
-        (groom: "hair/crop.ackhair", joint: "head", material: Some("hair/brown.material.ron")),
+        (groom: "hair/crop.ackhair", joint: "head"),
     ],
     cloth: ["models/guard.cloth.ron"],
     materials: {
@@ -50,7 +50,8 @@ All of that is named by one file.
 like a `Gltf` mesh with an animator, and everything else can be added later without the file
 having to be rewritten. Paths are relative to the asset directory, like every path in a scene.
 
-The full field list is in [the side-car reference](reference/character-sidecars.md), which also
+The full field list is in
+[the side-car reference](reference/character-sidecars.md#charactercharacterron--the-character), which also
 specifies the files the character points at.
 
 ## Putting one in a scene
@@ -582,13 +583,15 @@ already sits on the grid, so what goes into a pack comes out of it bit for bit.
   expression. See [Blendshapes on the Downlevel
   tier](rendering.md#blendshapes-on-the-downlevel-tier).
 - **Meshlets and the voxel clipmap for posed characters.** A posed copy never takes the GPU-driven
-  meshlet path (see [GPU-driven rendering](gpu-driven.md)), and the voxelizer reads a mesh's
-  vertices without its joints, so a skinned character lights a room from its bind pose in
-  [dynamic GI](rendering.md).
+  meshlet path (see [GPU-driven rendering](gpu-driven.md)), and skinned meshes are not voxelized, so
+  a character bounces no light in [dynamic GI](rendering.md).
 - **Vertex colours.** `COLOR_0` is imported, exported and cooked; the renderer does not read it
   yet.
 - **Generated skinned levels of detail.** A character's LOD list works; producing the lower levels
   from the top one, with the weights and the shapes preserved, is done by the character creator's
   own simplifier (see [The character creator](character-creator.md)) and not by `ackee cook`.
-- **Asynchronous character loading.** A character is loaded while the entity spawns, which is what
-  keeps replays and screenshots frame-exact. A budgeted background load is not built.
+- **Asynchronous character spawning.** A character is loaded while the entity spawns, which is what
+  keeps replays and screenshots frame-exact. `ctx.preload` decodes its models and textures on the
+  I/O workers beforehand (see
+  [The gameplay API](gameplay-api.md#pausing-slow-motion-and-preloading)); the upload to the GPU
+  still happens in the spawn.

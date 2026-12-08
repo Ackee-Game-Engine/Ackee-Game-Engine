@@ -47,6 +47,8 @@ colors, and set `gravity: (0.0, 0.0, 0.0)` unless things should fall.
 | `frame` | `0` | Frame index, left to right, then top to bottom |
 | `animations` | none | Named frame ranges |
 | `play` | none | Animation to start with |
+| `nine_slice` | none | Borders that keep their size as the sprite stretches ([Nine-slices](two-d.md#nine-slices)) |
+| `normal_map` | none | An image [2D lights](two-d.md#2d-lights) shade the sprite by |
 
 Sprites are drawn with alpha blending and light up the bloom when their color is above the
 bloom threshold. Rotation around Z and non-uniform scale work as expected.

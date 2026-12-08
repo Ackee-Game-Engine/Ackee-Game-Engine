@@ -25,13 +25,15 @@ The engine notices the new module and swaps it in:
 State that isn't a property (plain fields, caches) starts fresh from `Default` or the C++
 member initializers, so keep anything that must survive a reload in properties.
 
-In the editor, the **Build** button does the same.
+In the editor, the **Build** button does the same. A graph needs no build: saving it is enough.
+[Data components](data-and-systems.md#hot-reload) are kept by field name and type.
 
 ## Assets
 
 While a game runs from loose files, the engine also watches:
 
 - the scene file (edits respawn the scene),
-- textures and glTF models (edits re-upload them).
+- textures (and their `.texture.ron` settings), materials and glTF models (edits re-upload them),
+- in a source checkout, the engine's shaders (edits rebuild their pipelines).
 
 Packaged games load from a content pack and don't watch files.

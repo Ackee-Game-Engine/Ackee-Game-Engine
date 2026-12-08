@@ -2,8 +2,9 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
+- **Phase:** 93, "Front Door"
 - **Builds on:** [ADR 0006](0006-content-packs.md) (`game.toml`, which this record renames the
-  module of), [ADR 0085](0085-workbench.md) (the editor's look), Phase 91 (the starter
+  module of), [ADR 0005](0005-editor-architecture.md) (the editor), Phase 91 (the starter
   templates and the editor's Templates & Samples panel)
 
 ## Context
@@ -66,7 +67,8 @@ the project's own two build files, and it must work when the engine to move to i
 Which projects and engines are on a machine is the developer's, not any project's. It is two
 TOML files in the per-user settings folder (`%APPDATA%\Ackee`; `$XDG_CONFIG_HOME/ackee`
 elsewhere), `projects.toml` and `engines.toml`, with `launcher.toml` for the launcher's own
-settings. `ACKEE_USER_DIR` moves the folder.
+settings. `ACKEE_USER_DIR` moves the folder. *(Update 2026-12-08: on a Mac it is
+`~/Library/Application Support/ackee` since Phase 100.)*
 
 The launcher, `ackee` (`ackee new` and `ackee edit` record the project they touch) and the
 editor all write them. So every change takes an exclusive lock on a file in the folder, reads

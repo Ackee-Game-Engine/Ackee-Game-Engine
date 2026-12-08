@@ -22,8 +22,8 @@ Everything but the four files at the bottom of the table is written by
 cargo run --release -p ackee_engine --example make_portrait_assets
 ```
 
-which writes the same bytes on every machine and every run, and comes to 15.79 MiB — most of
-it the 2K painted skin, embedded in the model and written loose beside it.
+which writes the same bytes on every machine and every run, and comes to about 24 MiB — most of
+it the model with its painted maps embedded, and the maps again, loose beside it.
 
 | File | What it is |
 |---|---|
@@ -53,6 +53,6 @@ Phase 20's rule is that a character has to be free to **ship**, not only free to
 creator's content pack (`content/humans`, CC0, with a `LICENSES.md` of its own) is generated the
 same way, and the tools the phase reads file formats from — MediaPipe's Face Landmarker
 (Apache-2.0), Rhubarb Lip Sync (MIT), Live Link Face's CSV — are read as formats and shipped
-nowhere near this directory. MakeHuman's and Blender Studio's CC0 base meshes make a fine base
-for the creator and are deliberately **not** in this repository: `ackee_character` generates its
-own, and `ackee_character::makehuman_import` is there for anyone who would rather fetch theirs.
+nowhere near this directory. MakeHuman's CC0 data is in this
+repository only as `content/humans` processes it; `ackee_character::makehuman_import` is there for
+anyone who would rather build a base from meshes of their own.

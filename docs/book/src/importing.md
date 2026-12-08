@@ -29,7 +29,7 @@ Nothing in the engine depends on a paid tool. They are reached through what they
 |---|---|
 | **glTF** (`.gltf`, `.glb`) | Everything the engine loads. A file that needs nothing changed is **copied as it is**, with the buffers and images beside it, byte for byte. |
 | **Compressed glTF** | `KHR_mesh_quantization`, `EXT_meshopt_compression` and `KHR_meshopt_compression`, `KHR_draco_mesh_compression` and `KHR_texture_basisu` (KTX2 in UASTC or ETC1S) are decoded into a plain `.glb`: what gltf-transform, Sketchfab and the stores often ship. |
-| **FBX** (binary and ASCII, 6.x to 7.7) | Meshes, per-face materials, two UV sets, vertex colours, skins with up to eight influences, blend shapes, every animation stack, embedded and external textures. PBR materials (Stingray PBS, Arnold and OpenPBR standard surface, 3ds Max's physical material, Blender's exports) become metallic-roughness; Phong and Lambert become the nearest rough dielectric, with a warning. |
+| **FBX** (binary and ASCII, 6.x to 7.7) | Meshes, per-face materials, two UV sets, vertex colours, skins with up to twelve influences, blend shapes, every animation stack, embedded and external textures. PBR materials (Stingray PBS, Arnold and OpenPBR standard surface, 3ds Max's physical material, Blender's exports) become metallic-roughness; Phong and Lambert become the nearest rough dielectric, with a warning. |
 | **OBJ** with its MTL | Meshes, materials, `map_Kd`, `map_Bump`/`norm`, and the PBR extension (`Pr`, `Pm`, `map_Pr`, `map_Pm`). Missing normals are generated smooth, with a 60° crease. |
 | **BVH** (Biovision motion capture) | The hierarchy, every joint's channels in the order the file gives them (a root with six, limbs in ZXY or ZYX or any other), and the motion, as a skeleton with no mesh and one clip at the file's frame rate, named after the file. A character's `animations` list [retargets](animation-graphs.md#retargeting) it by body part. |
 | **Images** | PNG, JPEG, EXR, TIFF, TGA, WebP and DDS (DXT1–5), anywhere a texture is named. 16-bit and float images keep their precision through the mip chain. |
@@ -118,8 +118,9 @@ thread count.
 | `merge_meshes` | Merge the rigid primitives that share a material into one, baking their transforms. Skinned and morphing primitives are left alone. |
 | `tangents` | `Keep` the file's tangents where it has them (a normal map baked against Maya's tangents needs Maya's tangents), or `Regenerate` them with MikkTSpace. |
 | `materials` | Imported material slots, by name, mapped onto existing `*.material.ron` files. |
-| `collider` | `Convention` (the named collision meshes below), `Box`, `Convex`, `Mesh` or `None`. |
+| `collider` | `Convention` (the named collision meshes below), `Box`, `Convex`, `Mesh`, `Decompose` (up to sixteen convex pieces, for a concave prop) or `None`. |
 | `lods` | `(count, ratio)`: generate coarser levels with the quadric simplifier, each keeping `ratio` of the previous level's triangles. |
+| `mesh_maps` | Bake a `high_poly` model's detail onto this one's UVs: normal and occlusion maps, and thickness, curvature and position when asked, at `size` texels, written beside the model with a material that uses them. |
 
 ## Studio naming conventions
 
@@ -177,15 +178,18 @@ loose-file loader both apply, so a texture looks the same in development and in 
 (
     max_size: (full: Some(4096), downlevel: Some(1024)),
     color_space: Linear,          // Auto | Srgb | Linear
-    compression: Bc5,             // Auto | Bc7 | Bc5 | Bc6h | None
-    mip_filter: Box,              // Box | Nearest
+    compression: Bc5,             // Auto | Bc7 | Bc5 | Bc6h | Bc1 | Bc4 | Small | None
+    mip_filter: Box,              // Box | Kaiser | Nearest
     flip_green: true,             // a DirectX normal map
+    // channels: where each channel comes from; alpha_coverage: Some(0.5) for masked foliage;
+    // group: Some("world"), a group of ackee.toml's [texture_groups]
 )
 ```
 
 Every field is optional. The Full limit is applied when the game is cooked and the Downlevel
 limit when it loads on a Downlevel GPU, from the same pack. HDR colour maps (EXR, floating-point
-TIFF) cook to BC6H. A texture without a settings file cooks exactly as it always has.
+TIFF) cook to BC6H. `Bc1`, `Bc4`, `Small`, `Kaiser`, coverage and groups are described in
+[Textures and meshes for small cards](small-cards.md). A texture without a settings file cooks exactly as it always has.
 
 A folder of maps named the way Poly Haven, ambientCG, Substance or Quixel name them —
 `bricks_diff_2k.png`, `Bricks105_NormalGL.png`, `crate_BaseColor.png`, `_ORM`, `_Roughness`,

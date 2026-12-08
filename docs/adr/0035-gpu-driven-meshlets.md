@@ -1,6 +1,9 @@
 # ADR 0035: Static geometry is culled and drawn by the GPU, one meshlet at a time
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR 0036](0036-virtual-geometry.md)'s Phase 28g amendment (mesh
+  dispatches laid out as a two-dimensional grid), [ADR 0064](0064-rooms-and-portals.md) (a hidden
+  room's static draws are left out or marked for the sun only on the CPU) and
+  [ADR 0065](0065-the-geometry-arena-has-one-owner.md) (the arena, not `GpuMesh`, keeps the meshlet ranges)
 - **Date:** 2026-09-17
 
 ## Context

@@ -6,7 +6,7 @@ target/debug/ackee new my_arena --template top_down --lang rust --dir ..
 
 A walled arena seen from above. Move with WASD (or the left stick); aim with the arrow keys (or
 the right stick), which fires as it aims, or hold the left button (or Space) to fire the way you
-face. Drones come in at the four gates, a wave at a time, each wave two bigger than the last; they
+face. On a phone or a tablet there are two on-screen sticks. Drones come in at the four gates, a wave at a time, each wave two bigger than the last; they
 hurt by touch. Let your health run out and you are overrun: R starts again.
 
 | Component | Where | What it does |

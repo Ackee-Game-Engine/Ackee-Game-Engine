@@ -64,7 +64,7 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.setting(name)` / `ctx.set_setting(name, v)` / `ctx.clear_setting(name)` | `setting(name)` / `set_setting(name, v)` / `clear_setting(name)` | Player settings: numbers kept between runs, apart from any save (ABI 1.13) |
 | `ctx.reload_scene()` | `reload_scene()` | Puts the startup scene back as its file has it, at the end of the frame (ABI 1.13) |
 | `ctx.load_scene(path)` | `load_scene(path)` | Replaces the scene with another scene file, at the end of the frame, and makes it the one `reload_scene` puts back (ABI 1.16) |
-| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `dlss_model`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`, `room_culling`, `mega_geometry` (RTX Mega Geometry, on by default where the GPU has it), `opacity_micromaps` (masked meshes traced through opacity micromaps, on by default where the GPU has them), `vsync`, `vsync_mode`, `frame_rate_limit`, `motion_blur` (0 off, else a strength on the scene's shutter up to 2), `backend` (from the next start); and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `dlss_model_active`, `ray_reconstruction_model_active`, `frame_generation_available`, `dynamic_resolution_scale`, `present_mode`, `present_mode_available_fifo` (and `_fifo_relaxed`, `_mailbox`, `_immediate`), `display_refresh_rate`, `tier` (2 Full, 1 Downlevel; 0 on a host that predates it), `rooms_reached` (the rooms the last frame reached, 0 where it did not cull), `mega_geometry_available`, `mega_geometry_active` (whether the last frame traced virtual models through their clusters), `opacity_micromaps_available`, `backend_active`, `backend_fell_back`, `backend_available_vulkan` and `backend_available_dx12` (ABI 1.11) |
+| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `dlss_model`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`, `room_culling`, `mega_geometry` (RTX Mega Geometry, on by default where the GPU has it), `opacity_micromaps` (masked meshes traced through opacity micromaps, on by default where the GPU has them), `vsync`, `vsync_mode`, `frame_rate_limit`, `motion_blur` (0 off, else a strength on the scene's shutter up to 2), `backend` (from the next start); `depth_reuse`, `render_pipeline` ([Rendering](rendering.md)), the [scalability settings](scalability.md) (`texture_quality`, `shadow_resolution`, `particle_density` and the rest), `low_latency` ([below](#v-sync-and-the-frame-rate-limit)); and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `dlss_model_active`, `ray_reconstruction_model_active`, `frame_generation_available`, `dynamic_resolution_scale`, `present_mode`, `present_mode_available_fifo` (and `_fifo_relaxed`, `_mailbox`, `_immediate`), `display_refresh_rate`, `tier` (2 Full, 1 Downlevel; 0 on a host that predates it), `rooms_reached` (the rooms the last frame reached, 0 where it did not cull), `mega_geometry_available`, `mega_geometry_active` (whether the last frame traced virtual models through their clusters), `opacity_micromaps_available`, `backend_active`, `backend_fell_back`, `backend_available_vulkan` and `backend_available_dx12` (ABI 1.11) |
 | `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
 | `ctx.window_mode()` / `ctx.set_window_mode(WindowMode::BorderlessWindow, Some(1), Some((1600, 900)))` / `ctx.set_fullscreen_mode(None, DisplayMode::new(2560, 1440, 144_000))` | `window_mode()` / `set_window_mode(ackee::WindowMode::BorderlessWindow, 1u, 1600, 900)` / `set_fullscreen_mode(std::nullopt, {2560, 1440, 144000})` | How the window covers the screen -- windowed, a borderless window, borderless or exclusive fullscreen -- and on which monitor; a change applies at the end of the frame, and exclusive fullscreen the platform refuses is borderless fullscreen instead. `None`/empty without a window (ABI 1.20) |
 | `ctx.monitors()` / `ctx.display_modes(monitor)` | `monitors()` / `display_modes(monitor)` | The monitors the window can be on (name, position, size, refresh, scale, primary, whether the window is on it) and the display modes exclusive fullscreen can switch one to, each size and refresh once, smallest first (ABI 1.20) |
@@ -294,8 +294,8 @@ for how, and what it does with frame generation.
 
 Which API the window renders with — Vulkan or Direct3D 12 on Windows — is a setting by name too,
 and **the one that needs a restart**: a renderer cannot move to another backend while it runs,
-so `backend` is the choice for the *next* start. It is kept with the player's settings
-(`player_settings.ron`, under `ackee.backend`) the moment it is set, and the player reads it
+so `backend` is the choice for the *next* start. It is kept with the machine's settings
+(`device_settings.ron`, under `ackee.backend`) the moment it is set, and the player reads it
 before it opens the window. An options menu says so ("takes effect when the game restarts") and
 reads `backend_active` to show what is running now. The same numbers need no new ABI: they go
 through `graphics` and `set_graphics` like every other name.
@@ -393,6 +393,13 @@ names (ABI 1.18; see [Navigation](navigation.md)).
 | `ctx.raycast_bone(origin, dir, max, exclude, mask)` | `raycast_bone(origin, dir, max, exclude, mask)` |
 
 See [Physics](physics.md) and [Ragdolls](ragdolls.md).
+
+## Touch and phones
+
+`ctx.touches()`, `ctx.gestures()`, `ctx.safe_area()`, `ctx.orientation()`, `ctx.sensor(...)`,
+`ctx.haptic(...)`, `ctx.request_permission(...)` and `ctx.lifecycle()` (ABI 1.54; the same names
+in C++) are in [Input](input.md#from-gameplay-code), and in-app purchases in
+[Phones and tablets](mobile.md#purchases).
 
 ## Networking
 
@@ -514,6 +521,25 @@ same curves, linear by default.
 See [Audio](audio.md), [2D games and sprites](sprites.md), [Particles](particles.md),
 [Skeletal animation](animation.md), [In-game UI](ui.md), [Input](input.md) and
 [Profiling](profiling.md).
+
+## Elsewhere in the book
+
+The calls of a system are on its own page:
+
+| Page | Calls |
+|---|---|
+| [Gameplay frameworks](gameplay-frameworks.md) | Tags, attributes, effects, tables, smart objects, abilities, cameras, the match, typed saves |
+| [Behaviour trees and perception](behaviour.md) | Blackboards, trees, state graphs, perception, environment queries |
+| [Data and systems](data-and-systems.md), [Required components and observers](reactivity.md) | Data components, resources, requirements, observers |
+| [Skies](skies.md), [Weather](weather.md), [Weather over the world](weather-map.md), [Water](water.md) | The sky, the weather and the clock, storms and seasons, water and buoyancy |
+| [Procedural terrain](terrain-generation.md), [Point graphs](point-graphs.md), [Level design](level-design.md) | Biomes and scatter, procedural volumes, splines |
+| [Streaming](streaming.md), [Large worlds](large-worlds.md), [Long views](far-field.md) | Added scenes, the floating origin, data layers |
+| [2D](two-d.md) | Bodies, characters, tiles, skeletons and lights in the plane |
+| [Destruction and soft bodies](destruction.md), [Crowds](crowds.md), [Full-body IK](full-body-ik.md) | Fracture, crowd agents, effectors |
+| [Procedural audio](procedural-audio.md), [Audio](audio.md) | Synths, buses, snapshots, music |
+| [Rendering extras](rendering-extras.md) | Vertex-animated crowds, post effects, impostors |
+| [In-game UI](ui.md), [Strings, captions and accessibility](accessibility.md) | Widgets, layouts, localised text, captions |
+| [Platform services](platform-services.md), [The console](console.md) | Achievements, leaderboards, lobbies, DLC; console variables and commands |
 
 ## Logging
 

@@ -448,5 +448,6 @@ It picks the ground up on the step the tile arrives.
 - **Hand targets that follow a moving socket with an orientation.** `ik_target_socket` takes the
   socket's position; the end joint's rotation is left to the animation. Use `ik_target` with a
   rotation you work out yourself where the orientation matters.
-- **Editor gizmos for rig chains.** The ragdoll has them (see [The editor](editor.md)); the rig's
-  chains and limits are edited as text for now.
+- **Editing a rig in the scene view.** The inspector's **IK** checkbox draws the chains, the poles,
+  the targets and the feet's rays (see [The editor](editor.md)); the chains and limits themselves
+  are edited as text.

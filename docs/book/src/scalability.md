@@ -3,7 +3,7 @@
 A game made for the best machine has to run on the others too. Author every asset for the top
 preset — its textures at full size, its levels of detail as fine as Ultra wants near the eye —
 and let the presets turn down what is drawn and what is loaded. The engine's part of that is a
-set of **scalability settings**, by name, on both tiers and both graphics APIs
+set of **scalability settings**, by name, on both tiers and every graphics API
 ([ADR 0071](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0071-scalability-settings.md)).
 
 ```rust
@@ -52,9 +52,9 @@ returns false and nothing changes — so a menu can tell. Reading a setting give
 
 **At the next scene load.** `texture_quality` and `mesh_quality` decide what is uploaded, so they
 apply to the next scene that loads: it lets go of textures loaded at the old size (freeing those
-nothing uses any more) and loads its models from the levels the new quality keeps. Meshes already
-uploaded are not freed until the game restarts, so lower the preset before loading a level rather
-than in the middle of one.
+nothing uses any more) and loads its models from the levels the new quality keeps. Meshes
+nothing draws any more are freed then too, so lower the preset before loading a level rather than
+in the middle of one.
 
 **Remembered.** A setting made by name is also kept in the player's settings (as
 `scalability.<name>`, in `device_settings.ron` beside `player_settings.ron`: they are this
@@ -64,6 +64,10 @@ after it. A game that keeps its own options file can go on doing so; the two agr
 
 **The shadow settings** lie over the scene's own `shadows` and its render volumes' rather than
 replacing them: set `shadow_distance` back to 0 and the scene's distance is back.
+
+**On a phone or a tablet** the engine starts from a preset of its own, Mobile Low, Mid or High,
+chosen by the device: it sets every one of these, and the player's remembered settings and the
+game's `set_graphics` come after it ([Presets, heat and battery](mobile.md#presets-heat-and-battery)).
 
 ## What a preset does not need
 

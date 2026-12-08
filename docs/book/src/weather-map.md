@@ -170,8 +170,8 @@ with a fainter reversed secondary, where it rains with the sun low behind the vi
 cirrus layer, a band of distant cloud along the horizon, rain drops on the camera's lens, and
 thunder chosen by distance and the bolt's seed from near and far lists. The lens drops are a
 camera effect a game can switch off at run time, for an options menu or a cutscene:
-`weather_map::set_lens_drops(world, false)` in the engine (the gameplay call comes with ABI
-1.49). Where the field sets a
+`weather_map::set_lens_drops(world, false)` in the engine, `ctx.set_lens_drops(false)` from
+gameplay. Where the field sets a
 cloud type the deck follows it: stratus a low smooth third, cumulonimbus towering to
 `cumulonimbus_top`.
 

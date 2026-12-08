@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-09
+- **Phase:** 22 (upscaling, which left Reflex out)
 - **Builds on:** [ADR 0048](0048-frame-generation-and-presentation.md) (the engine presents,
   through wgpu), [ADR 0058](0058-frame-pacing.md) (the frame rate limit),
   [ADR 0076](0076-the-engines-own-changes-to-wgpu-hal.md) (the engine's own changes to
@@ -308,7 +309,6 @@ taken with the player's window shown and in front. (`ACKEE_WINDOW=background` sh
 without taking the keyboard. It was not used for the figures: a window that is not in front may
 be held back as a hidden one is.)
 
-### NVIDIA's name
 ### NVIDIA's name
 
 "NVIDIA Reflex" is NVIDIA's mark. The engine uses it to say what the setting runs: the editor

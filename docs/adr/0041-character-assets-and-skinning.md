@@ -1,6 +1,8 @@
 # ADR 0041: One skeleton, every primitive, and one skinning pass a frame
 
-- **Status:** Accepted
+- **Status:** Accepted; the 256-joint and eight-influence limits superseded by
+  [ADR 0051](0051-runtime-palettes-skin-sections-and-twelve-influences.md) (Phase 25: 65,536 joints,
+  twelve influences, skin sections on Downlevel)
 - **Date:** 2026-09-19
 
 ## Context
@@ -219,8 +221,7 @@ numbers and takes `--no-gpu-skinning` and `--downlevel`, so the comparison is a 
 memory.
 
 **Vertex colours are imported, exported and cooked, and not yet shaded.** `COLOR_0` survives the
-whole asset path and the renderer's vertex layout has no colour member; `docs/ARCHITECTURE.md` and
-the roadmap both claim otherwise and are ahead of the code.
+whole asset path and the renderer's vertex layout has no colour member.
 
 **Blendshapes were the Full tier's, and are not any more.** The morph tables are built where the
 skinning pass exists; where it does not, the shapes are applied in the vertex shader instead. That
@@ -230,7 +231,7 @@ largest-weighted** shapes from a per-mesh delta texture, so a face moves there. 
 device still does not get is *every* shape at once, which for an ARKit face at rest or talking is
 usually no shapes at all.
 
-**Posed copies are outside three other systems.** `ackee_asset::meshlets` refuses a skinned mesh
+**Posed copies are outside two other systems.** `ackee_asset::meshlets` refuses a skinned mesh
 and a posed copy never takes the GPU-driven path, because the meshlets in the arena describe the
 mesh as it was uploaded and the copy is that mesh somewhere else in a different shape — the
 meshlet path needs a motion pre-pass over the posed clusters first. The voxelizer reads a mesh's
@@ -243,7 +244,8 @@ path does not use it: the game plugin loads while spawning, which is what keeps 
 screenshots frame-exact. Asynchronous loading under a memory budget is unbuilt, and so are skinned
 levels of detail produced by the simplifier — a character's LOD *list* works and is tested, but the
 levels are authored rather than generated. (The character creator has its own weight-preserving
-simplifier; see [ADR 0044](0044-faces-capture-and-the-character-creator.md).)
+simplifier; see [ADR 0044](0044-faces-capture-and-the-character-creator.md). *Update 2026-12-08:* since Phase 75f
+the import also generates skinned levels, [ADR 0119](0119-textures-and-meshes-for-small-cards.md).)
 
 **Two more component types on a character entity.** `MeshParts`, `MorphWeights` and the skinning
 pass's per-entity records are all keyed by entity, and everything that respawns an entity — hot

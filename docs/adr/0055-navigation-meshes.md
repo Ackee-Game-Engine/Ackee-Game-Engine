@@ -1,6 +1,7 @@
 # ADR 0055: Navigation meshes baked from colliders, in tiles, written in Rust
 
-- **Status:** Accepted
+- **Status:** Accepted; crowds, left to the game here, added by
+  [ADR 0102](0102-crowds-step-as-data.md) (Phase 67)
 - **Date:** 2026-09-28
 
 ## Context

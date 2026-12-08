@@ -44,7 +44,7 @@ the first can be in force before CI has passed for the first time.
 4. **CI must pass.** The required check is `CI passed`, which succeeds only when every job in
    [`ci.yml`](../.github/workflows/ci.yml) has: formatting, clippy over every crate on the
    minimum and the stable Rust, the tests of the crates that need no graphics adapter on
-   Windows and Linux, the physics hash, Miri, the unsafe count, the edition guard, the
+   Windows, Linux and macOS, a macOS package and an iOS game in the Simulator, the physics hash, Miri, the unsafe count, the edition guard, the
    third-party notices, the book and the C++ SDK on every supported compiler.
    - The tests that render and the C++ and Rust parity runs are not in it: they need a GPU
      and a build directory of about 90 GB, which a hosted runner does not have. A maintainer

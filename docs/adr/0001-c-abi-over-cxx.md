@@ -20,5 +20,5 @@ Use option 3.
 - **Good:** hot reload for both languages; engine and game build independently; a module built as C++20, 23 or 26 loads into the same engine.
 - **Good:** easier bindings for other languages later.
 - **Cost:** every engine feature exposed to gameplay needs a C function plus wrappers in both SDKs. We reduce this with codegen (cbindgen, macros).
-- **Cost:** an indirect call per API call in dylib mode. Rust static mode avoids it for shipping builds (ADR 0016).
+- **Cost:** an indirect call per API call in dylib mode. Static linking (ADR 0016) doesn't remove it: a linked module still calls through the table. Calling the engine directly is planned as Phase 118.
 - A restricted C++→Rust conversion tool remains possible later as a separate, optional utility.

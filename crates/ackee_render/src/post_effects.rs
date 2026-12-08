@@ -22,8 +22,8 @@
 //! the first frame it runs. A frame with no effect enabled at a stage adds no pass there, so
 //! a game without effects draws the frame it always drew.
 //!
-//! This is not per-material shading: materials stay the templates they are (ADR 0006, as the
-//! Bevy review left them).
+//! This is not per-material shading: a material is a template (ADR 0039) or a material
+//! graph (ADR 0117).
 //!
 //! [`Renderer::set_post_effect_parameter`]: crate::Renderer::set_post_effect_parameter
 

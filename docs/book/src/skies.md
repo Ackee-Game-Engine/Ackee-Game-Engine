@@ -88,7 +88,7 @@ any number, so a preset for dusk can fade the image into the computed sky. Both 
 
 - **Make Sky** on an HDRI writes `<name>.sky.ron` beside it, calibrated to 20,000 lux with its
   sun extracted.
-- **Use Sky** makes it the scene's sky and turns the scene's sun light to match the image's sun:
+- **Use as Sky** makes it the scene's sky and turns the scene's sun light to match the image's sun:
   direction, colour and illuminance. It makes a sun light if the scene has none. This is one
   undo step.
 - **The Library.** An HDRI result has a **360° Preview**: its smallest file is downloaded into
@@ -112,7 +112,7 @@ MCP has the same: `sky.create`, `sky.set` and `sky.preview` (see the
 
 | Call | What it does |
 | --- | --- |
-| `sky_set(sky)` | Swaps the sky at the end of the frame. An empty name removes it. |
+| `sky_set(sky)` | Swaps the sky at the end of the frame. An empty name (`None` in Rust) removes it. |
 | `sky_blend(sky, seconds)` | Crossfades the sky and its lighting to another over `seconds`. |
 | `sky_rotation(degrees)` | Turns the sky and its lighting around +Y, without cooking again. |
 | `sky_exposure(ev)` | Scales them by stops over the scene's `sky_intensity`. |
@@ -136,7 +136,7 @@ the scene's sun light (the directional light flagged `sun`) when it arrives at r
 a blend, and when `sky_rotation` turns it. In a scene with weather, the clock keeps the sun's
 direction and the sky gives its colour and illuminance. A plain image, or `sun: None`, leaves
 the light alone; a sky asked for its sun that has none puts it out. A scene loads with the
-light it was saved with, which Use Sky matched to the sky.
+light it was saved with, which Use as Sky matched to the sky.
 
 Since ABI 1.49 gameplay also sets how much of the scene's sky image shows under the computed sky
 (`sky_image_weight`, 0 to 1) and the night (`sky_night`: the Milky Way's brightness from 0 to 4,

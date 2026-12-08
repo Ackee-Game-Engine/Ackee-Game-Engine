@@ -1,8 +1,15 @@
 # macOS, iPhone and iPad
 
-Ackee runs on Macs with Apple silicon, and packages games as macOS applications. This is
-Phase 100's Part A in progress (see the roadmap), so the pieces below are the ones that are
-in; iOS and iPadOS come next.
+Ackee runs on Macs with Apple silicon, and from one it packages games for the Mac, the iPhone and
+the iPad, in Rust and C++. A game of graphs alone runs on the Mac and not yet on a phone; one with
+a Rust or C++ module may have graphs beside it on both.
+
+This chapter is the machine: setting up, building, running on a device, and what a store takes.
+What a game needs to be *played* on a phone or a tablet (touch, the screen, presets, heat, live
+edits, purchases) is in [Phones and tablets](mobile.md).
+
+Uploading a build to App Store Connect from `ackee` is not built yet, nor is moving parts of a game
+to on-demand downloads: upload with Xcode or Transporter.
 
 ## What you need
 
@@ -250,22 +257,33 @@ A run without a window (`--screenshot`, `--simulate`, `--capture`) works on a de
 lets only the app in front use the GPU, so the game shows a plain black window while the run
 goes on beside it, and ends when the run does.
 
-**The same frame on the device.** `ackee parity --device` draws each sample of
-`samples/parity.toml` with its Rust project here and on the iPhone, the iPad or the Simulator,
-on the same tier (the Simulator's is Downlevel, so this Mac's run is too), and checks the
-device's frame against this Mac's: a mean error of at most half a level, with at most 0.5% of
-the pixels more than three levels off. Two Apple GPUs round a blend or a filtered fetch a level
-apart here and there; a pass that did not run is tens of levels over thousands of pixels. The
-frames are kept as `<name>_device.png` and `<name>_host.png`. Only a game with a scene
-(`[game] scene`) is packaged for iOS, so the parity rows of `[demo]` projects, such as the
-spinner, cannot run there. On the iPhone 14 and the 12.9-inch iPad Pro (M2) the demo's frame
-was within 0.015 levels of the M2 Mac's on the Full tier, no pixel more than three off; in the
-iPhone 17 Simulator, 0.004 levels on the Downlevel tier, 47 of 921,600 pixels more than three
-off.
+**The same game on the device.** `ackee parity --device` runs each sample of
+`samples/parity.toml`, its Rust project and its C++ one, here and on the iPhone, the iPad or the
+Simulator, with the same input and on the same tier (the Simulator's is Downlevel, so this Mac's
+run is too). Two things are checked:
+
+- **The report** the game writes at the end (where everything is, its globals, the state of its
+  physics) is this Mac's, byte for byte.
+- **The frame** is this Mac's to within half a level on average, with at most 0.5% of the pixels
+  more than three levels off. Two Apple GPUs round a blend or a filtered fetch a level apart here
+  and there; a pass that did not run is tens of levels over thousands of pixels.
+
+What each made is kept as `<name>_<language>_device` and `<name>_<language>_host`, `.png` and
+`.json`. Only a game with a scene (`[game] scene`) is packaged for iOS, so the rows of `[demo]`
+projects, such as the spinner, cannot run there.
 
 ```text
-ackee parity spinner demo --device=00008112-0008381602F8201E --team ABCDE12345
+ackee parity platformer starter_third_person --device=00008112-0008381602F8201E --team ABCDE12345
 ```
+
+The platformer, the top-down template and the third-person one pass in both languages on the
+iPhone 14 and the 12.9-inch iPad Pro.
+
+**C++ and the last digit.** For a C++ game to come to the same numbers as a Rust one, and as itself
+in a debug build, the SDK turns off fused multiply-adds (Apple's processors do them by default)
+and works out a rotation's sine and cosine together, as optimized code does. Maths of your own
+that calls `std::sin` and `std::cos` on the same angle may differ in the last digit between a
+debug build and a release one.
 
 In the editor, **Project → Play on Device** lists the same devices: pick one, or Play on the
 Connected Device, and the build, the install and the game's log follow in the console as

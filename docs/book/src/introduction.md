@@ -92,11 +92,12 @@ be swapped while the game runs.
         │  C++ SDK                │  Rust SDK
         └──── stable C ABI (ackee_api.h) ────┘
  Engine (Rust): scenes · ECS · rendering · physics · audio · assets · input · networking
- Platform: winit · wgpu (DirectX 12 / Vulkan)
+ Platform: winit · wgpu (DirectX 12 / Vulkan / Metal)
 ```
 
-Ackee runs on **Windows** and **Linux**. The renderer has two tiers: Full, on DirectX 12 and
-Vulkan, and Downlevel, for WebGL2-class GPUs, which stands in cheaper techniques for the same
+Ackee runs on **Windows**, **Linux** and **macOS** (Apple silicon), and its games on **iPhone** and
+**iPad** too ([macOS, iPhone and iPad](macos.md)). The renderer has two tiers: Full, on DirectX 12, Vulkan
+and Metal, and Downlevel, for WebGL2-class GPUs, which stands in cheaper techniques for the same
 scenes ([GPU tiers](rendering.md#gpu-tiers)).
 
 ## About this book

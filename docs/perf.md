@@ -5529,9 +5529,9 @@ off, 80.7 frames a second (12.39 ms), 24.65 ms and 47.36 ms; on, 79.0 (12.66 ms)
 ## Phones, tablets and the Mac (Phase 100A28)
 
 The budgets Part A holds each reference device to. They are targets, set before the devices
-are measured: Phase 100A23 adds the measured rows beside them, taken with the release player
-on the device for ten minutes at a time, and a row is only met when it holds for the whole
-run without the heat controller stepping the preset down.
+were measured, with what was measured beside them (Phase 100A23), taken with the release player
+on the device. A frame-time row is only met when it holds for ten minutes without the heat
+controller stepping the preset down; a missed one is given from a shorter run.
 
 ### Frame time
 
@@ -5552,8 +5552,8 @@ measured row says which it was taken on.
 
 | Device | Budget | Why |
 |---|---|---|
-| iPhone 14 | 1.5 GB resident | iOS ends an app above roughly 3 GB on a 6 GB phone; half of that leaves the system and the GPU driver room. Mobile Low's texture budget is 384 MB of it. |
-| iPad Pro 11-inch (M2) | 3 GB resident | The same share of 8 GB; Mobile High's texture budget is 1.5 GB of it. |
+| iPhone 14 | 1.5 GB resident: **met**, 195 MB for the platformer and 519 MB for the third-person template | iOS ends an app above roughly 3 GB on a 6 GB phone; half of that leaves the system and the GPU driver room. Mobile Low's texture budget is 384 MB of it. |
+| iPad Pro 12.9-inch (M2) | 3 GB resident: **met**, 1.25 GB for the villa | The same share of 8 GB; Mobile High's texture budget is 1.5 GB of it. |
 | MacBook Pro (Apple silicon, 8 GB) | 4 GB resident | Unified memory: what the game takes the editor, Xcode and the build cannot have. **Met**: the villa peaks at 1.3 GB, the GI tour at 0.9 GB (below). |
 
 Resident is the process's physical footprint, as Xcode's memory gauge and the player's report
@@ -5563,8 +5563,8 @@ give it, the GPU's allocations included (on Apple silicon they are the same memo
 
 | What | Budget | Why |
 |---|---|---|
-| The platformer's IPA | 200 MB | Above it the App Store asks before downloading over a phone's data. |
-| The villa's IPA, installed | 4 GB, the rest as on-demand resources | The App Store's limit for the app itself; `ackee package --chunk` (100A24) moves the rest to on-demand packs. |
+| The platformer's IPA | 200 MB | Above it the App Store asks before downloading over a phone's data. Not measured: no build has been made for the store yet (100A24). |
+| The villa's IPA, installed | 4 GB, the rest as on-demand resources | The App Store's limit for the app itself; `ackee package --chunk` (100A24) moves the rest to on-demand packs. Not measured. |
 | The platformer's `.app`, notarized | 200 MB | The same game as the IPA; Metal shaders and the player are the same. **Met** at 75 MB, signed ad hoc and not yet notarized (below). |
 | An asset or graph edit, saved to shown on the iPhone | 2 s | Part A's "done" for the live link (100A21). **Met** at about 0.5 s: a saved level, iPhone 14, by cable. |
 

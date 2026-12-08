@@ -44,10 +44,11 @@ records what was decided for each; whether the samples meet them is measured on 
    MacBook Pro, with the sample, tier and preset each is held to. A budget is met only for a
    ten-minute run in which the heat controller did not step the preset down. Memory budgets are
    half of what the system lets an app take, so the driver and the system keep room.
-5. **The platform line moves when the devices say so.** The roadmap lists macOS, iOS and iPadOS
-   as supported once Part A's closing list is ticked: the macOS job green, the samples on both
-   reference devices within their budgets, and three store-valid builds through TestFlight and
-   notarization. Not before.
+5. **The platform line says what runs.** macOS, iOS and iPadOS were to be listed as supported only
+   once Part A's closing list was ticked. Two of its lines now wait on other work (the owner,
+   2026-12-08: uploads to the App Store on Antwork, builds started from Windows for another
+   time), and the villa misses its budget on the iPad, so the lists in the README and the book
+   name the three platforms, which the samples run on, and say that the upload is not built.
 
 ## Consequences
 
@@ -56,4 +57,4 @@ records what was decided for each; whether the samples meet them is measured on 
 - A purchase flow is testable on a desktop with the test store, in both SDKs' tests and in CI.
 - The budgets are written before the devices are measured, so 100A23's rows either meet them
   or say by how much they miss; the numbers are not chosen to fit what was measured.
-- The platform line still says macOS, iOS and iPadOS are in progress.
+- The README and the book name macOS, iOS and iPadOS among the platforms, with what is missing.

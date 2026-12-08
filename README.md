@@ -27,10 +27,10 @@ A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gam
   - *Networking:* server-authoritative replication with prediction, interpolation, RPCs and lag compensation, a dedicated server, reconnecting, host migration and voice chat, a relay transport, local co-op for up to four players, and networked play in the editor.
   - *Shipping:* `ackee package` with layered packs for patches, DLC and mods, platform services (achievements, stats, leaderboards, cloud saves, lobbies and Steam Input through a Steamworks shim loaded at run time), crash reports, and tests written in modules and run by `ackee test`.
   - *Tools:* the editor with a graph editor and debugger, a sequencer, a particle editor, prefab editing, a frame debugger, a memory profiler and editor extensions; a frame profiler; `ackee render` for offline capture; GPU paths for heavy cook and bake tasks, held to the CPU's results; and an MCP server (`ackee mcp`) that lets an AI assistant read and edit a project, build it and run it.
-- **Two GPU tiers.** Everything above runs on the Full tier (DirectX 12 and Vulkan). A Downlevel tier for WebGL2-class GPUs stands in cheaper techniques for the same scenes, and CI renders samples on it through Mesa's software rasterizer.
+- **Two GPU tiers.** Everything above runs on the Full tier (DirectX 12, Vulkan and Metal). A Downlevel tier for WebGL2-class GPUs stands in cheaper techniques for the same scenes, and CI renders samples on it through Mesa's software rasterizer.
 - **Deterministic.** The same module, scene and input recording produce the same result, down to the rendered pixels. Every sample is checked for it, C++ against Rust.
 - **Modern baselines only.** C++20 or newer and Rust edition 2024 or newer (Rust 1.97.1 or newer).
-- **Platforms:** Windows and Linux, using wgpu (DirectX 12 and Vulkan).
+- **Platforms:** Windows, Linux and macOS on Apple silicon, and games on iPhone and iPad, using wgpu (DirectX 12, Vulkan and Metal). Uploading to the App Store is not built yet.
 
 ## Play the samples
 

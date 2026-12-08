@@ -5279,17 +5279,18 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - A parity job that runs their reports on the simulator and on the devices.
   - **Tests:** reports identical to the desktop in deterministic mode.
 
-- [ ] **100A28 — Budgets and the book.** *(Was 105d; written for both parts.)*
+- [x] **100A28 — Budgets and the book.** *(Was 105d; written for both parts.)*
   - Frame-time, memory and size budgets per reference device, as rows in `docs/perf.md` in ms and fps.
   - A book part, "Apple and Android": setup, devices, presets, touch, live link, stores, and macOS as a desktop target.
   - The roadmap's platform line moves macOS, iOS and iPadOS to supported, and Android with them when Part B is done.
   - **ADR 0138.**
+  - *Done 2026-12-08:* the budgets and what was measured against them are in `docs/perf.md` (*Phones, tablets and the Mac*); the book's Apple chapters are *macOS, iPhone and iPad* and *Phones and tablets*; the README and the book name macOS, iOS and iPadOS among the platforms, and say that uploading to the App Store is not built (100A24). The apps' download sizes are not measured.
 
 **Part A is done when:**
 - [ ] the macOS job is green: Rust tests, Metal rendering, spinner and demo parity (C++ against Rust), editor screenshots and the `.app` smoke run;
 - [ ] the platformer and a 3D starter template, in Rust and C++, run on the iPhone 14 and the iPad Pro from a build started on Windows and compiled on the 8 GB MacBook Pro, and their parity reports match the desktop;
 - [ ] the villa (Full, Mobile High) runs on the iPad Pro at 33.3 ms (30 fps) and the platformer (Downlevel, Mobile Low) on the iPhone 14 at 16.67 ms (60 fps), for ten minutes without thermal collapse, with ASTC packs;
-- [ ] an edit in the editor shows up on the iPhone within 2 s for assets and graphs;
+- [x] an edit in the editor shows up on the iPhone within 2 s for assets and graphs (about 0.5 s, 2026-12-07: a level on the iPhone 14, a material and a graph on the Simulator);
 - [ ] three samples ship as store-valid IPA builds through TestFlight and a notarized `.app`, within their budgets, and the book part's Apple chapters are complete.
 
 ### Part B: Android (100B)

@@ -22,6 +22,9 @@ The fingers and the gestures they make reach a game three ways:
 All three are in [Input](input.md#touch). Gestures are timed by the frame clock, so a replay
 recognizes the same ones, and recordings keep every finger.
 
+The platformer and the third-person and top-down templates show the first way: their input maps
+declare on-screen sticks and buttons, which a phone shows and a desktop does not.
+
 ## The screen
 
 A phone's screen is not a window's rectangle: its corners are rounded, a notch or a camera
@@ -175,6 +178,29 @@ What the game asked for comes back once the device is nominal again. On a phone 
 preset steps down too, one step when serious and to Low when critical. A replay or a run with a fixed time
 step is never stepped down, so it still reproduces itself. To try a game hot without heating
 the device, set `ACKEE_THERMAL_STATE` to `fair`, `serious` or `critical`.
+
+### Keeping to the frame rate
+
+A frame at 60 a second has 16.7 ms, and a phone's GPU spends most of it on the surfaces the
+player sees. What it costs to draw one depends on what the scene has, whether or not the player
+notices:
+
+- **Plain scenes are cheapest by far.** A material with no layers (clear coat, sheen), scattering,
+  relief or detail normal, in a scene with no toon shading, decals, surface weather or dynamic
+  GI, draws with a forward shader that leaves the code for all of those out. With no lamps,
+  reflections or cloud shadows either, it draws with one smaller still.
+- **One of those in the frame is paid for across it.** A single decal puts every surface back on
+  the whole shader, and one lamp puts them on the middle one. A lamp that only lights a corner
+  may be worth baking.
+- **A spot light's shaft in fog** is worked out at every pixel it crosses. The villa's one lamp
+  takes 7.6 ms of an iPad's frame.
+- **Full-screen effects** (depth of field, ambient occlusion, screen-space reflections) each read
+  the whole picture several times.
+
+`ackee run --device --pull run.ackt -- --frames 1500 --trace run.ackt` records a run, and
+`ackee trace info run.ackt` says what it kept to. Read **how many frames were shown in how long**,
+not the frame time: a phone slows its GPU down to what the display needs. Figures for the
+reference devices are in `docs/perf.md`.
 
 ### Frame pacing
 

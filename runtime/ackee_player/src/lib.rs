@@ -857,7 +857,8 @@ fn apply_cvars(args: &Args) -> Result<(), String> {
     cvar::set_shipping(shipping);
     match &args.cvars_section {
         Some(section) => {
-            let pairs = section.assignments(args.cvar_profile.as_deref())?;
+            let profile = section.profile_on(std::env::consts::OS, args.cvar_profile.as_deref());
+            let pairs = section.assignments(profile)?;
             let refused = cvar::global_mut()
                 .apply_profile(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())));
             for error in refused {

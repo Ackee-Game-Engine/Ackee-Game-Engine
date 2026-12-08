@@ -816,7 +816,9 @@ impl Default for DebugSection {
 /// ```
 ///
 /// Values are a variable's text, a number or a flag. The profile's values are applied over the
-/// section's own; the environment, the command line and the console all beat both.
+/// section's own; the environment, the command line and the console all beat both. An iPhone
+/// or iPad, which is started with no command line, takes the profile named `ios` if there is
+/// one ([`CvarsSection::profile_on`]).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CvarsSection {
@@ -834,6 +836,12 @@ pub struct CvarsSection {
 impl CvarsSection {
     pub fn is_empty(&self) -> bool {
         self.profile.is_none() && self.profiles.is_empty() && self.values.is_empty()
+    }
+
+    /// The profile a player on `os` (`std::env::consts::OS`) applies: the one asked for, or on
+    /// iOS the one named `ios`, if there is one. `None` is the section's own `profile`.
+    pub fn profile_on<'a>(&self, os: &'a str, asked: Option<&'a str>) -> Option<&'a str> {
+        asked.or_else(|| (os == "ios" && self.profiles.contains_key(os)).then_some(os))
     }
 
     /// The `(name, value)` pairs to apply: the section's own, then `profile`'s (or the
@@ -2062,6 +2070,20 @@ a.max_voices = 16
         assert!(pairs(Some("low")).contains(&("r.ray_tracing".to_owned(), "off".to_owned())));
         let error = manifest.cvars.assignments(Some("ultra")).unwrap_err();
         assert!(error.contains("high, low"), "{error}");
+        assert_eq!(manifest.cvars.profile_on("ios", None), None, "no `ios`");
+        let phone = Manifest::parse(
+            "[project]\nname = \"x\"\nlanguage = \"rust\"\n\
+             [cvars.profiles.ios]\nr.render_tier = \"downlevel\"\n",
+        )
+        .unwrap()
+        .cvars;
+        assert_eq!(phone.profile_on("ios", None), Some("ios"));
+        assert_eq!(phone.profile_on("ios", Some("low")), Some("low"));
+        assert_eq!(phone.profile_on("windows", None), None);
+        assert!(
+            phone.assignments(None).unwrap().is_empty(),
+            "nothing changes on a desktop"
+        );
         assert!(
             Manifest::parse(
                 "[project]

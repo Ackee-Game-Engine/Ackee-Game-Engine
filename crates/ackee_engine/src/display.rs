@@ -221,6 +221,13 @@ impl Displays {
         attributes: WindowAttributes,
     ) -> WindowAttributes {
         self.read_monitors(event_loop);
+        // On a phone or tablet the window is the screen (Phase 100A7). `[window]`'s size is a
+        // desktop window's: winit would make an iOS view that many points, whatever the screen
+        // has (1280 x 800 is 3840 x 2400 pixels on an iPhone), and nothing would put it right.
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            self.mode = WindowMode::BorderlessFullscreen;
+            return attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
         let named = config
             .monitor
             .and_then(|index| self.handles.get(index as usize).cloned());

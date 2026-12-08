@@ -22,6 +22,11 @@ edges within one frame, so it is better than a plain stretch (it keeps 86 % of t
 contrast at two thirds scale where the stretch keeps 60 %) and not as good as a temporal
 upscaler.
 
+On that tier `spatial_upscaler` chooses the last step in any mode, after whatever anti-aliasing the
+mode has: 1 is FSR 1, and 2 Apple **MetalFX** (FSR 1 where there is none). It is set from gameplay
+and is for a phone, whose GPU pays more for TAA than upscaling saves: FXAA, a `render_scale` of 0.5
+and MetalFX is the cheapest of them.
+
 **Native** quality draws at the window's own size and uses the upscaler as anti-aliasing alone:
 DLAA with DLSS, or FSR's native anti-aliasing. It costs more than TAA and is steadier.
 
@@ -72,6 +77,8 @@ for an options menu:
 | Name | Values |
 |---|---|
 | `anti_aliasing` | 0 none, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS |
+| `spatial_upscaler` | On the Downlevel tier: 0 as the mode has it, 1 FSR 1, 2 MetalFX |
+| `upscaler_available_metalfx` | 1 where the device has MetalFX; read only |
 | `upscaler_quality` | 0 Native, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance |
 | `sharpness` | 0 to 1 |
 | `ray_reconstruction` | 0 or 1, on by default ([below](#ray-reconstruction)) |

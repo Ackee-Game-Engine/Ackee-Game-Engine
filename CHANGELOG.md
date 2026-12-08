@@ -219,6 +219,9 @@ the Apple half of Phase 100 (100A) record it.
   progress bar on the window while the renderer builds its pipelines, from the moment the GPU is up until the game's first frame, so a
   slow first start no longer shows a blank window
   ([The startup splash](docs/book/src/rendering.md#the-startup-splash)).
+- Apple MetalFX on the Downlevel tier, by the graphics setting `spatial_upscaler` (2), and FSR 1
+  there without TAA before it (1): on an iPhone 14 that TAA cost 8 ms a frame.
+  `upscaler_available_metalfx` says whether the device has it; the Simulator does not.
 
 ### Changed
 
@@ -245,6 +248,12 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
+- A game whose `[window]` mode is fullscreen shows on an iPhone or iPad: it ran with the screen
+  black, in a window of the desktop's size.
+- A Rust game that takes the SDK from git links into an iPhone, iPad or Mac app: the player had a
+  second copy of the SDK, and Cargo refused the two.
+- A device that starts warm keeps the render scale and frame rate limit the game sets as it loads;
+  the heat control put the engine's back over them.
 - Touches in a replay press the on-screen controls (Phase 100A14); they were read a step too
   early and pressed nothing.
 - A run without a window (`--screenshot`, `--simulate`, `--capture`) on an iPhone or iPad no

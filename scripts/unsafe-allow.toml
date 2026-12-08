@@ -125,3 +125,8 @@ reason = "the system's permission prompts on iOS (Phase 100A19): AVFoundation, U
 crate = "crates/ackee_platform_services"
 extra = 1
 reason = "in-app purchases on iOS (Phase 100A25): the app's StoreKit shim hands texts over as C strings, read once, in src/storekit.rs"
+
+[[allow]]
+crate = "crates/ackee_upscale"
+extra = 3
+reason = "Apple MetalFX's Objective-C calls and wgpu-hal's Metal handles (src/metalfx.rs), each block with its safety comment"

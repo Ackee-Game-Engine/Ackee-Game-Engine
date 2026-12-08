@@ -9196,7 +9196,8 @@ impl Renderer {
 impl RenderFrame {
     /// See [`Renderer::spatial_upscaling`].
     pub fn spatial_upscaling(&self) -> bool {
-        self.upscale_mode() && !self.upscaling_supported()
+        let asked = ackee_upscale::metalfx::wanted() != Default::default();
+        (self.upscale_mode() || asked) && !self.upscaling_supported()
     }
 }
 
@@ -10573,7 +10574,10 @@ impl RenderFrame {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                // Bound as well, so that MetalFX can write it.
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
@@ -22457,7 +22461,7 @@ impl RenderFrame {
         let mut spare = display_scratch.map_or(output, |[_, b]| b);
         graph.add_pass("post-processing", &[post_source], &[holder], move |ctx| {
             let target = ctx.view(holder);
-            post.run(device, queue, ctx.encoder, target, delta);
+            post.run(device, queue, ctx, target, delta);
         });
         // The effects after tonemapping, then the debug lines, then the effects before the UI.
         let mut effects_left = tonemapped_effects.len() + ui_effects.len();

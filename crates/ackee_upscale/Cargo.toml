@@ -21,6 +21,12 @@ ash.workspace = true
 libloading.workspace = true
 windows-core.workspace = true
 
+# MetalFX, through the objc2 crates wgpu's Metal backend already builds.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice", "MTLPixelFormat", "MTLTexture", "MTLCommandBuffer"] }
+objc2-metal-fx = { version = "0.3", default-features = false, features = ["std", "MTLFXSpatialScaler"] }
+
 [dev-dependencies]
 # The FSR 3 shaders are validated with naga in the unit tests, which need no GPU.
 naga.workspace = true

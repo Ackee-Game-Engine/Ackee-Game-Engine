@@ -32,7 +32,7 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 
 | Field | Default | Meaning |
 |---|---|---|
-| `skybox` | none | An equirectangular `.hdr` image: the sky, and the light it gives ([Rendering](rendering.md#an-hdr-image)) |
+| `skybox` | none | An equirectangular `.hdr` or `.exr` image, or a `*.sky.ron` [sky](skies.md): the sky, and the light it gives ([Rendering](rendering.md#an-hdr-image)) |
 | `sky_intensity` | `1.0` | Brightness multiplier for the sky and its light |
 | `exposure` | `1.0` | Brightness multiplier before tonemapping |
 | `bloom_threshold` | `1.0` | HDR brightness where bloom starts |
@@ -85,6 +85,11 @@ resources: {
 ```
 
 Save games keep every resource's current value.
+
+## Sub-levels
+
+`sub_levels` names other scene files that are parts of this one
+([Streaming worlds](streaming.md#sub-levels)).
 
 ## Entity fields
 

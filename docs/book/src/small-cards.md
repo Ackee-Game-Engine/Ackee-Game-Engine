@@ -42,6 +42,9 @@ small_textures = true
 or for one cook with `ackee cook --small-textures`, which is how to see what it would save. A
 map of fine colour noise (gravel photographed close, say) fails BC1's test and keeps BC7.
 
+A cook for iOS writes ASTC in place of the BC formats: 4×4 blocks, or 8×8 for a texture that
+asked to be small and that 8×8 holds.
+
 ## Better mips
 
 `mip_filter: Kaiser` builds a texture's levels with a Kaiser-windowed sinc instead of a 2×2

@@ -5,7 +5,7 @@ markers, curves and montage sections; retargeting any skeleton onto any other; m
 databases and chooser tables; keying a pose; and a debugger that scrubs a run. They live in the
 editor's **Animation** tab (Window > Animation), which has a view for each. Blender stays the
 place to animate; these are the parts a game engine has to own. The design is in
-[ADR 0112](../../adr/0112-the-animators-desk.md).
+[ADR 0112](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0112-the-animators-desk.md).
 
 ## Clips: windows, events, markers and curves
 

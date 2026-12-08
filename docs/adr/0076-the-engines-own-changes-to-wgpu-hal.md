@@ -1,6 +1,6 @@
 # ADR 0076: The engine's own changes to wgpu-hal: DLSS spliced into the frame, DXC's output kept
 
-- **Status:** Accepted
+- **Status:** Accepted (Phase 28e)
 - **Date:** 2026-10-03
 
 ## Context

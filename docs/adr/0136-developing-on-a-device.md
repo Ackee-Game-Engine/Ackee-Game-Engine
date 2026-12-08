@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-07
+- **Phase:** 100A21 to 100A23
 - **Builds on:** [ADR 0016](0016-static-module-linking.md) (one binary with the modules linked in),
   [ADR 0106](0106-traces-and-console-variables.md) (traces),
   [ADR 0138](0138-store-readiness.md) (budgets per device)

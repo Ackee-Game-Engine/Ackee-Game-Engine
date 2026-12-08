@@ -406,8 +406,10 @@ if (focused) {
 turns it off when it loses it. It is off until a game asks, and should be off during play: an
 active Japanese or Chinese IME takes the keys a game moves with, composing WASD into text instead
 of passing it on. The window applies the change at the end of the frame. What the IME composes
-appears once the player commits it; drawing the composition itself waits for a game to need it,
-as does the clipboard.
+is in `input_text()` once the player commits it. Since ABI 1.51 `input_composition()` reads what
+is being composed, to draw at the caret, `set_ime_area(...)` says where the candidate window
+goes, and `clipboard()` and `set_clipboard(...)` paste and copy. The [widget kit](ui.md)'s text
+field does all of this for you.
 
 ## An action's bindings
 
@@ -433,7 +435,8 @@ set_input_bindings("on_foot", "jump", space);
 ```
 
 A binding is a key, a mouse button, the wheel turned one way, a pad button, or a pad axis pushed
-one way past a threshold. The bindings set are the player's, kept with their others in
+one way past a threshold. (A gesture bound in the map is not among those the SDKs read or set.)
+The bindings set are the player's, kept with their others in
 `bindings.ron` beside the settings and recorded with a replay; `reset_binding` puts the map's
 back. Breachline's controls menu is built on these: two keys an action, Apply, and a key taken
 from whichever action had it.
@@ -450,7 +453,7 @@ target/debug/ackee run my_game --replay session.ron
 
 A recording lists key events by frame number, what the mouse did (where the cursor went,
 how far the mouse itself moved, which is what `mouse_delta` reads while the cursor is captured,
-its buttons and its wheel) and what each pad did.
+its buttons and its wheel), what each pad did and what touched the screen.
 
 ```ron
 (
@@ -490,6 +493,10 @@ same code as live input. Triggers are recorded as axes.
 
 Typed text is format version 3: each frame's text, as `input_text` read it, so a replay types
 exactly what the player typed.
+
+Four more versions each add one thing: 4 the player's own [bindings](#an-actions-bindings), 5 a
+[Steam](#steam) pad's actions, 6 what an input method was composing, and 8 the
+[touches](#touch).
 
 The wall clock is format version 7: what `clock()` answered each time the answer changed, from
 the first frame the game read it (`clock: [(frame: 12, unix_seconds: 1796081400,

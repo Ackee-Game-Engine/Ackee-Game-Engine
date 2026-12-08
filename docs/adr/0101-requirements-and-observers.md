@@ -12,7 +12,7 @@ Phase 66 asked for two things.
 - **Observers.** Systems that run when a component is added, changed or removed, or when a module
   event is triggered on an entity. They must run at the command flush in the schedule's serial
   order (ADR 0034), so they never make a run depend on threads. Hook-maintained hierarchies stay
-  rejected (ADR 0009). A despawn must fire remove observers before Phase 30a's cleanup.
+  rejected, as the roadmap has them (ADR 0009 keeps the hierarchy above the ECS). A despawn must fire remove observers before Phase 30a's cleanup.
 
 The roadmap also tied requirements to Phase 26's data components. Phase 26 was not built yet, so
 requirements applied to the components that existed: engine components and modules' behaviour

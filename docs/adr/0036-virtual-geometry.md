@@ -196,7 +196,9 @@ describes the project and the window.
   the two-pass form is the fallback the roadmap also names, and it is deterministic, which the
   atomic form is not obliged to be.
 - **Letting the hardware pipeline keep both bins.** It works, it is what runs with the setting
-  off, and it is slower. Keeping it reachable is what makes the compute rasterizer testable.
+  off, and the compute rasterizer was expected to beat it. It did not: measured on the gallery the
+  compute rasterizer cost four times as much, so `software_raster` ships **off** and the hardware
+  draws both bins by default (`docs/perf.md`, [ADR 0122](0122-virtual-geometry-breadth.md)).
 - **Drawing the clusters a second time for the pre-pass.** It would mean selecting a cut for a
   view whose only purpose is to describe the view already drawn, and the two could disagree.
   Reading the visibility buffer cannot.

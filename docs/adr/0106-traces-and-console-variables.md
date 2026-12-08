@@ -86,7 +86,7 @@ second within the window is part of the same file's story and is not saved again
 
 `ackee_core::cvar` holds named settings, each with:
 
-- a kind: a flag, an integer or a number with a range, text, or one of a list of choices;
+- a kind: a flag, an `auto`/`on`/`off` switch, an integer or a number with a range, text, or one of a list of choices;
 - a default, a help line and a category (`r.` rendering, `a.` audio, `net.` networking,
   `trace.`, `console.`, `core.`, `platform.`, `tools.`);
 - a scope: **development** or **shipping**;
@@ -139,14 +139,14 @@ does, so the two keep one meaning.
 ### The console: commands and cvars in one line
 
 `ackee_core::console::Console` runs a line: a cvar's name alone prints it, with a value sets it;
-`help`, `find`, `reset`, `stat`, `exec` and `echo` are built in, and modules of the engine
+`help`, `find`, `reset`, `stat`, `exec`, `echo` and `history` are built in, and modules of the engine
 register their own commands (`trace.save`, `trace.hitch`). Each command and cvar may be a cheat.
 A session says what kind of game it is in: alone, the host (who may allow cheats), or a client
 (who has the host's answer). A cheat is refused in a networked session unless the host allows
 them. Every line run is kept with its frame and its output, and a recording replays into a fresh
 console to the same output and the same values (tested).
 
-The drop-down is the engine's (`ackee_engine::console_ui`): the windowed player, a development
+The drop-down is the engine's (`ackee_engine::dev_console`): the windowed player, a development
 build only, opened with the backquote key (`[debug] console_key`), drawn into the UI layer as
 the performance overlay is. While it is open it takes the keyboard from gameplay before input is
 recorded, so a recording made with the console open replays the same. Headless runs never

@@ -1,6 +1,6 @@
 # ADR 0068: Texture streaming by feedback, per mip level, under a budget; sampler feedback measured and left out
 
-- **Status:** Accepted
+- **Status:** Accepted (Phase 28i)
 - **Date:** 2026-10-03
 
 ## Context

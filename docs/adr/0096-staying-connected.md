@@ -136,7 +136,7 @@ now admits only clients with a **connect token** (`ackee_net::auth`).
   signature scheme because a server and the backend that issues for it share a secret, as
   netcode.io's servers and matchmakers do, and `hmac-sha256` was already in the tree; the
   version byte leaves room for a public-key format.
-- **The handshake (session protocol 8, shared with Phase 55c's far snapshots; 9 since Phase 88, ADR 0109, with the hello unchanged).** A hello ends with a credential: none, a token, or a
+- **The handshake (session protocol 8, shared with Phase 55c's far snapshots; 9 with Phase 88, ADR 0109, and 10 since ABI 1.51, ADR 0125, with the hello unchanged).** A hello ends with a credential: none, a token, or a
   store's auth ticket with the id it claims. A server with `Admission::Tokens(TokenGate)` checks
   a token at once; a ticket goes to the gate's `TicketCheck` (Steam's `BeginAuthSession` through
   the platform services), the peer waits up to ten seconds, and once the store vouches for it

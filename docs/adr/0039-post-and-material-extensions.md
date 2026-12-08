@@ -1,6 +1,6 @@
 # ADR 0039: A display-referred tail, and a material that is layers rather than a slab
 
-- **Status:** Accepted
+- **Status:** Accepted; amended 2026-10-27 by [ADR 0117](0117-material-graphs.md) (material graphs)
 - **Date:** 2026-09-18
 
 Two decisions that look unrelated and are the same one: the renderer had a single answer where
@@ -79,8 +79,8 @@ was spent here.
   a material needs it, for branches that are uniform across the draw anyway.
 - **Deferred shading, to get decals and subsurface for free.** A much larger change than this
   phase, and it would cost the transparency and the MSAA-free forward path the renderer is built
-  around. Decals became a per-fragment loop instead (ADR 0040's sibling decision, in
-  `decals.rs`), and subsurface took the pre-pass channel.
+  around. Decals became a per-fragment loop instead (in `decals.rs`), and subsurface took the pre-pass channel. *Update 2026-12-08:* [ADR 0069](0069-a-deferred-pipeline-beside-the-forward-one.md)
+  (Phase 72) adds a deferred pipeline beside the forward one.
 - **Screen-space subsurface on Downlevel too.** It needs a full-resolution copy of the lit frame
   and two more passes. Wrapped lighting is the standing approximation and it is one line in the
   shading.

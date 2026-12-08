@@ -8,7 +8,7 @@
 //!   (`params.values`), by name.
 //! - **Decal**, **light function**, **fog density** and **UI** graphs compile, validate and
 //!   evaluate on the CPU (`graph_decal`, `graph_light_function`, `graph_fog_density`,
-//!   `graph_ui`); the passes that would run them are follow-up work (ADR 0117).
+//!   `graph_ui`); the passes that would run them are follow-up work (Phase 74d).
 
 use std::fmt::Write as _;
 

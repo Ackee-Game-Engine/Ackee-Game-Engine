@@ -119,7 +119,8 @@ authority. That leaves the well-trodden server-authoritative model with client p
   Engine code and input-driven shots use `raycast_as_seen_by` with the tick of the command
   being simulated. The message changes raised the protocol version to 2 (since then 3 with
   the input changes above, 4 with the terrain hash, ADR 0028, 8 with far sessions and
-  credentials, ADRs 0092 and 0096, and 9 with Phase 88's servers at scale, ADR 0109;
+  credentials, ADRs 0092 and 0096, 9 with Phase 88's servers at scale, ADR 0109, and 10 with
+  the welcome's cheats flag, ADR 0125;
   `PROTOCOL_VERSION` in
   `ackee_net::session`).
 
@@ -142,4 +143,6 @@ authority. That leaves the well-trodden server-authoritative model with client p
   handshake timeout. Every message kind has a direction and a size limit; a client that
   sends what a correct client never sends is disconnected (ADR 0022).
 - **Not yet verified:** insecure servers (`host_udp`, the dedicated server) accept any
-  client that knows the protocol id; connect tokens exist but nothing hands them out yet.
+  client that knows the protocol id; connect tokens exist but nothing hands them out yet. *Update
+  2026-12-08: servers reachable from a network admit only clients with a connect token since
+  Phase 69c ([ADR 0096](0096-staying-connected.md)'s amendment).*

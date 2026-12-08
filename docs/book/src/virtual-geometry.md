@@ -199,15 +199,15 @@ what it costs.
 
 ## Seeing what it did
 
-Three debug views, in the editor and the player:
+Three debug views, in the editor's view menu:
 
 - **Clusters** gives every cluster its own colour, so the cut is visible as the patches it is.
   Anything on another path keeps its own colour, which is what tells a virtual model apart from a
   mesh beside it.
-- **ClusterLevel** colours by how far up the graph each cluster came from: green at the source
+- **Cluster level** colours by how far up the graph each cluster came from: green at the source
   triangles, through yellow, to red at the root. A model that is all one colour is a cut that
   never moved.
-- **Pages** gives a colour per *resident slot*, so a fly-through shows what is streaming. Patches
+- **Cluster pages** gives a colour per *resident slot*, so a fly-through shows what is streaming. Patches
   that change colour are pages arriving; patches that keep changing are page thrash, and the page
   budget is too small.
 
@@ -234,7 +234,7 @@ the cost.
 
 On a GPU with mesh shaders — every RTX and every RX 6000 and later, on Vulkan and on Direct3D 12
 with DXC — the hardware raster draws its clusters with one mesh workgroup each, which places a
-cluster's vertices once and emits exactly its triangles. Without them it draws each bin as one
+cluster's vertices once and emits exactly its triangles. Without them, and on Metal, it draws each bin as one
 indirect draw of a fixed 124 triangles a cluster through a vertex shader, which fetches every
 corner of every triangle. The two write the same visibility buffer bit for bit, so the choice is
 a cost and never a picture; `virtual_geometry: (raster: Vertex)` forces the vertex path for

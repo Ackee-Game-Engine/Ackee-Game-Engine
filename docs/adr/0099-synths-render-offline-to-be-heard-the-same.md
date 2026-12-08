@@ -112,4 +112,6 @@ differently would fail it.
 second of audio as its cost. Phase 83's control buses follow the rule this ADR set for synths: a
 value is a function of the fixed tick and the gameplay calls made on ticks, never of the audio
 thread's timing, so what the report says is what any run hears. Routing a control bus to a synth
-parameter is left for ABI 1.51, which will let gameplay name both.
+parameter is left for ABI 1.51, which will let gameplay name both. *Update 2026-12-08:* ABI 1.51
+did not add it. A control bus moves buses and voices only; gameplay can read one
+(`audio_control_get`) and set a synth's parameter (`synth_set`) itself.

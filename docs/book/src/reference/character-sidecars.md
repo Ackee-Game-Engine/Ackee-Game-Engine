@@ -21,6 +21,41 @@ not have that". A side-car is only written when it has content, so an empty
 `shapes` map or an empty `levels` list never reaches disk. The `.glb` alone is a
 complete character.
 
+## `<character>.character.ron` — the character
+
+The file that names the side-cars, and everything else the character is made of. Every field but
+`model` is optional, a field that is not listed here is an error, and an optional value is written
+`Some(...)`. [Characters](../characters.md) has what each is for.
+
+| field | type | default | meaning |
+| --- | --- | --- | --- |
+| `model` | string | — | the `.gltf` or `.glb`; like every path here, relative to the asset directory |
+| `lods` | list of `(model, screen_height)` | `[]` | the lower levels of detail, from the largest screen height to the smallest |
+| `lod_primitives` | bool | false | each level's model carries all of the character's primitives and draws its own; off, a level replaces the model's first primitive only |
+| `ragdoll` | `Option` string | none | a `*.ragdoll.ron`; one is generated from the skeleton without it |
+| `animations` | list of strings | `[]` | other models whose clips this character also plays |
+| `animation_graph` | `Option` string | none | an `*.animgraph.ron` |
+| `rig` | `Option` string | none | a `*.rig.ron` |
+| `retarget` | `Option` string | none | a `*.retarget.ron`: which joint plays which humanoid role |
+| `chain_map` | `Option` string | none | a `*.chainmap.ron`, retargeting by chains instead of roles |
+| `motion_databases` | list of strings | `[]` | the `*.mmdb.ron` and `*.chooser.ron` files the graph may name |
+| `events`, `sync_markers` | map of clip to `[(time, name)]` | `{}` | named moments in a clip, and the points clips keep step by |
+| `foot_sync_markers` | bool | false | finds `LeftFoot` and `RightFoot` markers for every clip `sync_markers` does not list |
+| `notify_states` | map of clip to `[(name, begin, end)]` | `{}` | windows in a clip |
+| `curves` | map of clip to `[(name, keys)]` | `{}` | float curves keyed on a clip |
+| `layers` | map of layer to a map of clip to clip | `{}` | clip substitutions linked at run time |
+| `root_motion` | bool | false | the clips' travel moves the entity instead of the pose |
+| `hair` | list of `(groom, joint, colour, look, physics, simulate)` | `[]` | the grooms; `groom` and `joint` are required |
+| `cloth` | list of strings | `[]` | `*.cloth.ron` side-cars |
+| `materials` | map of string to string | `{}` | material files by the glTF material's name |
+| `variant` | `Option` string | none | the `KHR_materials_variants` variant worn to begin with |
+| `face` | `Option` `(map, jaw, left_eye, right_eye)` | none | the face map and the face's joints |
+| `shapes` | `Option` string | none | a `*.shapes.ron` |
+| `morphs` | map of string to f32 | `{}` | morph weights to begin with |
+| `correctives` | list of `(morph, joint, pose, radius)` | `[]` | morph targets driven by a joint's pose, in degrees |
+| `sockets` | list of `(name, joint, translation, rotation)` | `[]` | named places to attach things |
+| `recipe` | `Option` string | none | the `*.creator.ron` it was baked from, for the editor |
+
 ## What the cook does with them
 
 `ackee cook` puts every side-car in the pack beside the character that names it. The three RON

@@ -1,10 +1,10 @@
 # Large worlds
 
 Positions in Ackee are `f32`, which is fine to a fraction of a millimetre near the origin and
-coarser the farther out you go. Phase 55 measured what that costs ([perf.md](../../perf.md#far-from-the-origin-phase-55a))
+coarser the farther out you go. Phase 55 measured what that costs ([perf.md](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md#far-from-the-origin-phase-55a))
 and chose a **floating origin**: when the camera strays far from `(0, 0, 0)`, the whole world is
 moved back under it, so what you are looking at is always near the origin. See
-[ADR 0092](../../adr/0092-a-floating-origin.md) for why this and not `f64` positions.
+[ADR 0092](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0092-a-floating-origin.md) for why this and not `f64` positions.
 
 ## Turning it on
 
@@ -70,8 +70,8 @@ nothing jumps and nothing is predicted wrong. A client never moves the origin on
 
 Positions on the wire are a millimetre within ±4 km of the session's origin, as before, and sent
 whole past it, so a player 20 km from the others is still where the server says. A session
-whose origin never moves sends exactly the bytes it always did; the protocol is version 9 (8
-brought far sessions; 9 is Phase 88's servers at scale), so older builds cannot join a newer server. Players far apart share one origin: the farthest from
+whose origin never moves sends exactly the bytes it always did; the protocol is version 10 (8
+brought far sessions, 9 Phase 88's servers at scale and 10 whether the host allows cheats), so older builds cannot join a newer server. Players far apart share one origin: the farthest from
 the middle of the group plays with the precision of its distance from it.
 
 ## Larger terrains

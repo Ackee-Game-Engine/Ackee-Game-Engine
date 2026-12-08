@@ -7,7 +7,7 @@
 Until Phase 7, ambient light was a hemisphere term from the main directional light: the same
 everywhere, never occluded, and with no bounced color. Phase 7 asks for image-based lighting
 from a sky and baked global illumination that works on both render tiers (ADR 0015), including
-WebGL2, which has no compute shaders or storage buffers. Phase 16 plans DDGI, and it will need a
+WebGL2, which has no compute shaders or storage buffers. Phase 13 plans DDGI, and it will need a
 ground truth to compare against.
 
 The options were:
@@ -62,7 +62,7 @@ from the probes to IBL to the hemisphere term.
 - **Good:** one data path for WebGL2 and WebGPU. Full and Downlevel frames match within 2
   levels in the tests.
 - **Good:** bakes are deterministic, so baked files can be compared in tests and diffs. The same
-  tracer can serve as the reference for Phase 16's DDGI.
+  tracer can serve as the reference for Phase 13's DDGI.
 - **Good:** scenes without a sky or probes render exactly as before.
 - **Cost:**
   - L1 SH is smooth; small bright details and sharp occlusion edges blur over a cell.
@@ -92,6 +92,11 @@ the shader would draw on it. Baked volumes from before that need re-baking; the 
 the clock puts them (`ackee_bake::bake_scene_at`), into one file per keyframe
 (`lighting/yard.06.00.probes`). `ackee_engine::probe_keyframes` loads the day and picks the two
 keyframes the time of day falls between, with the weight along the segment.
+
+*Update 2026-12-08: the blend below was built in the same phase. `Renderer::set_light_probes_blend`
+mixes the two keyframes on the CPU into the one texture
+([ADR 0046](0046-precipitation-surface-state-and-clouds.md)); volumes overlapping in space are
+still open.*
 
 What is still open is the blend itself: the GPU holds one probe texture, so the runtime uploads
 the *nearer* keyframe and cuts at each midpoint. The pair and the weight already exist at

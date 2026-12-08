@@ -1,6 +1,6 @@
 # 3D rendering
 
-The renderer uses [wgpu](https://wgpu.rs), running on DirectX 12 or Vulkan. Each frame blends
+The renderer uses [wgpu](https://wgpu.rs), running on DirectX 12, Vulkan or Metal. Each frame blends
 the [volumes](#volumes-and-profiles) the camera is in into one set of settings, culls the scene,
 sorts point and spot lights into clusters, renders shadow maps, builds the sky's tables and the
 fog's froxels, optionally a depth and motion pre-pass with ambient occlusion, then the scene
@@ -28,11 +28,11 @@ them with MikkTSpace, as the glTF specification asks. Skinned glTF models animat
 ### Levels of detail
 
 A model can carry coarser versions of itself and switch between them by how big it is on the
-screen. Put them in a `*.model.ron` beside the file, so every scene that names the model gets
-them:
+screen. Put them in a file of the model's own name with `.model.ron` added, beside it, so every scene
+that names the model gets them:
 
 ```ron
-// models/statue.model.ron
+// models/statue.gltf.model.ron
 (
     lods: [
         (screen_size: 0.25),                          // no file: the model itself
@@ -45,8 +45,8 @@ them:
 
 `screen_size` is the fraction of the screen's height the model's bounding sphere covers, at or
 above which that level is used; levels go finest first, so it falls down the list, and the last
-one should be `0.0` or the model disappears in the distance. glTF's `MSFT_lod` extension is read
-too, for files that carry their levels themselves.
+one should be `0.0` or the model disappears in the distance. Levels a source file carries by name
+(`_LOD1` onwards) are written into the list by [importing](importing.md) it.
 
 `lod_fade` is how wide the crossover is, as a fraction of the threshold. Inside it both levels
 draw at once, each with half the pixels of a dither pattern and each with the *other* half, so
@@ -106,8 +106,8 @@ ctx.set_field(level_two, "Visibility", "visible", Value::Bool(false));
 adds it) and takes the entity's descendants with it: meshes, skinned and virtual meshes, sprites,
 hair, cloth, particles, local lights, terrains and their foliage — what an editor's hidden
 entities leave out. Physics, navigation and sound are untouched. It is not occlusion culling: a
-part switched off in view vanishes. Fogbound's Shaft Nine switches off the levels whose height
-band the eye is not in (`samples/fogbound_rust/src/sight.rs` in [Fogbound's repository](https://github.com/OppositeMusical/Fogbound)); [ADR
+part switched off in view vanishes. A mine of stacked levels, for one, can switch
+off those whose height band the eye is not in; [ADR
 0062](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)
 has the measurements behind it.
 
@@ -210,7 +210,7 @@ anti-aliasing mode — switch when the weight passes half.
 **A scene with no volumes renders exactly what it rendered before.** The `environment` section
 *is* the default global profile, so nothing here changes a scene that does not ask for it.
 
-In the editor, the Settings panel shows the scene's `environment` at the top and, under it, what
+In the editor, the Scene Settings panel shows the scene's `environment` at the top and, under it, what
 the renderer is actually being given, with the volume that last moved each value named beside it
 — which is the answer to "why is it dark in here". Volume bounds draw in the viewport.
 
@@ -310,8 +310,8 @@ ctx.set_camera_exposure_compensation(entity, stops);
 ```
 
 ```cpp
-ctx.set_camera_focus(entity, metres);
-ctx.set_camera_exposure_compensation(entity, stops);
+set_camera_focus(entity, metres);
+set_camera_exposure_compensation(entity, stops);
 ```
 
 Both return `false` where the entity has no camera, or its camera has no `physical` section: a
@@ -688,9 +688,9 @@ face was never going to use for what they were named after.
 | `normal_map` | normal | normal | normal |
 | `metallic_roughness_map` | roughness G, metallic B | roughness G | roughness G |
 | `occlusion_map` | AO in R | AO in R, cavity in G | AO in R |
-| `emissive_map` | emissive | region mask, one region per channel | the iris |
-| `clearcoat_map` | coat R, its roughness G | the tiling pore normal, in X and Y | the vein map, in R |
-| `sheen_map` | sheen RGB, roughness A | three wrinkle maps stacked in rows: X and Y are the normal, B is that map's region | -- |
+| `emissive_map`, which a face names `region_map` | emissive | region mask, one region per channel | the iris |
+| clearcoat (from the glTF), which a face names `micro_map` | coat R, its roughness G | the tiling pore normal, in X and Y | the vein map, in R |
+| sheen (from the glTF), which skin names `wrinkle_map` | sheen RGB, roughness A | three wrinkle maps stacked in rows: X and Y are the normal, B is that map's region | -- |
 
 So a `Skin` material has no emissive, no clearcoat and no sheen map of its own, and an `Eye` has
 no emissive or clearcoat. `Teeth`, `Tearline` and `EyeOcclusion` use only the first four slots.
@@ -760,7 +760,7 @@ ctx.set_material_parameter("wetness", [1.0, 1.0, 1.0, 1.0]);
 ```
 
 ```cpp
-ctx.set_material_parameter("wetness", {1.0f, 1.0f, 1.0f, 1.0f});
+set_material_parameter("wetness", {1.0f, 1.0f, 1.0f, 1.0f});
 ```
 
 A parameter nobody has set reads as ones, so a material that multiplies by one nothing has
@@ -775,7 +775,7 @@ on it.
 ## Material graphs
 
 A material can be a graph instead of a template: a `*.matgraph.ron` built on the same canvas as
-gameplay graphs (Phase 74, [ADR 0117](../../adr/0117-material-graphs.md)). You wire texture
+gameplay graphs (Phase 74, [ADR 0117](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0117-material-graphs.md)). You wire texture
 samples, parameters, maths, noise, panners, Fresnel, functions and layers into one output node.
 The engine lights the result exactly as it lights a template. A graph says what the surface *is*
 at a point; how light falls on it stays the renderer's.
@@ -787,7 +787,7 @@ at a point; how light falls on it stays the renderer's.
 
 | Output node | What the graph is |
 |---|---|
-| `Surface` | A mesh's material. Its pins are the surface interface: base colour, metallic, roughness, normal (tangent space), occlusion, emissive, opacity and opacity mask, subsurface colour, clear coat and its roughness, anisotropy, and a world-position offset of at most 1 m. Its settings are `blend` (`Opaque`, `Masked`, `Translucent`), `shading` (`Lit`, `Unlit`), `two_sided` and `alpha_cutoff`. |
+| `Surface` | A mesh's material. Its pins are the surface interface: base colour, metallic, roughness, normal (tangent space), occlusion, emissive, opacity and opacity mask, subsurface colour, clear coat and its roughness, anisotropy, and a world-position offset of at most 1 m, which compiles but which no draw applies yet. Its settings are `blend` (`Opaque`, `Masked`, `Translucent`), `shading` (`Lit`, `Unlit`), `two_sided` and `alpha_cutoff`. |
 | `PostProcess` | A post effect (63c). A `*.post.ron` names the graph as its `shader`. Scene Color is the picture at the effect's stage. |
 | `Decal`, `LightFunction`, `FogDensity`, `Ui` | These compile and preview. The passes that run them are follow-up work. |
 | `FunctionOutput` | A material function: placed in other graphs as a `Material Function` node. A *layer* is a function whose outputs are named `BaseColor`, `Normal`, `Roughness`, `Metallic`, `Occlusion` and `Emissive`. |
@@ -971,7 +971,7 @@ distance to what casts it.
 ### Photometric profiles and colour temperature
 
 A real luminaire does not throw a cone with a soft edge; it throws whatever its reflector makes.
-Manufacturers publish that as an `.ies` file, and a spot or point light can wear one:
+Manufacturers publish that as an `.ies` file, and a spot light can wear one:
 
 ```ron
 spot_light: Some((intensity: 9000.0, range: 16.0, profile: Some("downlight.ies"))),
@@ -1103,7 +1103,7 @@ the colonnade, and the colour of what the sun is still reaching — because all 
 the same tables rather than dialled in separately. The light flagged `moon` (or, in a scene
 written before that flag, the second directional light) is the moon and gets a disc of its own.
 
-**The sky lights the scene.** The reflections and the ambient light are re-derived from the sky
+**The sky lights the scene.** The reflections and the ambient light are read from the sky
 itself every frame, so a procedural sky needs no bake, and the light in the frame is the light in
 the picture by construction rather than by someone matching them.
 
@@ -1111,7 +1111,7 @@ Both GPU tiers build it. WebGL2-class ones leave out the aerial-perspective tabl
 objects take the haze without the sun's colour bleeding across them.
 
 The aerial-perspective table is the air between the camera and whatever the scene drew, and only
-that. A scene at `altitude_km: 0` stands the camera on the planet's surface, so a ray tipped
+that. A scene at `altitude: 0.0` stands the camera on the planet's surface, so a ray tipped
 below the horizon meets the planet's ground at once; the sky stops such a ray there and shows the
 ground, but the table goes on to the scene's own surface — a floor, a road, the bottom of a mine
 forty metres down — through air as thick as at sea level. (Until the fix it stopped too, a few
@@ -1133,8 +1133,9 @@ and where each one sits, how bright it is and how fast it twinkles all come out 
 the rest of the engine's seeded work uses. So the sky is the same sky every run and a replay
 records it. The field fades in over the last couple of degrees of the sun's elevation — twilight
 — and a cloud deck hides it, because the stars are added to the sky before the deck is
-composited over it. Both tiers. There is no star *texture* and nothing to author: what a scene
-sets is how dark its night is.
+composited over it. Both tiers. A scene that wants the real sky can name a star catalogue in
+place of the hashed field, and turn on the Milky Way and the moon's phase: see
+[The night](skies.md#the-night).
 
 **A night with no sun.** A scene that is always night can leave the `sun` out and give its
 `moon` light shadows: the moon is then the key light, casting the cascades, and the sky still
@@ -1222,7 +1223,7 @@ shadow rather than two models that were meant to match. What differs is how the 
 it: the Full tier binds it in the frame group and takes one filtered tap, and the Downlevel tier
 — whose sixteen sampled textures a stage are spent — evaluates the same function per pixel and
 gets the same answer for some arithmetic instead of a binding. It dims the sun in `shadow_factor`
-(`common/lighting.wgsl`), which is where the forward pass, the terrain, the lit particles *and*
+(`common/lighting.wesl`), which is where the forward pass, the terrain, the lit particles *and*
 the fog's froxels all ask, so a shaft of light under a cloud is a shaft of light under a cloud.
 
 `DebugView::CloudShadow` draws the map over the finished scene, north up and east right, as the
@@ -1246,10 +1247,11 @@ told to.
 
 - **The horizon.** A flat slab seen edge-on is tens of kilometres of cloud along one ray, all of
   it in the thin bottom of the deck; forty steps cannot resolve that, so the deck fades into the
-  sky over the last few degrees rather than drawing the white band a real sky has there.
-- **One cloud type.** The weather map carries a coverage and a precipitation and no *type*: a
-  raining column is taller and darker, and that is the whole of it. No cirrus layer above the
-  cumulus, and no separate high deck.
+  sky over the last few degrees rather than drawing the white band a real sky has there. The
+  weather's `sky_events` can draw a band of distant cloud, and a high cirrus layer, over the sky
+  behind it ([Weather over the world](weather-map.md#the-sky)).
+- **One deck.** The weather field's cloud type (stratus, cumulus or cumulonimbus) reshapes the
+  deck as a whole; there are never two marched decks at different heights.
 - **No shadow in the deck from the scene.** Nothing in the world casts into the clouds, which at
   a kilometre and a half up is a distinction without a difference.
 - **Reprojection, not accumulation.** The march blends with one reprojected history rather than
@@ -1337,29 +1339,27 @@ and date come from `environment.weather`; a scene with no weather section is bak
 on day 172, the June solstice.
 
 At runtime every keyframe is loaded with the scene — an L1 probe is 56 bytes, so a day of them
-is a few hundred kilobytes — and the engine follows the clock through them, changing the
-lighting as the time of day crosses the midpoint between two keyframes. Keyframes an hour or
-two apart are close enough that the change is hard to catch; a day covered by three is not.
+is a few hundred kilobytes — and the engine follows the clock through them, blending the two
+keyframes the time of day falls between, probe by probe. The blend moves in sixty-fourths of the
+gap between them, so the light fades from one to the next and most frames upload nothing.
 
-Two things to know while this is new: the renderer still holds one volume, so the engine hands
-it the *nearer* keyframe rather than a blend of the two (a cut at each midpoint, not a fade),
-and only a procedural `sky_atmosphere` follows the sun — a cooked `.hdr` skybox lights every
+Only a procedural `sky_atmosphere` follows the sun in a bake — a cooked `.hdr` skybox lights every
 keyframe as the sky it was cooked as. At night the atmosphere goes dark rather than moonlit,
 because the sky is the sun scattered; a `moon`-flagged light still lights surfaces directly, so
 a midnight keyframe is moonlight without a moonlit sky.
 
 ### The voxel clipmap
 
-Baked probes cannot follow a door opening or the sun moving, so the Full tier is growing
-lighting that updates while the game runs. The first piece is in: every frame that asks for it,
-the engine turns the scene around the camera into voxels, which the lighting passes can trace
+Baked probes cannot follow a door opening or the sun moving, so the Full tier has lighting that
+updates while the game runs ([Turning it on](#turning-it-on)). Underneath it, every frame that
+asks for it, the engine turns the scene around the camera into voxels, which the lighting passes can trace
 far more cheaply than triangles.
 
 Three grids of 64 x 64 x 64 voxels sit around the camera, each four times coarser and four
 times wider than the last: 16, 64 and 256 meters across by default. Each voxel keeps the albedo
 and the normal of a surface passing through it, and then the light leaving it — the sun through
-its shadows, every lamp in range, and whatever the material emits. Nothing traces that light
-yet, so nothing changes in your scene.
+its shadows, every lamp in range, and whatever the material emits. The probes below trace it on
+a GPU without ray queries, and so do the [reflection probes](#reflection-probes) on any.
 
 Pick **Voxels** in the editor's view menu to see it: the renderer marches a ray per pixel
 through the clipmap and draws the light in the voxel it meets, tinted by the grid it came from
@@ -1382,7 +1382,8 @@ terrain layer's), not from its texture.
 ### Probes that follow the light
 
 Above the clipmap sits a grid of probes, two nested boxes of 16 x 8 x 16 of them around the
-camera, a metre apart in the finer one. Each probe traces 128 rays through the voxels and keeps
+camera, a metre apart in the finer one. Each probe traces 128 rays through the voxels (or the
+ray scene, on a [GPU that traces](#hardware-ray-tracing)) and keeps
 what it found: how much light arrives from every direction, and how far away the walls in each
 direction are. An eighth of the probes redo that every frame, so the whole grid keeps up with a
 door opening or the sun moving within eight frames, and each probe's answer settles over the
@@ -1502,7 +1503,7 @@ depth of the frame it is about to draw and the colours of the one before it, so 
 reflection shows is one frame old. That is what screen-space reflections always are.
 
 The march is across the screen, a fixed number of pixels at a time, with the ray's depth
-carried along it perspective-correctly; `steps` is how many strides a ray gets, and the stride
+carried along it perspective-correctly; the renderer's `Reflections::steps` is how many strides a ray gets, and the stride
 is whatever covers the part of it that is on screen, never less than a pixel. A stride is a hit
 when the ray's depth *over* it reaches the surface in that pixel without already being more
 than `thickness` behind it, and the hit is then halved back onto the surface. The first stride
@@ -1583,10 +1584,10 @@ surface shows it ([ADR 0153](https://github.com/Ackee-Game-Engine/Ackee-Game-Eng
 ```ron
 (
     name: Some("Mere"),
-    transform: (translation: (0.0, 0.4, 0.0)),
-    mesh: Some(Plane(size: 60.0)),
+    transform: (translation: (0.0, 0.4, 0.0), scale: (60.0, 1.0, 60.0)),
+    mesh: Some(Plane(uv_repeat: 1.0)),
     material: Some((base_color: (0.02, 0.03, 0.04, 1.0), metallic: 0.0, roughness: 0.05)),
-    planar_reflection: Some((half_size: (30.0, 30.0))),
+    planar_reflection: Some((half_size: (0.5, 0.5))),   // before the scale: 30 m each way
 ),
 ```
 
@@ -1654,7 +1655,8 @@ Probes nest: the smallest box containing a surface is the one it uses, so a smal
 corner overrides the big one covering the hall.
 
 It needs `dynamic_gi: true` in the same scene, since the cube map is traced from the voxels
-that setting builds.
+that setting builds. (On WebGL2-class GPUs a probe can show a cube captured ahead of time
+instead: [Captured reflection probes](skies.md#captured-reflection-probes).)
 
 Probes matter even where the GPU traces: they are what a surface rougher than `max_roughness`
 reflects, and what a traced ray's *own* reflection comes from — the room inside the mirror
@@ -1662,7 +1664,7 @@ inside the mirror.
 
 ### Giving WebGL2-class GPUs the same light
 
-They have none of this: no voxels, no probes, no reflections. What they do have is the baked
+They have none of this: no voxels, no dynamic probes, no traced reflections. What they do have is the baked
 light probe volume from [Baked lighting](#baked-lighting) — so once a scene looks right with
 dynamic GI, press **Bake from Dynamic GI** in the editor. It fills the scene's light probe
 volumes from the probes the viewport is already tracing and writes the same files `ackee bake`
@@ -1673,7 +1675,8 @@ WebGL2-class GPUs don't trace reflections at all, in either sense.
 
 ## Precipitation
 
-Rain and snow are a field of drops around the camera, fed to the renderer once a frame:
+Rain and snow are a field of drops around the camera, and so are sleet, hail, dust and ash
+([Weather over the world](weather-map.md)). The field is fed to the renderer once a frame:
 
 ```rust
 renderer.set_precipitation(Some(PrecipitationFrame {
@@ -1760,6 +1763,8 @@ renderer.set_surface_state(Some(ackee_render::SurfaceStateFrame {
     resolution: image.resolution,
     rgba: &image.rgba,
     exposure: &grid.pack_exposure(&image),
+    detail: &image.detail,   // empty unless the weather has a `surfaces` section
+    deep: &image.deep,
     version: grid.hash(),
 }));
 ```
@@ -1771,7 +1776,7 @@ byte the frame the same scene drew before there was any surface state.
 
 ### The texture
 
-One `Rgba8Unorm` array texture, 256 × 256, two layers, half a megabyte, allocated with the
+One `Rgba8Unorm` array texture, 256 × 256, four layers, a megabyte, allocated with the
 renderer and zero until a scene feeds it:
 
 | Channel | What it is |
@@ -1781,6 +1786,11 @@ renderer and zero until a scene feeds it:
 | layer 0 B | how far the snow has been trodden down, 0 to 1 |
 | layer 0 A | the cooked puddle mask: how much of a hollow this is |
 | layer 1 R | the cooked sky exposure, for `DebugView::SkyExposure` alone |
+| layer 2 | open-sky snow (R), mud's ruts (G) and the top of the static world in sixteen bits (B and A) |
+| layer 3 R | the deep snow's surface, over 2 m, a quarter of a metre a texel |
+
+The last two stay zero unless the weather's [`surfaces` section](weather-map.md#surfaces) asks for
+mud, snow on meshes, drifts or deep snow.
 
 256 and not the 1024 the roadmap guessed at, because 256 is the grid's own window: a finer
 texture would carry sixteen copies of every 2 m cell and no more information. The detail that
@@ -1902,7 +1912,7 @@ Refilling them is the grid's business and not the renderer's.
 
 | | Full | Downlevel |
 | --- | --- | --- |
-| Texture | 256², two layers, `Rgba8Unorm` | the same one |
+| Texture | 256², four layers, `Rgba8Unorm` | the same one |
 | Read at | 2 m, a texel | 4 m, blocks of two texels |
 | Fine noise | two octaves, 2.9 m and 0.7 m | one, 2.9 m |
 | Wet, puddles, snow, tracks | yes | yes |
@@ -1922,13 +1932,14 @@ Downlevel tier's sixteen sampled textures.
   texture, and there is not one. It matters less than it sounds: the grid's exposure is already
   per metre cell and comes from the *cooked* map, which sees roofs the runtime one (64 m around
   the camera) does not.
-- **The pre-pass does not know about the weather.** `motion.wgsl` writes the material's own
+- **The pre-pass does not know about the weather.** `motion.wesl` writes the material's own
   normal and roughness, not the weathered ones, so the screen-space trace aims its rays with the
   ground's normal rather than the water's, and ambient occlusion and contact shadows see the
   surface under the puddle. The trace is not gated on that roughness, so a puddle still reflects;
   what it loses is the ripples' contribution to *where* each ray goes. Fixing it means the
   surface state in the pre-pass's group as well, which is a binding the pre-pass has but a change
-  to four more shaders.
+  to four more shaders. A frame drawn [deferred](#the-deferred-pipeline) has no such gap: its
+  reflections read the G-buffer after the weather is on it.
 
 At 1080p on an RTX 4070 (Vulkan), with the whole screen covered by a floor that is wet, snowy
 and puddled at once — every branch of `weather_surface` taken in every pixel — the forward pass
@@ -1971,7 +1982,8 @@ On Full-tier GPUs the fog is a volume: the frustum is cut into froxels out to 20
 injected through the shadow cascades, every lamp through its own shadows, and the result is
 integrated along the view. That is where the shafts come from — a column between the sun and the
 terrace shadows the *air*, not only the floor. It applies to opaque surfaces, transparent ones,
-particles and the sky alike.
+particles and the sky alike. The grid is 160 × 90 × 64 froxels, and half that each way on a phone
+or a tablet.
 
 Spot lights are the exception. A froxel is ten pixels across at 1600 x 900, too coarse for the
 edge of a narrow cone -- a lighthouse's, a torch's -- which it would draw as a staircase of
@@ -1988,8 +2000,8 @@ only for the shafts in its tile, so a street of a hundred lamps costs a pixel th
 looks through, and one lamp more off to the side costs it nothing. A tile holds every shaft a
 frame can have on a desktop GPU; on one whose storage bindings are small enough that a tile's
 list fills, the brightest at the camera are kept, and a light the viewer carries — a flashlight
-— always. Where a pixel looks through more than eight shafts at once they share the sixteen
-samples each would take (never fewer than four each), so a dense grid of lamps costs what it
+— always. Where a pixel looks through more than eight shafts at once they share the 128
+samples eight would take (never fewer than four each), so a dense grid of lamps costs what it
 must and not sixteen times over. `Renderer::fog_beams` says how many shafts the last frame drew.
 A shaft fades in over the first few of its lamp's radii, where a real lens is not the point the
 inverse square assumes, and over the first two metres of a light the camera carries: without
@@ -2532,7 +2544,12 @@ two cost the same. The measurements are in `docs/perf.md` (*The deferred pipelin
 
 The renderer sorts GPUs into two tiers:
 - **Full:** compute shaders and storage buffers. Desktop Vulkan, Metal and D3D12, and WebGPU.
-- **Downlevel:** WebGL2-class devices.
+- **Downlevel:** WebGL2-class devices: the GL backend, and a GPU short of what Full needs (32
+  sampled textures a shader stage, cube map arrays), such as the iOS Simulator's.
+
+A phone or tablet takes its tier the same way, and starts on a lighter set of settings
+([Presets, heat and battery](mobile.md#presets-heat-and-battery)); every iPhone and iPad from the
+A13 on runs Full.
 
 Both tiers share materials, the sky, baked light probes and anti-aliasing, and differ in limits
 and techniques: point and spot lights shaded per frame (4096 vs 170), shadow cascades (4 vs 2),
@@ -2597,8 +2614,9 @@ To run a session as though it did not:
 ACKEE_RAY_TRACING=off ackee run my_game
 ```
 
-**Which GPUs.** A desktop card with hardware ray tracing traces on both Vulkan and D3D12. There
-is no Metal implementation yet.
+**Which GPUs.** A desktop card with hardware ray tracing traces on both Vulkan and D3D12, and an
+Apple GPU that reports ray queries traces on Metal ([macOS, iPhone and
+iPad](macos.md#metal-on-apple-silicon)). The mobile presets turn traced reflections off.
 
 D3D12 has one catch worth knowing about: ray queries are Shader Model 6.5, and wgpu compiles
 HLSL with FXC — which stops at Shader Model 5.1 — unless DXC is there to be found. So on D3D12 a
@@ -2688,6 +2706,9 @@ reflections and probes, mesh shaders, bindless materials, DLSS and FSR. A game c
 [window]
 backend = "auto"   # or "vulkan" or "dx12"
 ```
+
+Off Windows `auto` takes what the system has, Metal on macOS and iOS and Vulkan on Linux, and
+`dx12` is taken as `auto` with a warning.
 
 `auto` is Vulkan on Windows. That is a measured choice, recorded in
 [ADR 0066](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md):
@@ -2838,22 +2859,20 @@ needs DXC for Shader Model 6.5" — the same reasons the log gives once at start
 ## Editing engine shaders
 
 When you run a debug build from an Ackee source checkout with hot reload on (`ackee run`, the
-editor), the renderer loads its WGSL from `crates/ackee_render/src/shaders` and rebuilds when a
+editor), the renderer loads its shaders from `crates/ackee_render/src/shaders` and rebuilds when a
 file changes. Point `ACKEE_SHADER_DIR` at another directory with the same layout to use that
 instead. If an edit doesn't compile, the log shows the error and the previous shaders keep
 running.
 
-Shaders can share code and branch per tier:
+The shaders are WESL, which is WGSL with imports and conditions, so they can share code and
+branch per tier:
 
 ```wgsl
-#include "common/object.wgsl"
-
-#ifdef TIER_FULL
-// storage-buffer path
-#else
-// uniform-buffer path
-#endif
+import package::common::lighting::{light_contribution, shadow_factor};
+@if(TIER_FULL) import package::common::probes::ProbeFrame;
 ```
+
+[Shaders](shaders.md) has the rest.
 
 ## Further reading
 

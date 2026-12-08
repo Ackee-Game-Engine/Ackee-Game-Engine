@@ -1,6 +1,6 @@
 # ADR 0079: Effects: the CPU decides, the GPU draws
 
-- **Status:** Accepted (Phase 41)
+- **Status:** Accepted (Phase 41); extended by [ADR 0121](0121-effect-graphs.md) (Phase 76: effect graphs)
 - **Date:** 2026-10-08
 
 ## Context

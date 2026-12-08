@@ -505,7 +505,7 @@ pub fn all() -> Vec<Limit> {
             count(ackee_terrain::manifest::MAX_SPARSE_TILES as usize),
             count(ackee_terrain::manifest::MAX_SPARSE_TILES as usize),
             "The manifest is refused. A sparse terrain lists at most 65,536 tiles.",
-            Some("ADR 0092"),
+            None,
             "ackee_terrain::manifest::MAX_SPARSE_TILES",
         ),
         limit(

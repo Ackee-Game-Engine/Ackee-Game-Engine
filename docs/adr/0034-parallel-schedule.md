@@ -1,6 +1,6 @@
 # ADR 0034: Systems declare what they touch, and stages run the ones that cannot see each other
 
-- **Status:** Accepted
+- **Status:** Accepted; extended by [ADR 0151](0151-data-and-systems.md) (Phase 26: gameplay modules register systems that declare their access too)
 - **Date:** 2026-09-17
 
 ## Context

@@ -4,8 +4,8 @@ The renderer's shaders are [WESL](https://wesl-lang.dev): WGSL with `import` of 
 path and `@if` conditional translation. They live in `crates/ackee_render/src/shaders`, are
 compiled into the engine (`BUILTIN_SHADERS`), and compile to the WGSL wgpu hands to naga when
 the engine is built (`build.rs`, for every feature set the renderer can ask for; a shader
-directory compiles at run time), so nothing after the compiler changes: both tiers, Vulkan, Direct3D 12 with DXC, and GL
-see plain WGSL. This chapter is for people working on the engine's shaders; why the engine
+directory compiles at run time), so nothing after the compiler changes: both tiers, Vulkan,
+Direct3D 12 with DXC, Metal and GL see plain WGSL. This chapter is for people working on the engine's shaders; why the engine
 chose WESL, and how the move kept every frame the same, is
 [ADR 0124](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0124-wesl-shader-modules.md).
 
@@ -62,7 +62,8 @@ that is not set is false:
 | `EXPOSURE_COMPUTE`, `TEXTURE_FEEDBACK`, `EARLY_FEEDBACK` | Compute metering, texture streaming's feedback and its early entry points |
 
 Single passes add their own (`DEFERRED`, `MATERIAL_GRAPH`, `RR_GUIDES`, `ATMOSPHERE_SKY_VIEW`,
-`WATER_REFRACTION`, `SOFTWARE_WIDE`, ...). What a shader sets for everything it imports — what
+`WATER_REFRACTION`, `SOFTWARE_WIDE`, a phone's `FOG_COARSE`, and the `LEAN` and `BARE` forward
+shaders that plain materials take on Apple's GPUs, ...). What a shader sets for everything it imports — what
 an `#define` before an `#include` used to do — is `SHADER_FEATURES` in `shader.rs`: `forward`
 skins, the shadow passes take `NO_MIP_BIAS`, the terrain's shaders read the parameters as the
 terrain binds them. These lists live in `src/shader/features.rs`, which the build reads to

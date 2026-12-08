@@ -13,7 +13,7 @@ as point lights so that the flashlight and the lighthouse's beam always had two 
 
 The request was to lift the cap to the engine's theoretical limit. Two things fix that limit:
 - **The frame's lights.** A beam is a light in the frame's light buffer, so a frame has at most
-  `FULL_LIGHTS`, 4,096 ([ADR 0052](0052-device-sized-ray-scene-and-clustered-scene-lists.md)'s
+  `FULL_LIGHTS`, 4,096 ([ADR 0017](0017-clustered-forward-shading.md)'s
   Full-tier budget, after frustum culling and the dark lights of
   [ADR 0060](0060-bus-reverb-and-dark-lights.md)).
 - **What a pixel can afford.** Walking 4,096 beams a pixel is not a frame. The cost has to follow
@@ -100,7 +100,7 @@ changes:
   sets 0.5, thinned further by the weather's fog as its whole light used to be, and now lights
   what it points at at full strength in a fog wave.
 
-
+### The blob: a lamp's toon highlight is its bulb's
 The blob had nothing to do with the fog. It is on the wet road (the fog bank preset's wetness
 0.35) with or without fog and is gone on a dry one: toon shading ([ADR 0053](0053-toon-shading-and-outlines.md))
 gave every light the one painted highlight it gives the sun — a disc where the half vector is

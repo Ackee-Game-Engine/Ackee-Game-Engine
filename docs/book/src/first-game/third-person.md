@@ -6,7 +6,8 @@ target/debug/ackee new my_quest --template third_person --lang rust --dir ..
 
 A walled courtyard seen over the shoulder, with three enemies and six gems. Run with WASD, turn
 with the mouse (or the arrow keys, or the right stick), swing the sword with the left button (or
-J), dodge with Shift and jump with Space. Two cuts finish an enemy; an enemy that reaches you
+J), dodge with Shift and jump with Space. On a phone or a tablet there
+are on-screen sticks and buttons. Two cuts finish an enemy; an enemy that reaches you
 bites. Collect the gems and beat the enemies to clear the courtyard.
 
 | Component | Where | What it does |

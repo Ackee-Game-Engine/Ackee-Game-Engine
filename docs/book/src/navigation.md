@@ -57,7 +57,7 @@ Two entity sections place what the bake cannot find:
 
 A `nav_link` starts at its entity and lands at `end`, in the entity's frame. `kind` is `Jump`,
 `Drop`, `Ladder`, `Lift`, `Climb` or `Custom`; `radius` is how far each end may be from the
-mesh; `cost` multiplies its length; `agents` limits it to agent types by name; `enabled` is how
+mesh; `cost` multiplies its length; `area` is the area its cost and filters go by; `agents` limits it to agent types by name; `enabled` is how
 it starts. A `nav_area` box paints its area onto the floor inside it (`none` cuts a hole).
 
 Walls and ceilings for a crawling enemy are crossed by links — generated from `climb_height`, or

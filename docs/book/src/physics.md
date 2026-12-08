@@ -65,7 +65,8 @@ The sizes of the primitive shapes are absolute: they don't follow the transform'
 shapes are the model scaled by the entity's world scale, so they match what it renders. Cooking
 builds each `ConvexHull` model's hull once and stores it in the pack; loose files build it when
 the scene loads. Triangle meshes are best left without a rigid body (fixed): moving ones collide
-poorly.
+poorly. A concave model can be a moving one as a [compound](#compound-bodies) of the convex pieces
+`collider: Decompose` in its import settings cuts it into ([Mesh tools](small-cards.md#mesh-tools)).
 
 ### Compound bodies
 
@@ -327,7 +328,8 @@ wherever the body took the point it stood on (turning it with the body too), the
 `desired_offset`. It arrives with a lift and doesn't slide on a train. Walking off the edge
 ends the ride. Fixed ground and dynamic bodies don't carry anyone.
 
-**Crouching.** `Physics::resize_character(world, entity, half_height)` changes the capsule's
+**Crouching.** `resize_character(half_height)` (ABI 1.26; `Physics::resize_character` in engine
+code) changes the capsule's
 height and keeps its feet where they are. Shrinking always works; growing is refused (it
 answers `false` and nothing changes) when the taller capsule would overlap something solid the
 character's layer collides with, so standing up under a low ceiling waits until the character
@@ -397,8 +399,8 @@ Engine code subscribes with `ScriptHost::subscribe("CollisionBegin", |event| ...
 ## Seeing the physics
 
 Press **F3** in a running game (or start the player with `--physics-debug`) to draw every
-collider's outline and every joint over the scene; the editor has the same under its toolbar's
-**Physics** toggle, which also shows contacts. Dynamic, fixed and kinematic bodies get different
+collider's outline and every joint over the scene; the editor has the same under the
+viewport's **Show > Physics Shapes**, which also shows contacts. Dynamic, fixed and kinematic bodies get different
 colors, and sleeping bodies are dimmer.
 
 Engine code controls it with the `PhysicsDebugDraw` resource (`enabled`, a `PhysicsDebugMode`

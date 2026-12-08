@@ -65,14 +65,21 @@ generated from the server's own tables.
 | `project.*` | What the project is, and the settings `ackee.toml` keeps |
 | `assets.*` | The content browser's listing, and reading and writing asset files |
 | `scene.*` | The open scene: its hierarchy, entities, components, properties, environment and saves |
-| `terrain.*` | Making terrains, sculpting and painting them, heightmaps |
-| `code.*` | Scaffolding components, the source tree, building and hot-reloading |
-| `graph.*` | Visual scripts and animation graphs: the catalog, nodes, wires, variables, functions, compiling |
+| `sky.*`, `weather.*`, `water.*` | Skies, weather volumes and storm cells, bodies of water |
+| `terrain.*`, `pcg.*`, `foliage.*`, `world.*` | Terrains, point graphs, painted foliage, streaming cells and data layers |
+| `tilemap.*`, `nav.*`, `rooms.*` | Painting tilemaps, baking and querying navigation, rooms and portals |
+| `gameplay.*`, `ui.*` | Gameplay tags and data tables, UI layouts |
+| `code.*`, `api.*` | Scaffolding components, the source tree, building and hot-reloading; what gameplay code can call |
+| `graph.*` | Visual scripts and animation graphs: the catalog, nodes, wires, variables, functions, compiling, the debugger |
+| `material.*`, `effects.*` | Material graphs and particle effects |
+| `animation.*`, `cinematics.*`, `audio.*` | Clips and retargeting, sequences and movie renders, the mix and why a sound is silent |
 | `character.*` | What a model holds, its import report, and a preview of it playing |
 | `creator.*` | The character creator: the pack's sliders, skin, eyes, hair, outfits, the bake |
-| `game.*`, `test.*`, `profile.*`, `build.*` | Running the game, replays, screenshots, parity, profiles, cooking and packaging |
-| `editor.*` | A running editor: selection, camera, play mode, the graph debugger |
-| `logs.*` | What the engine has been saying |
+| `game.*`, `input.*`, `test.*`, `profile.*`, `render.*`, `build.*` | Running the game, replays, screenshots, parity, profiles, cooking and packaging |
+| `editor.*` | A running editor: selection, camera, play mode |
+| `batch.*`, `history.*`, `vcs.*` | Actions over many assets, grouped undo, source control ([Pipeline](pipeline.md)) |
+| `logs.*`, `console.*` | What the engine has been saying; console variables and commands |
+| `launcher.*` | The projects and engines [the launcher](launcher.md) knows |
 
 It also offers resources — `ackee://project/manifest`, `ackee://scene/current`,
 `ackee://assets/<path>`, `ackee://reflection/components`, `ackee://reflection/natives` and
@@ -155,8 +162,10 @@ play mode, `game.state`, `game.get_property`, `game.set_property` and `game.call
 reach into the running game, `game.events` watches what gameplay emits, and
 `graph.breakpoint`, `graph.step`, `graph.pin_value` and `graph.trace` are the graph debugger.
 
-The standalone player (`ackee run`) is not served this way; `game.run`, `game.screenshot` and
-`profile.capture` run it headless instead, and play-in-editor covers the rest.
+The standalone player (`ackee run`) on your own machine is not served this way; `game.run`,
+`game.screenshot` and `profile.capture` run it headless instead, and play-in-editor covers the
+rest. A game on a phone or tablet is: start it with `ackee run --device --live`, and
+`game.device` points the live `game.*` tools at it.
 
 ## Writing gameplay through it
 

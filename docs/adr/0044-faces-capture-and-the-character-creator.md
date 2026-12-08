@@ -157,7 +157,8 @@ as its index, and a name is what gameplay has.
 `_i32`, `_vec3`, `_text` — because a graph pin has one type and there is nothing for a tagged
 union to be on a canvas.)
 
-The seventeen 1.14 calls cannot be implemented where they are declared. The character systems live
+The twenty-one 1.14 calls (seventeen for characters, two that poll clip events, two for the wind)
+cannot be implemented where they are declared. The character systems live
 in `ackee_engine`, which depends on `ackee_script_host` in order to run scripts at all, so the
 host cannot call them and a shared crate would have to carry the whole animation stack. The host
 therefore declares a **`CharacterApi` trait** and the engine installs an implementation with
@@ -385,6 +386,10 @@ is handed, and whether the Face Landmarker's blendshape names have not moved are
 person with that software installed. The engine side is held to the *file formats* instead, which
 is the boundary the whole licensing position rests on anyway.
 
+*Update 2026-12-08: the next paragraph was true when this was drafted and was overtaken in the same
+phase. Phase 20j (commit 4921482f) wired the Character tab into `ackee_editor` and
+`ackee_editor_core`, and the creator's tools into `ackee_mcp`.*
+
 **The Character tab in the editor is not wired up.** `ackee_editor` and `ackee_editor_core` do not
 depend on `ackee_character`; the crate is reachable from library calls, the `make_human_assets`
 example and `crates/ackee_engine/tests/character_cook.rs`. The crate's own module documentation
@@ -439,7 +444,7 @@ between them. All fifty-five humanoid roles resolve on the shipped base.
   carries all of it.
 - **Putting the character calls in a crate both the host and the engine depend on.** That crate ends
   up containing the animation runtime, the rig, the face and the renderer's `Animator`. The trait is
-  seventeen methods and one `Box<dyn>`.
+  a method a call and one `Box<dyn>`.
 - **Shipping a processed subset of MakeHuman's CC0 assets. Taken.** It was first rejected for the
   obvious reasons — a large binary blob in a repository that already worries about its size, and a
   per-asset licence audit — and both of those came true: 39 MiB committed, and every file checked

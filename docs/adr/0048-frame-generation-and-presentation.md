@@ -1,6 +1,7 @@
 # ADR 0048: Frame generation writes a texture, and the engine presents it
 
-- **Status:** Accepted
+- **Status:** Accepted; "no Reflex" superseded by [ADR 0126](0126-nvidia-reflex.md), and the extra
+  submission of DLSS's generator by [ADR 0076](0076-the-engines-own-changes-to-wgpu-hal.md)
 - **Date:** 2026-09-23
 
 ## Context
@@ -77,7 +78,9 @@ generated frame (`Buffer binding 2 range 149299200 exceeds max_*_buffer_binding_
 134217728`). `--window-size 3840x2160` is in logical pixels, and the display was scaled to 150 %.
 The renderer could instead ask for the adapter's binding limit on the Full tier: Vulkan on the
 RTX 4070 reports 4 GiB − 1, D3D12 2 GiB − 1. It does not, because the fog's beam tiles, the
-geometry arena, the ray scene and virtual geometry size themselves from that limit.
+geometry arena, the ray scene and virtual geometry size themselves from that limit. *(Update
+2026-12-08: since 2026-10-01 it does ask for it, up to 2 GiB, for the arena alone; the other three
+keep 128 MiB. See [ADR 0065](0065-the-geometry-arena-has-one-owner.md), "Large arenas".)*
 
 **DLSS Frame Generation, through NGX rather than Streamline.** NGX's `DLSSG` feature, in
 `nvngx_dlssg.dll`, through version 3 of the `ackee_ngx` shim
@@ -413,7 +416,8 @@ present calls hid. So the pacing moved onto the GPU's times.
   `VK_KHR_present_wait`/`present_id` and `VK_EXT_present_timing` on Vulkan, not
   `VK_GOOGLE_display_timing`; DXGI's frame statistics on D3D12 are the counterpart. wgpu-hal 30
   chains no present id or target time into `vkQueuePresentKHR`, so using them means a wgpu-hal
-  patch that is not a backport, which `third_party/PATCHES.md` does not take; and all of them say
+  patch that is not a backport, which `third_party/PATCHES.md` did not take then
+  ([ADR 0076](0076-the-engines-own-changes-to-wgpu-hal.md) changed that); and all of them say
   when an image was *shown*, which above the refresh rate (Mailbox at 144 Hz, 300–560 presents a
   second) is only some of them, at refresh boundaries. When the GPU finished each image is what the
   copies' places and times need, on Vulkan and D3D12 alike, and timestamps give it.

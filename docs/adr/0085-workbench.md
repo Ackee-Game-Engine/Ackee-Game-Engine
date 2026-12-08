@@ -18,7 +18,8 @@ components, exactly what scenes already merge whole. Apply writes one of them in
 file and takes it off the instance; revert takes it off. Both are one undo step: apply is a
 batch of a file edit and an entity edit, so undo restores the file and the instance together.
 A variant is a prefab whose root names another prefab, which the resolver already followed;
-field-level overrides stay rejected (ADR 0019's rule).
+field-level overrides stay rejected, as the roadmap has them (they would change how every
+existing scene resolves).
 
 ### CPU memory: a header per block, counted only while profiling
 
@@ -87,7 +88,7 @@ Windows; CodeLLDB for Rust and GDB for C++ elsewhere).
   carry nothing, and with counting off the ledger is empty and costs a load. Memory-tight
   targets can still drop the tracking allocator in their own player; nothing else depends on
   it.
-- A second ABI to keep stable. It is small (fourteen calls) and versioned by its size, as the
+- A second ABI to keep stable. It is small (twelve calls) and versioned by its size, as the
   gameplay table is.
 - Inspecting a pass costs a copy and a CPU readback stall while the frame debugger is open on
   a texture; nothing otherwise.

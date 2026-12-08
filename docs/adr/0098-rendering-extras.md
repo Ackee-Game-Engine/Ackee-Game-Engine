@@ -128,7 +128,9 @@ a headless run, and the report shows it.
 - A crowd's mesh must be the one baked, vertex for vertex; loading checks the count.
 - Tangents on a crowd are the mesh's, turned and squared to the animated normal: right for a
   crowd's normal maps, not exact.
-- Post effects are not per-material shaders; materials stay templates (ADR 0006).
+- Post effects are not per-material shaders; materials stay templates (ADR 0039).
+  *Update 2026-12-08:* since Phase 74 a material can be a graph instead, and a graph of the
+  post-process domain can be an effect ([ADR 0117](0117-material-graphs.md)).
 - ABI 1.44 adds eight calls: five for crowd members and three for post-effect parameters by name.
 
 ## Addendum: crowds' bands and impostors from gameplay (ABI 1.49, 2026-10-11)

@@ -1,7 +1,8 @@
 # macOS, iPhone and iPad
 
 Ackee runs on Macs with Apple silicon, and from one it packages games for the Mac, the iPhone and
-the iPad, in Rust and C++. A game of graphs alone runs on the Mac and not yet on a phone; one with
+the iPad, in Rust and C++. A game of graphs alone runs on the Mac with `ackee run`, and neither
+`--target macos` nor `--target ios` packages one yet; one with
 a Rust or C++ module may have graphs beside it on both.
 
 This chapter is the machine: setting up, building, running on a device, and what a store takes.
@@ -45,8 +46,9 @@ ackee package my_game --target macos
 ```
 
 makes `dist/my_game-macos/<Title>.app`, with the game's modules linked into the player, its
-content and `game.toml` in `Contents/Resources`, and the `[package] icon` turned into an
-`.icns` (the `.ico`'s PNG images of 16 to 256 pixels). What the bundle says about the game
+content and `game.toml` in `Contents/Resources`, and an `.icns` made from `[package] app_icon`
+(a square PNG of 1024 pixels or more), or else from `[package] icon` (the `.ico`'s PNG images of
+16 to 256 pixels). What the bundle says about the game
 comes from `ackee.toml`:
 
 ```toml
@@ -328,7 +330,8 @@ in with a key or an agent: the build never waits at a password prompt. The engin
 project are copied to `~/ackee-remote` on the Mac with `rsync` (or `tar` over SSH where there is
 none), and the build stays there, so a second build compiles only what changed. The Mac's
 memory decides how many compile jobs run at once, two on an 8 GB Mac; `[ios] remote_jobs = 1`
-sets it. The `.app` or `.ipa` comes back to `dist/` with `build.log`, and the command prints the
+sets it. The Mac is given `--chunk`, `--build-id`, `--sign` and `--entitlements` as they were given
+here; notarize and make Mac App Store builds on the Mac itself. The `.app` or `.ipa` comes back to `dist/` with `build.log`, and the command prints the
 build's time and peak memory.
 
 An `.ipa` is signed on the Mac by Xcode with the `[ios] team`'s certificate and profile. They
@@ -347,7 +350,8 @@ face that talks, a character's morphing shadow), and on a phone compiling one mi
 visible hitch. Record what a level builds with a test run:
 
 ```text
-ackee_player --scene levels/villa.scene.ron --replay replays/walkthrough.ron --record-pipelines
+ackee_player --module <built module> --scene levels/villa.scene.ron \
+    --replay replays/walkthrough.ron --record-pipelines
 ```
 
 That adds them to `levels/villa.scene.pipelines.ron`, beside the scene. Check the file in:

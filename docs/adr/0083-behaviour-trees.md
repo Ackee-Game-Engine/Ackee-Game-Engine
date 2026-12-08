@@ -79,8 +79,8 @@ stretched into a ranking. Equal scores keep the order the generator made them in
   replicated keys and the agent's replicated transform.
 - A latent native without a cancel half is simply no longer polled when aborted; a native
   whose work outlives its polls should add one.
-- Not in this phase: crowds and reciprocal avoidance (Phase 27's "its own milestone"); a canvas
-  for trees (the panel edits and lights them as a list).
+- Not in this phase: crowds and reciprocal avoidance (Phase 27's "its own milestone", built in
+  Phase 67, [ADR 0102](0102-crowds-step-as-data.md)); a canvas for trees (the panel edits and lights them as a list).
 
 ## Addendum: deeper trees and state graphs (Phase 87, 2026-10-26)
 

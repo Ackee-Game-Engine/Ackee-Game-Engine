@@ -1,6 +1,6 @@
 # ADR 0060: Reverb on a bus, reverb zones, and lights that are off
 
-- **Status:** Accepted
+- **Status:** Accepted; occlusion, not modelled here, added by [ADR 0078](0078-sound-design.md)
 - **Date:** 2026-09-29
 
 ## Context
@@ -123,4 +123,5 @@ its colour to black is dark too.
   sound) is not modelled.
 - The editor places zones (Place Actors > Volumes > Reverb Zone, Add Component > Reverb Zone),
   draws them with their full-strength inner shape, and `scene.set_section` writes `reverb_zone`.
-- The visibility switch the contract lists as "only if the budget needs it" is not built.
+- The visibility switch the contract lists as "only if the budget needs it" is not built here
+  ([ADR 0062](0062-a-visibility-switch.md) built it later the same day).

@@ -154,7 +154,7 @@ them unchanged.
   window, so there is no mode. The calls say "the renderer draws to no window".
 - **Replays** (a fixed time step): the mode is held off, as dynamic resolution is, so a replay
   is paced by nothing but the replay.
-- **Other GPUs and backends** (AMD, Intel, GL, the web): there is no mode, and the calls say
+- **Other GPUs and backends** (AMD, Intel, Apple, GL, the web): there is no mode, and the calls say
   why. The engine's own measure still works.
 
 `r.low_latency off` (or `ACKEE_LOW_LATENCY=off`) switches the whole thing off for a process:

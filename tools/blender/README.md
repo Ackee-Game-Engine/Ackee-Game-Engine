@@ -118,8 +118,9 @@ one is, and the boundary is drawn so that the GPL reaches nothing else:
 
 - The add-on shares no code with the engine. Nothing here is generated from
   engine sources and nothing in the engine is generated from here.
-- It talks to the engine only through files: a glTF binary and the side-cars the
-  book specifies. A file format is not a linked library.
+- It talks to the engine only through files — a glTF binary and the side-cars the
+  book specifies — and the live link's socket, whose protocol the book specifies
+  too. Neither a file format nor a protocol is a linked library.
 - It is not part of the Rust build. `cargo build` never sees this directory,
   `ackee cook` does not run it, and no crate depends on it.
 - It is never shipped inside a packaged game. It runs on an artist's machine,
@@ -129,7 +130,7 @@ For the same reason no code is copied from other add-ons. MakeHuman is AGPL-3.0
 and MPFB is GPL; Rigify and the glTF exporter ship with Blender under the GPL.
 The engine's character pipeline uses MakeHuman's and Blender Studio's **CC0 data
 files** — base meshes, targets, skins — and ports no line of code from any of
-them. Everything in `ackee_character.py` is written from the Blender Python API
+them. Everything in `ackee_character.py` and `ackee_livelink.py` is written from the Blender Python API
 documentation.
 
 Calling `bpy.ops.export_scene.gltf` is using Blender's API, which is what an

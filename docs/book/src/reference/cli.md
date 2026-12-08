@@ -70,6 +70,8 @@ ackee run [project-dir] [--frames N] [--screenshot out.png] [--simulate] [--no-h
            | --connect host:port [--token TOKEN]]
 ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
           [--token-key FILE] [--audience HEX] [--insecure]
+ackee run [project-dir] --device[=<name or UDID>] [--live] [--team ID] [--frames N]
+          [--push file]... [--pull file]... [-- game arguments]
 ```
 
 Builds, then plays the project's startup scene (or the demo cube, for projects without a
@@ -97,6 +99,27 @@ scene).
 | `--audience HEX` | With `--listen` or `--server`: the server's name in tokens (random otherwise; printed at start) |
 | `--insecure` | With `--listen` or `--server`: let anyone who can reach the port join, for development on a LAN; the log says so |
 | `--server` | Run the scene in the dedicated server instead of the player: no window, on the project's `[net]` port unless `--listen` says otherwise |
+
+With `--device`, on a Mac, the run is a development build on an iPhone, an iPad or the Simulator
+([Running on a device while you work](../macos.md#running-on-a-device-while-you-work)):
+
+| Option | |
+|---|---|
+| `--device`, `--device=<name or UDID>` | The one connected device, else the one booted simulator; or the one named |
+| `--live` | Send the scenes, assets and graphs saved here to the running game ([Live link](../mobile.md#live-link-edits-on-the-device)) |
+| `--team ID` | The Apple developer team that signs a device build (default: `[ios] team`, then `ACKEE_IOS_TEAM`) |
+| `--frames N` | End the game after N frames |
+| `--push file` | Put a file in the app's Documents before the game starts; may be repeated |
+| `--pull file` | Copy a file the game wrote there to `dist/<name>-ios/pulled/` once it ends; may be repeated |
+| `-- ...` | What follows goes to the game as its own arguments |
+
+## `ackee devices`
+
+```text
+ackee devices [--json]
+```
+
+Lists the iPhones, iPads and simulators `ackee run --device` can reach from this Mac.
 
 ## `ackee edit`
 
@@ -283,11 +306,11 @@ both and fails on any byte of difference.
 
 ```text
 ackee render [project-dir] --out <dir> [--replay r.ron | --sequence s.sequence.ron]
-             [--frames N] [--size WxH] [--samples N] [--fps N] [--shot NAME] [--release]
+             [--frames N] [--size WxH] [--samples N] [--fps N] [--shot NAME]
              [--exr half|float] [--passes depth,normals,motion,id] [--burn-in]
 ```
 
-Renders the project's startup scene offline, with no window and no frame budget, as a PNG
+Builds the module in release and renders the project's startup scene offline, with no window and no frame budget, as a PNG
 sequence (`frame_00000.png` onward) in `--out`. Defaults: 1920x1080, 60 frames, 1 sample.
 With `--sequence` it renders a sequence (its length at 60 frames a second unless told; `--shot`
 renders one of its shots, `--fps` sets the rate); `--exr` writes an OpenEXR a frame beside each
@@ -304,7 +327,7 @@ These are documented with the work they belong to:
 |---|---|---|
 | `ackee terrain generate / preview / build / import / export / scatter / rivers / obstacles` | Generates a terrain's tiles from a generator graph and a seed, previews one node, rebuilds the tiles from a layer stack, brings heightmaps in and out, scatters, routes rivers and places obstacles | [Procedural terrain](../terrain-generation.md) |
 | `ackee pcg nodes / check / run` | Lists the point graph nodes, checks a point graph, and runs one over an area with a seed | [Point graphs](../point-graphs.md#from-the-command-line-and-mcp) |
-| `ackee perf` | Runs the performance scenarios of samples or a project and compares two runs (`--compare`) | [Profiling](../profiling.md#performance-runs) |
+| `ackee perf` | Plays a project's replay or sequence headless and measures its frames; holds the run against a `--baseline`, or compares two stored runs (`--compare`) | [Profiling](../profiling.md#performance-runs) |
 | `ackee trace info / compare / export` | Reads, compares and exports a recorded trace | [Profiling](../profiling.md#traces) |
 | `ackee test` | Runs a game's tests, each in a process of its own (`--jobs`) | [Testing a game](../testing.md#running-them) |
 
@@ -357,9 +380,16 @@ the target where it has one (default output `<project>/translations/<locale>.po`
 ```text
 ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
               [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
+              [--gpu | --cpu] [--verify]
 ackee package [project-dir] --server --target linux [--server-exe path]
               [--server-module lib.so] [--out dir] [--build-id ID]
-ackee package [project-dir] --target macos|ios [--simulator] [--remote <mac>] [--out dir]
+ackee package [project-dir] --target macos [--sign identity [--entitlements file]]
+              [--notarize keychain-profile] [--chunk] [--out dir] [--build-id ID]
+ackee package [project-dir] --target macos --mac-app-store [--sign identity]
+              [--installer-sign identity] [--provisioning-profile file]
+              [--entitlements file] [--out dir] [--build-id ID]
+ackee package [project-dir] --target ios [--simulator] [--out dir] [--build-id ID]
+ackee package [project-dir] --target macos|ios --remote <mac> [...]
 ```
 
 Cooks the assets, builds the module in release mode, and assembles the player, module, pack
@@ -379,7 +409,9 @@ crash reports carry. `--steam` writes SteamPipe's app and depot build scripts in
 preview build, which uploads nothing; see [Shipping to Steam](../packaging.md#shipping-to-steam)).
 `--target macos` makes a `.app` and `--target ios` an Xcode project (see [macOS, iPhone and
 iPad](../macos.md)); with `--remote <mac>` either is built on a Mac over SSH and the `.app` or
-`.ipa` brought back, with the build's log, time and peak memory.
+`.ipa` brought back, with the build's log, time and peak memory. Neither takes a game of graphs
+alone, which has no module to link in. `--gpu`, `--cpu` and `--verify` say where the cook's
+texture work runs, as `[tools]` does ([GPU tools](../gpu-tools.md)).
 `--upload-symbols` sends the build's PDBs to the project's Sentry or GlitchTip (`[crash]
 symbols_url`, `symbols_org`, `symbols_project`, with the token in `SENTRY_AUTH_TOKEN`).
 
@@ -402,7 +434,7 @@ most), and prints it (`ackt1_...`) for `--token`.
 ackee shaders check [shader...] [--dir <shader-dir>] [--features A,B,...]
 ```
 
-Compiles every engine shader (or the named ones, `forward` or `forward.wgsl`) at every feature
+Compiles every engine shader (or the named ones, `forward` or `forward.wesl`) at every feature
 set the renderer builds it with, or at the features given, and validates the result with naga
 ([Shaders](../shaders.md)). Each failing build prints one line, `file:line:column: message
 (shader [features])`, at the module that holds the mistake. `--dir` checks a shader directory;
@@ -413,12 +445,18 @@ else the built-in shaders. The exit status is non-zero when any build fails.
 
 ```text
 ackee parity [sample...] [--samples samples] [--out target/parity]
+             [--pipeline forward|deferred]
+ackee parity [sample...] --device[=<name or UDID>] [--team ID]
 ```
 
 Runs every sample in `<samples>/parity.toml` (or the named ones) in C++ and Rust (and as
 graphs, where the table says so) with the same input and checks that their screenshots and
 reports are identical, for dynamic and (where the table says so) packaged and statically linked
-builds.
+builds. `--pipeline deferred` (or `ACKEE_RENDER_PIPELINE`) runs them in the deferred pipeline.
+
+With `--device`, on a Mac, each sample's Rust and C++ projects run here and on an iPhone, an iPad
+or the Simulator, and the frames and reports are compared
+([The same game on the device](../macos.md#running-on-a-device-while-you-work)).
 
 ## `ackee launcher`
 
@@ -447,8 +485,8 @@ ackee engines default [id]
 
 The Ackee Launcher's two lists (Phase 93a): the projects on this machine, and the engines.
 They are yours and not any project's, so they live in your settings folder: `%APPDATA%\Ackee`
-on Windows, and `$XDG_CONFIG_HOME/ackee` (or `~/.config/ackee`) elsewhere, as `projects.toml`
-and `engines.toml`. The launcher, `ackee` and the editor all write them, one at a time under a
+on Windows, `~/Library/Application Support/ackee` on macOS, and `$XDG_CONFIG_HOME/ackee` (or
+`~/.config/ackee`) elsewhere, as `projects.toml` and `engines.toml`. The launcher, `ackee` and the editor all write them, one at a time under a
 lock, and each keeps any key it does not know.
 
 **Projects.** `ackee new` and `ackee edit` add the project they touch and note when, so most
@@ -495,6 +533,7 @@ temporary projects never appear in yours.
 
 ```text
 ackee doctor [--json] [--skip <id,id,...>]
+ackee doctor macos|ios [--remote <mac>] [--json]
 ```
 
 Checks this machine for what the engine needs and says how to fix what is missing. It
@@ -514,10 +553,16 @@ installs and changes nothing. Each check is ok, a warning or missing:
 | `disk` | Free space where builds go (`CARGO_TARGET_DIR`, or `target` in the checkout); under 60 GB is a warning | warning |
 
 The exit status is non-zero when something needed is missing; warnings do not change it.
-`--skip` leaves checks out by id: `gpu` takes a few seconds on D3D12. `--json` prints the same
+`--skip` leaves checks out by id (`programs` for the player and the editor together): `gpu` takes
+a few seconds on D3D12. `--json` prints the same
 findings for a program to read, each with its `id`, `title`, `status`, `detail` and, where
 there is something to fix, `fix`. `RUSTC`, `CARGO` and `CMAKE` name the tools to check where
 they are not the ones on the `PATH`.
+
+`ackee doctor macos` and `ackee doctor ios` check a Mac for building games for Apple's platforms:
+the macOS and Xcode versions, the iOS SDKs, the Rust targets, free disk space and memory. It is
+this Mac, or with `--remote` one that `ssh <mac>` logs in to with a key
+([What you need](../macos.md#what-you-need)).
 
 ## `ackee samples` and what the engine says about itself
 
@@ -556,7 +601,7 @@ itself, since it links none:
 - `ackee --version --json`: the version, the scripting ABI's major and minor, the commit and
   the Rust compiler it was built with, the build profile, the checkout it belongs to, and
   where its player, editor and launcher are (null for one that is not built). Without
-  `--json` it prints `ackee 0.1.0`, as it always has; an engine from before these answers
+  `--json` it prints `ackee 0.1.0` (a downloaded build adds its channel, commit and date); an engine from before these answers
   prints that line either way, which is how the launcher knows it is one.
 - `ackee new --templates --json`: the blank project and the starter templates, each with its
   name, title, description, languages, page in the book and picture; and `graphics`, the
@@ -574,11 +619,15 @@ itself, since it links none:
 | `ACKEE_FAKE_DLC` | DLC app ids, separated by commas, that a run owns on any platform services backend, with store pages opening without a store: for tests and screenshots of what a buyer sees (see [Platform services](../platform-services.md#dlc)) |
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |
 | `ACKEE_LOG` | What the engine, the player, the editor and `ackee mcp` log, in `tracing`'s filter syntax: `debug`, or `warn,ackee_render=debug` for one crate in detail (default: `info`). `RUST_LOG` is read when `ACKEE_LOG` is not set; a filter that does not parse is reported and ignored |
+| `ACKEE_DXC_DIR`, `ACKEE_AGILITY_DIR`, `ACKEE_DLSS_DIR` | Where `ackee package` takes the DXC libraries, the Agility SDK (its `D3D12` folder) and the DLSS libraries from on Windows (default: beside `ackee`) |
+| `ACKEE_IOS_TEAM` | The Apple developer team `ackee run --device` signs with when neither `--team` nor `[ios] team` says |
 | `ACKEE_STEAM_DIR` | Where `ackee package` takes the Steam shim (`ackee_steam.dll`, `libackee_steam.so`) from for a game with a Steam app id (default: beside `ackee`) |
 | `STEAMWORKS_SDK` | Valve's Steamworks SDK (the folder with `public/steam/steam_api.h`): `cargo build -p ackee_steam` builds the shim against it, and `ackee package` takes Valve's library from its `redistributable_bin` when it is not beside the shim |
 | `SENTRY_AUTH_TOKEN` | The token `ackee package --upload-symbols` uploads debug symbols with; never written anywhere |
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
 | `ACKEE_SERVER` | The dedicated server `ackee run --server` and `ackee package --server` use (default: `ackee_server` next to `ackee`) |
+| `ACKEE_SERVER_LINUX` | The Linux server `ackee package --server --target linux` ships when `--server-exe` does not say |
+| `RHUBARB` | The Rhubarb Lip Sync program `ackee lipsync` runs (default: the one on the `PATH`) |
 | `ACKEE_THREADS` | Engine worker threads, overriding `[engine] threads` in `ackee.toml` (default: available parallelism minus one). `ACKEE_THREADS=1` runs the engine single-threaded, which is what parity and determinism compare against |
 | `CARGO` | The Cargo executable used to build Rust modules and static players (default: `cargo`) |
 | `CARGO_TARGET_DIR` | Honored when building Rust modules |
@@ -592,13 +641,27 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--pack game.ackpak] [--component <Type|module.Type>]...
              [--replay r.ron] [--record r.ron] [--report r.json] [--save-dir dir]
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
-             [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
+             [--record-pipelines] [--sequence s.sequence.ron] [--threads N]
+             [--record-take take.sequence.ron [--take-targets A,B/C]]
+             [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--keep-open-on-escape]
+             [--render-pipeline forward|deferred]
+             [--backend auto|vulkan|dx12] [--low-latency off|on|boost]   (the window only)
+             [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]   (the window only)
+             [--pipelined-rendering | --no-pipelined-rendering]   (the window only)
              [--frame-generation | --no-frame-generation]   (the window only)
              [--frame-rate-limit FPS]                       (the window only)
              [--window-mode MODE] [--monitor N]             (the window only)
              [--splash KEY=VALUE,...] [--window-icon FILE]  (the window only)
-             [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
-             [--capture dir [--capture-samples N]]
+             [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]
+                                                            (with --screenshot)
+             [--capture dir [--capture-samples N] [--capture-fps FPS] [--capture-from FRAME]
+              [--capture-exr half|float] [--capture-passes depth,normals,motion,id]
+              [--capture-burn-in TITLE]]
+             [--profile trace.json] [--profile-port PORT [--profile-wait]]
+             [--trace run.ackt] [--anim-trace run.animtrace]
+             [--cvar name=value]... [--cvar-profile NAME]
+             [--console-replay lines.txt] [--console-record lines.txt]
+             [--live-link PORT]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
              [--listen addr:port [--token-key FILE]... [--audience HEX] [--insecure]
               | --connect host:port [--token TOKEN]] [--build-id ID]
@@ -652,7 +715,8 @@ and neither changes a `--screenshot`, `--simulate` or `--capture` run.
 override `[window] mode` and `monitor` for one run (ABI 1.20). Alt+Enter in the windowed player
 goes between a window and the last fullscreen mode, whatever either says.
 
-`--splash background=#rrggbb,track=#rrggbb,fill=#rrggbb,progress_end=N,image=PATH` overrides
+`--splash background=#rrggbb,track=#rrggbb,fill=#rrggbb,progress_end=N,image=PATH` (and `text`,
+`font` and `text_color`; a `%`, `,` or `=` in a value is written `%25`, `%2C` or `%3D`) overrides
 `game.toml`'s `[window.splash]`, shown while the renderer builds its pipelines
 ([The startup splash](../rendering.md#the-startup-splash)). `--window-icon icon.ico|icon.png`
 is the window's icon where the executable has none of its own; `ackee run` passes
@@ -677,6 +741,13 @@ ends: the engine's own measure, and the driver's report where there is one.
 
 `--capture dir` writes every frame as a PNG while the game runs, accumulating `--capture-samples` sub-frames into each one; it is `ackee render`'s loop in the player, for capturing a replay at the window's own size.
 
+`--dynamic-resolution`, `--pipelined-rendering`, `--keep-open-on-escape` and `--render-pipeline`
+override `[window]` and `[render]` for one run. `--record-pipelines` adds the pipelines a run
+built on demand to the level's list ([Pipelines warmed before
+play](../macos.md#pipelines-warmed-before-play)). `--live-link` is how `ackee run --device --live`
+reaches the game. The profiling and tracing options are in [Profiling](../profiling.md), and the
+console's in [The console](../console.md).
+
 ## `ackee mcp`
 
 Serves the Model Context Protocol, so an assistant can work on the project. See
@@ -685,6 +756,7 @@ Serves the Model Context Protocol, so an assistant can work on the project. See
 
 ```text
 ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
+          [--module built-module]...
 ackee mcp --attach [project-dir]
 ```
 
@@ -693,7 +765,9 @@ ackee mcp --attach [project-dir]
 
 The protocol goes over stdin and stdout; the server's own logs go to stderr. `--scene` opens
 a scene other than the project's startup one. `--allow` replaces `[mcp] allow` from
-`ackee.toml` for this run; the default is everything but `live` and `network`.
+`ackee.toml` for this run; the default is everything but `live` and `network`. `--module` loads a
+built gameplay module, so the tools know its components' properties; pass a copy where a build
+may replace the file.
 
 `--attach` does not serve anything itself: it connects to the editor already open on the
 project (`ackee edit --mcp`) and passes bytes between this process's stdin and stdout and
@@ -709,7 +783,9 @@ where to find it, and the token to use, to `<project>/.ackee/mcp.json`.
 ackee_server --module <path>... [--graph name=dir]... --scene level.ron [--input input.ron]
              [--pack game.ackpak] [--project ackee.toml] [--listen addr:port] [--frames N]
              [--token-key FILE]... [--audience HEX] | [--insecure]
-             [--report r.json] [--save-dir dir] [--quiet]
+             [--report r.json] [--save-dir dir] [--threads N] [--quiet] [--cvar name=value]...
+             [--status addr:port] [--fleet agones|none] [--drain-seconds N]
+             [--record replay.acknrep [--record-window SECONDS]]
 ackee_server [--config server.toml]
 ```
 
@@ -723,3 +799,7 @@ It admits only clients with a connect token signed by a key given with `--token-
 69c), for its audience (`--audience`, or the random one it prints) or for any; `--insecure` lets
 anyone in and says so ([Networking](../networking.md#who-may-join)).
 
+`--status` serves the server's health, state and metrics on a port of its own, `--fleet agones`
+reports to Agones, `--drain-seconds` is how long a server asked to stop waits for its players,
+and `--record` writes the session for replays, all of it or the last `--record-window` seconds
+([Dedicated servers in production](../networking.md#dedicated-servers-in-production)).

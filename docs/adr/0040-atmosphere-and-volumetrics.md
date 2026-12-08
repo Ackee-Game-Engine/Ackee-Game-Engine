@@ -39,10 +39,10 @@ on tables this size, and one code path is worth more than that. The aerial persp
 the exception and is Full-only — it is a 3D texture, and the Downlevel tier's sampled-texture
 budget is spent.
 
-**The sky lights the scene.** The specular cube and the spherical harmonics are re-derived from
-the sky-view table rather than from a cooked environment, so a procedural sky needs no bake and
-the light in the scene is the same light that is in the picture, by construction. The ambient
-term takes eight cosine-weighted taps of a low mip of the sky view — the last mip is two texels,
+**The sky lights the scene.** Nothing is re-derived into a specular cube or spherical harmonics:
+shading reads the sky-view table itself in place of a cooked environment, so a procedural sky needs
+no bake and the light in the scene is the same light that is in the picture, by construction.
+Specular reads the mip that stands for the roughness. The ambient term takes eight cosine-weighted taps of a low mip of the sky view — the last mip is two texels,
 the sky averaged over each half of the world.
 
 `ackee_asset::atmosphere` implements the same model on the CPU, for `ackee_bake` and for the

@@ -181,6 +181,8 @@ per-draw rates only on the G-buffer pass.
   terrain, foliage, crowds, impostors and the virtual-geometry resolve, Ray Reconstruction's
   guides from the G-buffer, tile classification (not needed so far), light functions and
   lighting channels (72c) and near-field GI (72d).
+- **Also falls back to forward:** a frame with Ray Reconstruction on, whose guides split the
+  pre-pass (`DeferredFallback::RayReconstruction`).
 - **Measured** (`docs/perf.md`): on the night-city stand-in the G-buffer, surface and lighting
   passes cost 0.13-0.27× of forward's forward pass, and the same as a forward pass that reuses
   the pre-pass's depth; the villa at 4K is 13% faster deferred.

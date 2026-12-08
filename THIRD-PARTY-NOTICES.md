@@ -25,6 +25,7 @@ Two generated files hold the full texts for what ships in binaries. Both are gen
 | AMD FidelityFX SDK v1.1.4: FSR 1, the FSR 3.1 upscaler and FSR 3 frame generation, ported to WGSL and Rust | `crates/ackee_upscale` | MIT | [crates/ackee_upscale/LICENSES.md](crates/ackee_upscale/LICENSES.md), with every ported file listed, and the header of each ported shader |
 | Minimal AgX by Benjamin Wrensch: the AgX tonemapper's constants and curve fit | `crates/ackee_render/src/grading.rs`, `crates/ackee_render/src/shaders/post.wesl` | MIT | [licenses/components/Minimal-AgX.txt](licenses/components/Minimal-AgX.txt), and the comment beside each copy |
 | NVAPI's declarations for NVIDIA Reflex: the function ids, parameter structures and marker numbers of its low latency calls, transcribed from `nvapi.h`, `nvapi_lite_common.h` and `nvapi_interface.h` (<https://github.com/NVIDIA/nvapi>). No NVIDIA library is linked or shipped; the calls go to the `nvapi64.dll` the display driver installs | `crates/ackee_render/src/low_latency/nvapi.rs` | MIT | [licenses/components/NVAPI.txt](licenses/components/NVAPI.txt), and the comment at the head of the file |
+| wgpu-hal and naga 30.0.1, with the engine's changes | `third_party/` | MIT OR Apache-2.0 | the licence files in each, and [third_party/PATCHES.md](third_party/PATCHES.md) for what changed |
 | The Rust crates in `Cargo.lock` | compiled in | their own; none is GPL or AGPL only | the two generated files above |
 
 The Rust crates include some under the Mozilla Public License 2.0 (symphonia, which decodes audio,
@@ -34,7 +35,7 @@ Licence 1.0; Noto Emoji, under the SIL OFL 1.1; an emoji icon font, under MIT; a
 licence texts are in `licenses/engine-notices.txt` under `epaint_default_fonts`.
 
 Some of those crates compile in C and C++ from other projects: ufbx (MIT or Unlicense),
-meshoptimizer (MIT), basis_universal (Apache-2.0), zstd (BSD) and ring's BoringSSL and fiat-crypto
+meshoptimizer (MIT), basis_universal (Apache-2.0), libopus (BSD-3-Clause), zstd (BSD) and ring's BoringSSL and fiat-crypto
 code. Their notices are in the generated files too. One is a Rust port rather than compiled C:
 zvidlib-vorbis-encoder, which encodes sounds to Ogg Vorbis at cook, is ported from libvorbis
 1.3.7's encoder (BSD-3-Clause, [licenses/components/libvorbis.txt](licenses/components/libvorbis.txt)).
@@ -54,7 +55,8 @@ data files are used, as `content/humans/LICENSES.md` explains.
 | What | Fetched by | Terms | Shipped with |
 |---|---|---|---|
 | NVIDIA DLSS libraries (`nvngx_dlss*.dll`) and the NGX SDK the shim builds against | `scripts/fetch-dlss.ps1` | NVIDIA RTX SDKs License. NVIDIA asks to be told before a game using DLSS is released commercially | `DLSS-LICENSE.txt` beside them, in the tools and in every package that carries them |
-| DirectX Shader Compiler (`dxcompiler.dll`, `dxil.dll`) from the Windows SDK | `scripts/fetch-dxc.ps1` | the Windows SDK licence's redistributable-code terms | `DXC-LICENSE.txt` beside them |
+| DirectX Shader Compiler (`dxcompiler.dll`, `dxil.dll`), from Microsoft's NuGet package or the Windows SDK | `scripts/fetch-dxc.ps1` | from NuGet (the default), the LLVM licence (NCSA) and MIT; with `-Source Sdk`, the Windows SDK licence's redistributable-code terms | `DXC-LICENSE.txt` beside them |
+| DirectX 12 Agility SDK (`D3D12Core.dll`) | `scripts/fetch-agility.ps1` | Microsoft Software License Terms for Microsoft DirectX | `AGILITY-LICENSE.txt` beside it |
 | MakeHuman's asset packs and MPFB2's `data/` folder, to rebuild `content/humans` | `scripts/fetch-makehuman.ps1`, `scripts/fetch-makehuman.sh` | CC0 1.0 | not shipped: `target/makehuman-src/` only |
 | Poly Haven and ambientCG assets, when someone downloads them through the editor's Library tab | the editor | CC0 1.0 for the assets; each site's API terms for the service | the Library tab credits each site |
 

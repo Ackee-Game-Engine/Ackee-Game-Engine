@@ -11,7 +11,8 @@ Skinned glTF models play their animation clips with smooth cross-fades between t
 ```
 
 Every skinned glTF mesh gets an animator. The `animator` field only sets the starting clip
-(unset plays the first clip), playback speed, looping and whether it starts playing.
+(unset plays the first clip), playback speed, looping and whether it starts playing; `graph` names
+an [animation graph](animation-graphs.md) to play instead of a clip.
 
 ## Switching clips
 
@@ -109,8 +110,8 @@ API exposes:
 ## What is supported
 
 - Every skin of a glTF file, merged into one skeleton of up to 65,536 joints (the Downlevel tier draws a mesh weighted to more than 192 of them in skin sections), and up to 12 weights per vertex (8 on the Downlevel tier, which keeps the strongest). A model with several primitives draws all of them; see [Characters](characters.md).
-- Translation, rotation and scale channels with linear or step interpolation (cubic spline
-  channels use their key values, interpolated linearly).
+- Translation, rotation, scale and morph weight channels, with linear, step or cubic spline
+  interpolation.
 - Skinned meshes cast shadows.
 
 The demo's robot (`samples/demo_assets/models/robot.gltf`, with Idle, Walk and Wave clips) is

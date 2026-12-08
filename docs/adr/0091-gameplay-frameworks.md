@@ -1,6 +1,6 @@
 # ADR 0091: Gameplay rules live in the engine, below the languages
 
-- **Status:** Accepted (Phase 54, in part)
+- **Status:** Accepted (Phase 54)
 - **Date:** 2026-10-09
 
 ## Context
@@ -140,11 +140,11 @@ asking nothing — and so changing nothing — when it is left out:
   volumes are already areas, and what they do to the ground is theirs.
 
 `weather_for` is reachable from gameplay only through the engine until a later ABI step adds a
-call for it.
+call for it. (ABI 1.51 added it.)
 
 ## Addendum: abilities, cameras, rules and records (Phase 87, 2026-10-26)
 
-This ADR said abilities, costs and cooldowns stay in game code. Phase 87 builds them from this
+Phase 54 left abilities, costs and cooldowns to game code. Phase 87 builds them from this
 ADR's parts, as [ADR 0107](0107-game-rules.md) records: an ability's cost and cooldown are
 effects, its gates are tag queries, its running tags are part of `tags_of`, and a predicted
 activation is settled where predicted effects are, its cost and cooldown being predicted effects

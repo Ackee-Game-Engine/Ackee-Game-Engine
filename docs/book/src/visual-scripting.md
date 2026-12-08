@@ -12,7 +12,7 @@ inspector, hot reload and replication handle them the same way as properties dec
 
 ## Graph files
 
-A graph lives in a `*.graph.ron` file in the asset directory. Each file is one of three kinds:
+A graph lives in a `*.graph.ron` file in the asset directory. Each file is one of four kinds:
 
 | Kind | Holds |
 |---|---|
@@ -20,6 +20,11 @@ A graph lives in a `*.graph.ron` file in the asset directory. Each file is one o
 | `FunctionLibrary` | Functions any graph can call (no variables or event graphs) |
 | `MacroLibrary` | Macros any graph can use, and nothing else |
 | `Types` | Structs and enums the module's graphs, and other modules' code, use as they use a C++ or Rust module's |
+
+The same editor and format serve five more kinds, each with an extension and a chapter of its
+own: [animation graphs](animation-graphs.md) (`*.animgraph.ron`), [behaviour trees and state
+machines](behaviour.md) (`*.behaviour.ron`, `*.states.ron`), [synths](procedural-audio.md)
+(`*.synth.ron`) and [material graphs](rendering.md#material-graphs) (`*.matgraph.ron`).
 
 The editor writes these files, but they are plain text and meant to be reviewed and merged
 like code:
@@ -208,7 +213,7 @@ output, and what it started stops with it: a `move_to` stops walking.
 | `set_ik_target`, `set_ik_target_rotated`, `clear_ik_target` | Points a rig chain at a world position, with or without a rotation, and releases it |
 | `set_ik_target_socket` | A chain's end on another entity's socket, kept there as both move |
 | `look_at`, `clear_look_at`, `set_foot_placement` | A look-at chain; feet that follow the ground |
-| `socket_position`, `socket_rotation` | Where a socket is in world space (two nodes, because a node returns one value) |
+| `socket_position`, `socket_rotation`, `socket_transform` | Where a socket is in world space: either, or both from one node |
 | `set_morph_weight`, `morph_weight` | A blendshape by target name; a negative weight releases it |
 | `set_face_weight`, `play_face_performance`, `stop_face` | An ARKit shape held over what is playing; a `*.facecap.ron`; back to blinking |
 | `set_character_variant` | Wears one of the model's material variants |

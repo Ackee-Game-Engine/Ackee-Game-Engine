@@ -1,6 +1,6 @@
 # ADR 0066: Direct3D 12 as a first-class backend
 
-- **Status:** Accepted
+- **Status:** Accepted (Phase 28); DXC's output is cached across runs since [ADR 0076](0076-the-engines-own-changes-to-wgpu-hal.md), and Vulkan is still the Windows default
 - **Date:** 2026-09-29
 
 ## Context
@@ -106,6 +106,9 @@ and a Fogbound map.
   (one serial, two parallel) on the committed code did not repeat. The Agility SDK path is built
   and tested only against the system runtime's own file: nothing was downloaded.
 - Features later in Phase 28 read `RenderCaps::native` instead of asking again.
+
+*Update 2026-12-08:* the player's `backend` setting is kept in `device_settings.ron`, beside
+`player_settings.ron`, since 2026-11-27.
 
 ## Alternatives considered
 - **Make D3D12 the default because it is the platform's own API.** Rejected by the measurement:

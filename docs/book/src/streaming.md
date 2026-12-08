@@ -5,7 +5,8 @@ playing and taken away again, a scene can list **sub-levels** that the editor op
 saves to files of their own, **streaming volumes** add and remove sub-levels by where the
 player is, and a **scene change** can keep a loading screen up while the next scene loads. All
 of it replays the same whatever the disk did, and in a networked game the server decides what
-every client has loaded.
+every client has loaded. A world too large to cut up by hand can be streamed as a grid of cells
+instead: see [Long views](far-field.md).
 
 ## Additive scenes
 
@@ -105,7 +106,7 @@ preloads in the background, and the scene playing now keeps running -- its scrip
 -- until it is ready. Draw the loading screen from it, with `scene_change_progress()`:
 
 ```rust
-fn tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
     if let Some(progress) = ctx.scene_change_progress() {
         let bar = Rect { x: 100.0, y: 500.0, width: 400.0 * progress, height: 20.0 };
         ctx.ui_rect(bar, Color::WHITE);

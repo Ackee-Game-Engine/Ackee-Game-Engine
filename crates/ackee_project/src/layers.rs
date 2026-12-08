@@ -12,7 +12,7 @@
 //! All of them are mounted at one content root through `ackee_vfs`'s priority mounts, each over
 //! the ones before it: a patch's file replaces the base's and a patch's removal hides it, a mod
 //! overrides exactly the files it contains. Mounts are process-wide; a pack mounted for one
-//! world only stays rejected (ADR 0021), since every world of a process shares the asset cache.
+//! world only stays rejected (ADR 0006), since every world of a process shares the asset cache.
 //! A base or patch pack that is missing stops the game -- it would be another game -- while a
 //! DLC or mod pack that cannot be read is left out with a warning.
 

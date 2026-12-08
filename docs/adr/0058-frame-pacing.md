@@ -1,6 +1,7 @@
 # ADR 0058: V-Sync at run time, and a frame rate limit that waits before input
 
-- **Status:** Accepted
+- **Status:** Accepted; while a driver's low latency mode is on it keeps the limit instead
+  ([ADR 0126](0126-nvidia-reflex.md))
 - **Date:** 2026-09-28
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR 0017: Clustered forward shading
 
-- **Status:** Accepted
+- **Status:** Accepted ([ADR 0069](0069-a-deferred-pipeline-beside-the-forward-one.md) adds a deferred pipeline beside it; forward stays the default)
 - **Date:** 2026-09-14
 
 ## Context
@@ -37,7 +37,8 @@ Clustered forward shading (`crates/ackee_render/src/clustered/`).
   - `cpu::bin_lights` does the same binning on the CPU.
   - Ranges and indices go to `Rg32Uint` and `R32Uint` textures read with `textureLoad`, and lights
     stay in a 16 KiB uniform.
-  - Budget: 256 lights, 32 per cluster.
+  - Budget: 256 lights, 32 per cluster. *Update 2026-12-08: 170 lights (`DOWNLEVEL_LIGHTS`),
+    since area lights made a light 96 bytes.*
 - **Culling test:**
   - A sphere-vs-box test for every light.
   - Spot lights also get a cone-vs-bounding-sphere test (Bart Wronski's).

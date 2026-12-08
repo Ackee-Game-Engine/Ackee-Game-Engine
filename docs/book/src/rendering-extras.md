@@ -125,6 +125,9 @@ drawn), one quad each, and over `fade` metres the member's mesh dithers out as t
 dithers in, so no pixel opens up between them. Without a `lod` section every member is drawn
 from the textures every frame, as before.
 
+A crowd can also walk: a `walk` section makes its members agents that steer to goals
+([Crowds](crowds.md)).
+
 ## Impostors for any model
 
 Any entity drawing a model can give way to an octahedral impostor of it in the distance:
@@ -229,7 +232,9 @@ The game keeps its own copy of the parameters, so a headless run reads back what
 windowed one does. An identity effect (`return input.color;`) leaves a frame byte for byte as it
 was, at every stage.
 
-Post effects are not per-material shaders: materials stay the templates they are.
+The `shader` can also be a material graph with a `PostProcess` output, in place of WGSL. A post
+effect is not a per-material shader: for a surface's own look, see
+[Material graphs](rendering.md#material-graphs).
 
 ## The sample
 

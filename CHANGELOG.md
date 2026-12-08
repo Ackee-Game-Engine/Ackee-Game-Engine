@@ -11,7 +11,8 @@ version).
 
 ## [Unreleased]
 
-Everything up to the first release: the engine as the roadmap's Phases 0–93 record it.
+Everything up to the first release: the engine as the roadmap's Phases 0–93 and
+the Apple half of Phase 100 (100A) record it.
 
 ### Added
 
@@ -204,7 +205,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - `clock()` (ABI 1.53): the date and time, with `Clock` and `DateTime` in both SDKs. A run
   with a fixed step and a replay are given clocks that repeat.
 - The `particle_density` graphics setting: a preset draws a share of every emitter's
-  particles without changing the simulation; `keep_density` on an emitter keeps it whole.
+  particles without changing the simulation; `keep_density` on an emitter, or a
+  `KeepDensity` module in an effect, keeps it whole.
   `ParticleEmitter`'s `max_particles` and `area` can be set with `set_field`.
 - `Highlight`: an outline round an entity and everything under it that can show through
   walls, set by name like `Appearance` (`color`, `width`, `mode`, `fill`).

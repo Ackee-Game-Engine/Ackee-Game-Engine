@@ -1,6 +1,6 @@
 # Networking
 
-> Phase 9 is done (the nightly fuzz run waits for a nightly CI). This chapter covers the simulation model,
+> This chapter covers the simulation model,
 > the `[net]` settings, replicated entities, snapshots, input, prediction, interpolation,
 > RPCs, ragdolls, lag compensation, networking from gameplay code, joining a server, and the
 > transport layer, running dedicated and listen servers, networked play in the editor and
@@ -8,7 +8,7 @@
 > in both languages. What is left is in
 > [the roadmap](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
-Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
+Ackee's networking lives in the `ackee_net` crate. Gameplay code does not talk to it
 directly: the engine replicates components and calls RPCs on its behalf, in both languages,
 through the script API. The first two sections are what a game sees; the rest is for engine
 work, tests and tools.
@@ -91,6 +91,9 @@ health: f32,
 ACKEE_PROPERTY(float, health, ackee::replicated, ackee::quantize(0, 100, 7),
                ackee::notify("on_health")) = 100;
 ```
+
+The replicated fields of data components, and replicated resources, go the same way (see
+[Data and systems](data-and-systems.md#saves-and-networking)).
 
 The engine adds its own state for entities that have it: the `Transform` (positions to a
 millimetre within 4 km of the origin, rotations as smallest-three quaternions), a rigid
@@ -842,8 +845,8 @@ Muting a player tells the server, so their voice stops being sent, not only play
 
 A server treats everything a client sends as hostile. Every message kind has a direction
 and a size limit (`ackee_net::wire::max_from_client` and `max_from_server`): clients send
-hellos, acknowledgements, input and RPCs, and nothing else, and none of them bigger than
-a correct client would. When a client sends something a correct client never sends, the
+hellos, acknowledgements, input, RPCs, voice, voice mutes and an anti-cheat service's messages,
+and nothing else, and none of them bigger than a correct client would. When a client sends something a correct client never sends, the
 server gives it strike points:
 
 | Offense | Points |
@@ -862,7 +865,8 @@ A client drops messages from the server that break the limits too.
 
 Every decoder those bytes reach (handshake, connect tokens, snapshots, acknowledgements, input,
 spawns, despawns, ownership, RPCs) is fuzzed. `crates/ackee_net/tests/fuzz.rs` runs a mutation
-fuzzer on all of them with every test run, and `scripts/fuzz.sh` fuzzes for longer:
+fuzzer on all of them with every test run, the nightly build fuzzes each for ten minutes on
+nights when `main` has moved, and `scripts/fuzz.sh` does so by hand:
 
 ```sh
 scripts/fuzz.sh            # ten minutes per target (the decoders, then the graph loader and compiler)
@@ -964,4 +968,4 @@ the protocol id may connect with `UdpClient::connect_insecure`. The engine's ser
 mode and check who may join at the handshake instead, with connect tokens (see
 [Who may join](#who-may-join)). Both ends time out after the token's timeout without packets.
 
-Browser transports (WebTransport with a WebSocket fallback) are planned for the deferred macOS and Web phase.
+Browser transports (WebTransport with a WebSocket fallback) are planned for the deferred Web phase.

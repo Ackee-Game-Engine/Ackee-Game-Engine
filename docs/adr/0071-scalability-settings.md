@@ -3,6 +3,13 @@
 - **Status:** Accepted
 - **Date:** 2026-10-01
 
+*Update 2026-12-08:* three settings joined the table below: `shadow_filter`, `texture_budget_mb`
+([ADR 0068](0068-texture-streaming.md)) and `particle_density`
+([ADR 0153](0153-six-things-a-game-asked-for.md)). Meshes nothing draws are freed when a scene
+replaces another (2026-10-03), so a lower `mesh_quality` gives its memory back at the next scene
+load. The settings are kept in `device_settings.ron`, beside `player_settings.ron`, since
+2026-11-27.
+
 ## Context
 Fogbound's Veilwood (`samples/fogbound_assets/DESIGN.md` §5, *Performance and memory budget*) is
 authored for the best machine first: every asset at the quality Ultra draws near the eye, measured on

@@ -1,6 +1,7 @@
 # ADR 0046: Rain is a lattice, the ground's state is the CPU's, and the clouds are a field rather than a texture
 
-- **Status:** Accepted
+- **Status:** Accepted; extended by [ADR 0090](0090-weather-over-the-world.md) (Phase 53: sleet, hail,
+  dust and ash, two more surface layers, snow on roofs, cirrus and a horizon band)
 - **Date:** 2026-09-22
 
 ## Context
@@ -366,8 +367,8 @@ flickers.
 
 ### Two keyframes of baked light, mixed on the CPU
 
-`Renderer::set_light_probes_blend(a, b, t)` closes [ADR 0018](0018-baked-gi-and-ibl.md)'s "several
-volumes with blending". The mix is per probe **on the CPU on the way into the one volume the GPU
+`Renderer::set_light_probes_blend(a, b, t)` closes half of [ADR 0018](0018-baked-gi-and-ibl.md)'s
+"several volumes with blending": volumes across the hours, not across space. The mix is per probe **on the CPU on the way into the one volume the GPU
 holds**, rather than two volumes bound and mixed in the shader, for the reason this whole record
 keeps coming back to: the Downlevel tier has no sampled texture to bind a second volume with. A
 keyframe is L1 spherical harmonics -- fourteen floats a probe, and the seasons island's are 6.8
@@ -391,7 +392,7 @@ Downlevel too, at 4 m lookups with one octave of noise and matte snow, because a
 for them rather than the feature being cut. The precipitation *in the air* is where the tiers
 genuinely differ.
 
-**Two debug views, and they answer different questions.** `SkyExposure` draws what the cook found
+**Three debug views, and they answer different questions.** `SkyExposure` draws what the cook found
 over each square metre — black under a solid roof, white under open sky, deep blue outside the
 window where nothing is known — which is how a barn missing from the cook is found. `Wetness`
 draws the grid's wetness, the water it has filled the hollows to and the snow over both, *with the

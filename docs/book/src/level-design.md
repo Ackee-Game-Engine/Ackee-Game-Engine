@@ -5,15 +5,15 @@ before its art exists, and for dressing it afterwards. You block out spaces with
 shapes, lay roads, fences and cables along splines, paint colour onto placed props, scatter
 dressing over surfaces, and turn what you built into prefabs. Blender stays the modelling tool;
 blockouts go to it and come back as final art through the [live link](editor.md#the-live-link).
-The design is in [ADR 0111](../../adr/0111-blockout-and-level-design.md).
+The design is in [ADR 0111](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0111-blockout-and-level-design.md).
 
 ## How it works: sections, and what the editor builds from them
 
 A blockout, a spline and vertex paint are each a section of an entity (`blockout`, `spline`,
 `vertex_paint`) that the editor *builds from*. Change the section, in the Inspector, through the
 MCP server's `scene.set_section`, or by undoing, and the editor rebuilds the entity's `mesh` (a
-generated `.glb`), its `TriMesh` collider and, for a spline, its instances. The game never reads
-these three sections: it draws and collides with the generated meshes like any imported model,
+generated `.glb`), its `TriMesh` collider and, for a spline, its instances. The game needs none of
+the three (it keeps only a spline's curve, for gameplay to [follow](#splines)): it draws and collides with the generated meshes like any imported model,
 so they cook, pack, stream and bake as models do.
 
 Generated meshes live under `generated/` in the asset directory, named by a hash of what they
@@ -76,7 +76,8 @@ collider straight away, and the others deleted. That is one undo step together w
 - **Delete** with the cursor over a point removes it. A spline keeps at least two points.
 
 A point without a handle of its own gets a smooth automatic one, drawn grey; dragging that
-handle makes it the point's own. Each point also has a **roll**, which banks the curve there.
+handle makes it the point's own. Each point also has a **roll**, which banks the curve there, and
+**Closed loop** in the Inspector joins the last point to the first.
 
 In the Inspector's **Spline** card:
 
@@ -116,8 +117,9 @@ with a different number of vertices, the editor refuses the old paint rather tha
 says so.
 
 Blockouts and splines are rebuilt from their sections, so they are not painted. Neither is
-virtual geometry, which has no vertex path. Painting texture blends waits for Phase 74's
-material layers; the section already keeps room for them.
+virtual geometry, which has no vertex path. Texture blends cannot be painted yet: the section
+keeps room for them, but nothing paints them, and a material graph's **Paint Weights** node reads
+zero.
 
 ## Placing
 

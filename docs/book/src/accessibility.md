@@ -29,8 +29,8 @@ locale, mapping a key to its text, or to its plural forms.
 
 `{name}` is filled from the arguments, and `{{` and `}}` are braces. A plural entry needs
 `other`; it may also give `zero`, `one`, `two`, `few` and `many`, chosen by the locale's CLDR
-rules from the argument named `count`. The rules cover English and the Germanic languages,
-Catalan, Galician and Italian, Spanish, French and Portuguese, Polish, Russian and Ukrainian,
+rules from the argument named `count`. The rules cover English, German, Dutch, Swedish,
+Danish, Norwegian, Finnish, Estonian, Catalan, Galician, Italian, Spanish, French and Portuguese, Polish, Russian and Ukrainian,
 Arabic, Hindi and Bengali. Every other language always takes `other`, which is right for
 Japanese, Chinese and Korean; a game in another language with plurals needs its rule added.
 

@@ -90,7 +90,8 @@ voice_chat = false         # open players' microphones for voice chat
 host_migration = false     # a listen server's clients carry the game on when its host leaves
 
 [cook]
-compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips
+compress_textures = true   # BC7/BC5 material textures in packs (ASTC in an iOS one); false keeps
+                           # RGBA8 mips
 quantize_meshes = true     # snap character meshes onto the cooked format's 16-bit grids
 compress_animations = false # drop animation keys nobody can see; off by default, see below
 stream_textures = true     # split material textures of stream_min_size and up for streaming
@@ -108,8 +109,8 @@ name = "vault"             # module name; graph components are addressed as vaul
 dir = "../graph_interop_assets/graphs"  # relative to this file
 ```
 
-The editor's Project Settings dialog rewrites `[game]`, `[physics.layers]` and `[window]` and
-keeps everything else, including comments.
+The editor's Project Settings dialog rewrites `[game]`, `[physics.layers]`, `[window]` and
+`[graphics]` and keeps everything else, including comments.
 
 Other tables are described where they matter: `[graphics]` in
 [`ackee new`](cli.md#ackee-new), `[render]` in [Rendering](../rendering.md), `[audio]` in
@@ -172,6 +173,8 @@ The types are the content browser's in lower case with underscores: `texture`, `
 [package]
 icon = "art/game.ico"        # written into the Windows executable by `ackee package`, and
                              # the running window's icon in the taskbar (`ackee run` too)
+app_icon = "art/icon.png"    # a square PNG of 1024 pixels or more: the iPhone and iPad app icons,
+                             # and the macOS one, ahead of `icon`
 [[package.chunk]]            # `ackee package --chunk`: content split into packs of its own
 name = "music"
 files = ["music/**"]
@@ -187,6 +190,34 @@ branch = "beta"              # the beta branch a build is set live on; never "de
 With a `steam_app_id`, `ackee package` also carries the Steam shim and Valve's library when
 this installation has them. See [Packaging](../packaging.md#shipping-to-steam) and
 [Platform services](../platform-services.md#shipping-on-steam).
+
+### `[macos]`, `[ios]` and `[permissions]`
+
+What `ackee package --target macos` and `--target ios` say about the game. Every key is optional.
+See [macOS, iPhone and iPad](../macos.md) and [Phones and tablets](../mobile.md).
+
+```toml
+[macos]
+bundle_id = "com.studio.blaster"   # default com.example.<name>, which no store takes
+version = "1.2.0"                  # what players see; default "1.0"
+build = "42"                       # default "1"
+category = "public.app-category.action-games"   # default public.app-category.games
+
+[ios]
+bundle_id = "com.studio.blaster"   # these three as in [macos]
+version = "1.2.0"
+build = "42"
+deployment_target = "16.0"         # the oldest iOS; the default, and the lowest (16.3 in C++)
+orientation = "any"                # or "portrait" or "landscape"
+team = "ABCDE12345"                # the Apple developer team that signs the app
+purchases = false                  # true builds in the App Store's in-app purchases
+remote_jobs = 2                    # compile jobs on a `--remote` Mac; default from its memory
+
+[permissions]                      # the reason the player is shown; without one, never asked for
+microphone = "Voice chat with your team"
+camera = "Scan a friend's code"
+notifications = "Tell you when a match is ready"
+```
 
 ### `[tools]`
 
@@ -336,6 +367,9 @@ dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"  # the project's, when 
 crash_dsn = "https://<key>@o123456.ingest.sentry.io/7654321"  # the project's [crash] dsn
 telemetry_endpoint = "https://stats.example.com/ackee"  # the project's [telemetry] endpoint
 game_asks_consent = true              # [privacy] prompt = "game"; left out when the engine asks
+packs = ["blaster_rust_music.ackpak"] # more packs over `pack`: chunks and patches
+build_id = "<name>-<time>"            # what crash reports carry
+save_version = 1                      # the project's [game] save_version, when not 0
 
 [window]
 title = "Ackee Blaster (Rust)"
@@ -378,6 +412,9 @@ name = "vault"
 dir = "graphs/vault"                  # relative to game.toml
 ```
 
+The project's `[platform]`, `[render]`, `[graphics]`, `[cvars]` and `[texture_groups]` are copied
+as they are, and `[audio]` as `[game] audio`, each where the project has one.
+
 Command-line options override the file. `ackee run` passes the project's layers and network
 settings with `--project path/to/ackee.toml`, and its graph modules with `--graph name=dir`.
 A game file needs at least one gameplay module: a library in `modules`, a `linked`
@@ -387,11 +424,13 @@ module, or a graph module.
 
 Written by `ackee package --server` next to the dedicated server, which reads it when started
 without a module or scene, or with `--config path/to/server.toml`. It has the same `[game]`,
-`[physics]` and `[net]` sections as `game.toml`, and says where to listen:
+`[physics]`, `[net]`, `[debug]` and `[cvars]` sections as `game.toml`, and says where to listen:
 
 ```toml
 [server]
 listen = "0.0.0.0:7777"               # the project's [net] port, on every interface
+status = "0.0.0.0:7778"               # optional: where its status endpoint listens
+fleet = "agones"                      # optional: the fleet manager it reports to
 ```
 
 ## Asset settings files

@@ -178,18 +178,21 @@ fields) this way while one of its callbacks is running; call the method directly
 |---|---|
 | `Transform` | `translation`, `rotation` (quaternion), `scale` |
 | `Name` | `name` |
-| `Camera` | `fov_degrees`, `near`, `far`, `clear_color`, `active` |
+| `Camera` | `fov_degrees`, `near`, `far`, `clear_color`, `active`, and the [lens](rendering.md#a-physical-camera)'s `focus_distance`, `aperture`, `focal_length` and `exposure_compensation` |
+| `CineCamera` | `rail_position`, `crane_yaw`, `crane_lift`, `crane_arm`, `focus_offset`, `shake_scale` ([Sequences](sequences.md)) |
 | `Camera2d` | `height`, `clear_color`, `active` |
-| `DirectionalLight` | `color`, `intensity`, `ambient`, `shadows` |
+| `DirectionalLight` | `color`, `intensity`, `ambient`, `shadows`, `sun`, `moon` |
 | `PointLight` | `color`, `intensity`, `range`, `shadows` |
 | `SpotLight` | `color`, `intensity`, `range`, `inner_degrees`, `outer_degrees`, `shadows`, `volumetric` |
 | `Sprite` | `color`, `size`, `anchor`, `layer`, `flip_x`, `flip_y` |
 | `ParticleEmitter` | `emitting`, `rate`, `lifetime`, `speed`, `direction`, `spread_degrees`, `gravity`, `drag`, `size`, `color_start`, `color_end`, `max_particles` (`u32`: lowering it under what is alive takes none away), `area` (the spawn box's half extents) |
-| `Animator` | `speed`, `playing` |
+| `Animator` | `speed`, `playing`, `time`, `follow` |
+| `MaterialParameter` | `name`, `value` |
 | `Replicated` | `relevancy`, `distance`, `priority`, `interpolate`, `predict` |
 | `StreamingSource` | `collider_radius` |
 | `Visibility` | `visible`: the entity and everything under it drawn or not; every entity reads it, and writing it adds the component ([ADR 0062](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)) |
 | `Appearance` | `tint` (colour), `opacity` (`f32`), `dither` (`u32`): the entity and everything under it drawn with its own materials under a tint and at a dithered opacity; every entity reads it, and writing it adds the component ([Tints, fades and ghosts](appearance.md)) |
+| `Portal` | `open`, `size`: a door or window between [rooms](rendering.md#rooms-and-portals) |
 | `PlanarReflection` | `half_size`, `resolution`, `distance`, `strength`, `max_roughness`: a mirror's settings ([Rendering](rendering.md#planar-reflections)). The entity has to carry the component already, from its scene's `planar_reflection` |
 | `Highlight` | `color` (colour; an alpha of 0 is none), `width` (`f32`, pixels at 1080 lines), `mode` (`u32`: 0 seen and hidden, 1 seen only, 2 hidden only), `fill` (`f32`): an outline round the entity and everything under it that can show through walls; every entity reads it, and writing it adds the component ([Highlights](highlights.md)) |
 | `RigidBody`, `Collider`, `CharacterController`, `Terrain` | Their scene settings; read-only |

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-03
+- **Phase:** 100A20
 - **Builds on:** [ADR 0123](0123-generated-abi-shims.md) (the ABI's host table),
   [ADR 0125](0125-abi-1-51.md) (graph nodes through a row's own mode),
   [ADR 0153](0153-six-things-a-game-asked-for.md) (ABI 1.53)
@@ -33,6 +34,9 @@ notch, buzz on a hit, or ask for the microphone before voice chat.
 | `haptic_play(kind, intensity)` | One of seven haptics. |
 | `permission_request(p)`, `permission_state(p)` | The microphone, the camera and notifications. |
 | `app_lifecycle_state` | Active, inactive or in the background. |
+
+*Update 2026-12-08:* ABI 1.54 also carries six in-app purchase calls after these
+(Phase 100A25, [ADR 0138](0138-store-readiness.md)), seventeen in all.
 
 The choices behind them:
 

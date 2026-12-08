@@ -14,7 +14,7 @@ player's consent; without one, a player can attach the files to a bug report.
 
 A packaged game keeps them beside its save directory rather than in it, because Steam Cloud and
 its like sync the save directory whole. On Linux `%APPDATA%` is `$XDG_DATA_HOME` (or
-`~/.local/share`).
+`~/.local/share`), and on macOS and iOS `~/Library/Application Support`.
 
 ## Logs
 A windowed run writes its log to `<start time, UTC>.log` as well as to the console, and the ten
@@ -29,7 +29,8 @@ is. A **native crash** — an access violation, a stack overflow, an illegal ins
 a driver — writes `minidump.dmp` beside the report: a windowed run starts a second copy of the
 player as a crash monitor, which the game keeps told what a report needs, and which writes both
 from outside when the game faults (a faulted process is the worst place to write anything). The
-monitor exits with the game. A panic that the engine catches — a module's, at the boundary between the engine and gameplay
+monitor exits with the game. iOS starts no second process, so native crashes there go to the
+system's crash logs, which Xcode's Organizer and TestFlight collect. A panic that the engine catches — a module's, at the boundary between the engine and gameplay
 code — is not a crash: the next report counts it and lists the last five.
 
 A report holds:
@@ -46,6 +47,7 @@ A report holds:
 | `panic` | The message, where in the code it was raised, the thread and a backtrace |
 | `detail` | Anything else known: a native crash's exception (`exception 0xC0000005 (access violation)`), a lost device's reason |
 | `log_tail` | The log's last 500 lines |
+| `gpu_breadcrumbs` | What the GPU was doing when its device was lost, with [`r.gpu_breadcrumbs`](profiling.md#gpu-crash-breadcrumbs) on |
 
 The player's home directory is written as `~` wherever it appears, since the log names the save
 directory and a home directory usually carries its owner's name. Backtraces name the engine's own

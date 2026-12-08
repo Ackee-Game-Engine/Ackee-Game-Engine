@@ -101,8 +101,8 @@ scripts/ci-local.sh fmt clippy test
 ```
 
 Run the steps your change touches as well: `parity` for anything gameplay or rendering,
-`determinism` for physics, `cpp-sdk` for the C++ SDK, `book` for the docs. The script's header
-lists every step. Some need hardware you may not have (a GPU, Windows, an RTX card); say in
+`determinism` for physics, `cpp-sdk` for the C++ SDK, `macos` on a Mac, `book` for the docs. The script's header
+lists every step. Some need hardware you may not have (a GPU, Windows, a Mac, an RTX card); say in
 the pull request what you could not run, and a maintainer will run it.
 
 ## The pull request

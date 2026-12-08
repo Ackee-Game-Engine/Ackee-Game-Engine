@@ -15,7 +15,8 @@ and a report that compares byte for byte with one written before any of it exist
 
 [Rendering](rendering.md#precipitation) is where the drops, the surface-state texture and the
 shading are described; [Terrain](terrain.md#surface-state) is where the sky-exposure map and the
-surface grid are. This chapter is the authoring and the gameplay side.
+surface grid are. This chapter is the authoring and the gameplay side; regions, storms that travel,
+forecasts, climates and seasons are in [Weather over the world](weather-map.md).
 
 ## The `weather` section
 
@@ -78,6 +79,7 @@ weather, so adding the section and changing nothing else changes nothing else.
 | `flash_frames` | 2 | |
 | `thunder` | none | A silent storm. |
 | `preset` | none | |
+| `climate`, `forecast`, `seasons`, `sky_events`, `surfaces`, `tracks` | none | Weather that varies over the world and the year: see [Weather over the world](weather-map.md). |
 
 ## Presets
 
@@ -206,8 +208,8 @@ ephemeris.
 
 ## Wind
 
-The weather's wind is one vector for the world, written into `simulation::Wind` every fixed tick.
-Everything soft reads it: foliage, hair, cloth, particles with a `wind` factor, and materials with
+The weather's wind is one vector, written into `simulation::Wind` every fixed tick, over which
+[volumes, storms and motors](weather-map.md#the-wind-field) lay their own. Everything soft reads it: foliage, hair, cloth, particles with a `wind` factor, and materials with
 `sway`. See [Hair and cloth](hair-and-cloth.md), [Particles](particles.md) and the
 [rendering chapter](rendering.md#swaying-in-the-wind).
 
@@ -256,14 +258,17 @@ still one shelter. Every additive zone then adds its own on top.
 A zone's weight is 1 well inside it and falls to 0 across `falloff` metres of its edge. Zero is a
 hard edge, which nothing outdoors wants.
 
-Grooms, garments and particle emitters sample the field **once each**, at their own position, so a
-character walking into the lee behind a hut has her hair and her skirt drop while she is in it. A
-single particle does not steer per-particle: an emitter's wind is read when a particle is born and
-carried as a constant.
+Grooms, garments and particle emitters sample the field at their own position, so a character
+walking into the lee behind a hut has her hair and her skirt drop while she is in it. On Downlevel
+that is **once each**, and an emitter's wind is read when a particle is born and carried as a
+constant; on Full they also read the [wind volume](weather-map.md#the-wind-field) round the camera,
+so a particle answers the wind where it now is.
 
 ## Precipitation
 
-`precipitation: (kind: Rain | Snow, intensity: 0..1)`. The kind is a switch, not a dial — there is
+`precipitation: (kind: Rain, intensity: 0..1)`, where the kind is `Rain`, `Snow`, `Sleet`, `Hail`,
+`Dust`, `Ash`, or `Auto` for what the temperature makes of it (see
+[What falls](weather-map.md#climate-and-what-falls)). The kind is a switch, not a dial — there is
 nothing between rain and snow to walk through, and half of each is neither — so it snaps while the
 intensity transitions.
 
@@ -400,7 +405,8 @@ windy and weather that is doing something.
 
 **Thunder** is `environment.weather.thunder`, a one-shot delayed by the distance at 343 m/s and
 attenuated by `1 / (1 + d / 500)`. A bolt a kilometre off is heard 2.9 seconds later. It is one
-file at one pitch; varying thunder is two or three files and a seeded pick in gameplay.
+file at one pitch; for thunder that varies, `sky_events` picks from near and far lists by the
+bolt's seed (see [Weather over the world](weather-map.md#the-sky)).
 
 The whole path is deterministic, so two runs with one seed strike at the same ticks in the same
 places, and a client draws the server's bolt from the server's seed without a byte of geometry
@@ -459,14 +465,15 @@ would be a transition per field. The idiom is **read it, change what you care ab
 ```rust
 use ackee::prelude::*;
 
-#[ackee::component]
+#[derive(Component, Default)]
 pub struct Forecast {
-    #[property] pub storm_at: f32,
+    #[property]
+    storm_at: f32,
     started: bool,
 }
 
-impl Component for Forecast {
-    fn on_tick(&mut self, ctx: &mut Context, _dt: f32) {
+impl Behaviour for Forecast {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
         // A preset over two minutes.
         if !self.started && ctx.time_of_day() >= self.storm_at {
             ctx.set_weather_preset("storm", 120.0);
@@ -598,7 +605,7 @@ refuse it. [Networking](networking.md#weather) has the details.
 
 ## Audio
 
-The weather drives three ambience beds — wind, rain and snow — through the `Ambience` resource. Give
+The weather drives the ambience beds — wind, and one for each kind that falls — through the `Ambience` resource. Give
 it the files and it does the rest:
 
 ```rust
@@ -609,7 +616,7 @@ if let Some(ambience) = world.resource_mut::<ackee_engine::audio::Ambience>() {
 }
 ```
 
-The wind bed's level is the wind speed over 15 m/s; rain and snow follow the intensity of whichever
+The wind bed's level is the wind speed over 15 m/s; the others follow the intensity of whichever
 kind is falling, so a change from rain to snow crossfades the two rather than playing both. A bed
 starts once its level passes 0.05, refades on a change of 0.05 over a second and a half, and stops
 under 0.02 — enough hysteresis that a level hovering at the threshold does not start and stop a
@@ -680,19 +687,16 @@ can read and set the same things through `scene.weather_get` and `scene.weather_
 
 ## What is not there yet
 
-- **One cloud type, and no band at the horizon.** The weather map carries a coverage and a
-  precipitation and no *type*: a raining column is taller and darker, and that is the whole of
-  it. There is no cirrus layer above the cumulus. And the deck is a flat slab, so instead of the
-  dense white band a real sky shows at the horizon it fades into the sky over the last few
-  degrees above it.
-- **One weather for the world.** There is no per-region weather and no `Weather` component. Local
-  variation is wind zones and the surface grid's own answer per cell.
+- **The deck is a flat slab**, so instead of the dense white band a real sky shows at the horizon
+  it fades into the sky over the last few degrees above it. Cirrus and a painted horizon band are
+  [`sky_events`](weather-map.md#the-sky), off unless a scene asks.
 - **`cloud_base`, `bolt_frames`, `flash_frames` and `thunder` are scene settings**, not preset
   overrides — a preset is a set of targets that the weather *walks* towards, and a cloud base is
   only read at the instant a bolt is built. A storm cannot lower its own cloud base.
-- **Thunder is one file at one pitch.** A one-shot has no handle to set a rate on.
-- **Snow is an overlay, not a depth.** It whitens what faces up and lowers where something walked;
-  a windowsill does not grow a drift with a silhouette of its own.
+- **Thunder has one pitch.** A one-shot has no handle to set a rate on.
+- **Snow is an overlay, not a depth**, unless the scene turns on [deep snow](weather-map.md#surfaces),
+  which raises the terrain. On meshes it whitens what faces up; a windowsill does not grow a drift
+  with a silhouette of its own.
 - **The depth and motion pre-pass does not know about the weather**, so the screen-space trace aims
   its rays with the dry surface's roughness.
 

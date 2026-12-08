@@ -1,8 +1,9 @@
 # ADR 0117: Material graphs fill a fixed surface interface
 
-- **Status:** Accepted
+- **Status:** Accepted; its rule that virtual geometry's resolve shades with the templates' shaders superseded by [ADR 0122](0122-virtual-geometry-breadth.md)
 - **Date:** 2026-10-27
 - **Phase:** 74 ("Surface")
+- **Amends:** [ADR 0039](0039-post-and-material-extensions.md)
 
 ## Context
 
@@ -28,7 +29,8 @@ SurfaceInputs`, over a fixed struct:
 - base colour, normal (tangent space), roughness, metallic and occlusion;
 - emissive, opacity and opacity mask;
 - subsurface colour, clear coat, clear coat roughness and anisotropy;
-- a world-position offset bounded at 1 m.
+- a world-position offset bounded at 1 m. *(Update 2026-12-08: generated, but no draw path
+  applies it yet, [ADR 0122](0122-virtual-geometry-breadth.md).)*
 
 That struct is the surface interface. In the renderer, `material_surface` under
 `MATERIAL_GRAPH` is an adapter. It builds the graph's context from the vertex stage's output,

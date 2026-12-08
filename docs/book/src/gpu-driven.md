@@ -35,6 +35,11 @@ the meshlet path wherever the GPU supports it.
   would describe the rest pose and cull the character wherever the animation had put it.
 - **Transparent materials**, which must be drawn back to front, in an order the GPU's buckets do
   not preserve.
+- **Mirrored instances** (a scale with an odd number of negative axes), and materials that
+  [sway](rendering.md#swaying-in-the-wind), are [view models](rendering.md#first-person-view-models),
+  cast no shadow or are [graphs](rendering.md#material-graphs).
+- **Entities with an [appearance override](appearance.md) or a [highlight](highlights.md)**, while
+  they have one.
 - **Terrain, foliage, sprites and particles**, which already have culling of their own.
 
 Everything else — the props, the walls, the racking, the crates — is GPU-driven, and a scene mixes
@@ -50,7 +55,9 @@ same image — a test in the engine holds them to it — and the same culling de
 Like ray tracing, mesh shaders are a capability *on top of* the Full tier, not a third tier. Today
 that means desktop Vulkan and Direct3D 12 — on D3D12 only with DXC, since mesh shaders are Shader
 Model 6.5 and the fallback compiler stops at 5.1 (see [Hardware ray tracing](rendering.md#hardware-ray-tracing),
-where the same compiler is explained). Metal will follow naga's writer.
+where the same compiler is explained). Metal offers them, but draws wrong frames with them through
+wgpu, so on Apple's GPUs the engine takes the indirect draws ([macOS, iPhone and
+iPad](macos.md#metal-on-apple-silicon)).
 
 To run a session as though the GPU had neither:
 
@@ -64,11 +71,11 @@ rendering bug, and the second is what a Downlevel device does anyway.
 
 ## Seeing what it did
 
-Two debug views in the editor and the player:
+Two debug views in the editor's view menu:
 
 - **Meshlets** gives every cluster its own colour, which is the quickest way to see how a mesh
   was split and how much of the screen each cluster is worth.
-- **Occlusion** draws what the depth pyramid culled and nothing else — the geometry the frame
+- **Occlusion culled** draws what the depth pyramid culled and nothing else — the geometry the frame
   decided it could skip.
 
 `Renderer::stats()` reports `meshlets`, `meshlets_culled` and `meshlets_occluded` beside the

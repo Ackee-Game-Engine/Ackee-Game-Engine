@@ -1,6 +1,7 @@
 # ADR 0053: Toon shading in the lit shading, and ink outlines before the temporal filter
 
-- **Status:** Accepted
+- **Status:** Accepted; a lamp's painted highlight replaced by
+  [ADR 0061](0061-a-shaft-for-every-spot-light.md) (directional lights keep it)
 - **Date:** 2026-09-24
 
 ## Context

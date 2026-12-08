@@ -88,6 +88,10 @@ through reflection offsets) and `call_function`, `net_call_rpc` (they enter the 
 into the module with nothing borrowed, and enter the host again). Their work is raw memory by
 nature; a kind for it would only move the same `unsafe` into the core.
 
+*Update 2026-12-08:* nineteen rows are `manual` now. ABI 1.52's eleven data and system calls
+([ADR 0151](0151-data-and-systems.md)) are hand-written too, with an allow-list entry for their
+`unsafe` blocks.
+
 ## Behaviour
 
 The generated shims decode their arguments in order and then reach the host, as almost every

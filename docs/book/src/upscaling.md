@@ -11,7 +11,7 @@ shows an extra one between each two, made from the two around it.
 
 ## What each setting does, per tier
 
-| `anti_aliasing` | Full tier (D3D12, Vulkan) | Downlevel tier (WebGL2-class) |
+| `anti_aliasing` | Full tier (D3D12, Vulkan, Metal) | Downlevel tier (WebGL2-class) |
 |---|---|---|
 | `None`, `Fxaa`, `Taa` | As before: nothing, FXAA on the final image, or TAA at the render size | The same |
 | `Fsr` | **FSR 3.1**: AMD's temporal upscaler, ported to Ackee's own compute shaders. Runs on any GPU of the tier | TAA at the quality mode's size, then **FSR 1**'s spatial upscale on the finished image |
@@ -484,6 +484,9 @@ with DLSS below 1.
 
 **`render_scale`** reads the scale the controller chose while it runs. A scale written by name is
 kept, and takes over again when dynamic resolution stops.
+
+**On a warm device.** On macOS and iOS the upper bound comes down as the device heats up, and goes
+back when it cools ([Presets, heat and battery](mobile.md#presets-heat-and-battery)).
 
 **Where it never happens.** Only a window moves the scale, and not while it is replaying a
 recording: a replay runs on a fixed step and draws at the fixed scale. Headless runs,

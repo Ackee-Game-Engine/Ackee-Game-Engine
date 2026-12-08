@@ -44,6 +44,8 @@ pub struct IosApp {
     pub permissions: Vec<(&'static str, String)>,
     /// `[ios] purchases`: whether the app has the App Store's shim, `AckeeStore.swift`.
     pub purchases: bool,
+    /// `[platform.icloud]`: whether the app may use iCloud's key-value storage.
+    pub icloud: bool,
     /// Whether `Assets.xcassets` has an `AppIcon` set.
     pub icon: bool,
     /// Linker flags for each SDK's library: its frameworks and system libraries.
@@ -96,6 +98,7 @@ impl IosApp {
             orientation: ios.orientation,
             team: ios.team.clone(),
             purchases: ios.purchases,
+            icloud: manifest.platform.icloud.is_some(),
             permissions,
             icon: manifest.package.app_icon.is_some(),
             device_link: Vec::new(),
@@ -630,6 +633,18 @@ const STORE_HEADER: &str = "AckeeStore.h";
 const STORE_SHIM: &str = include_str!("ios_store/AckeeStore.swift");
 const STORE_SHIM_HEADER: &str = include_str!("ios_store/AckeeStore.h");
 
+/// What an app with `[platform.icloud]` is signed for: iCloud's key-value storage, its own.
+const ENTITLEMENTS: &str = "Game.entitlements";
+const ICLOUD_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
+	<string>$(TeamIdentifierPrefix)$(CFBundleIdentifier)</string>
+</dict>
+</plist>
+"#;
+
 /// `LaunchScreen.storyboard`: a black screen, which the game's first frame replaces.
 pub fn launch_screen() -> &'static str {
     r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -949,6 +964,12 @@ pub fn pbxproj(app: &IosApp) -> String {
                 "AppIcon".into(),
             ));
         }
+        if app.icloud {
+            pairs.push((
+                "CODE_SIGN_ENTITLEMENTS".into(),
+                value(&format!("{name}/{ENTITLEMENTS}")),
+            ));
+        }
         pairs.push(("CODE_SIGN_STYLE".into(), "Automatic".into()));
         pairs.push(("CURRENT_PROJECT_VERSION".into(), value(&app.build)));
         if let Some(team) = &app.team {
@@ -1034,6 +1055,12 @@ pub fn files(app: &IosApp) -> Vec<(String, String)> {
             ASSETS_CONTENTS.to_owned(),
         ),
     ];
+    if app.icloud {
+        files.push((
+            format!("{name}/{ENTITLEMENTS}"),
+            ICLOUD_ENTITLEMENTS.to_owned(),
+        ));
+    }
     if app.purchases {
         files.push((format!("{name}/{STORE_SWIFT}"), STORE_SHIM.to_owned()));
         files.push((
@@ -1090,6 +1117,7 @@ mod tests {
                 "Voice chat with your team".into(),
             )],
             purchases: false,
+            icloud: false,
             icon: true,
             device_link: Vec::new(),
             simulator_link: ["-framework", "Metal", "-lobjc"]
@@ -1128,6 +1156,23 @@ mod tests {
         let main = main_m(true);
         assert!(main.contains("    ackee_store_start();\n    return ackee_ios_main();"));
         assert!(main.contains("extern void ackee_store_start(void);"));
+    }
+
+    /// A game with `[platform.icloud]` is signed for iCloud; one without is not.
+    #[test]
+    fn a_game_in_icloud_is_signed_for_it() {
+        assert!(!pbxproj(&app()).contains("ENTITLEMENTS"));
+        let with = IosApp {
+            icloud: true,
+            ..app()
+        };
+        assert!(pbxproj(&with).contains("CODE_SIGN_ENTITLEMENTS = blaster/Game.entitlements;"));
+        let files = files(&with);
+        let (_, text) = files
+            .iter()
+            .find(|(path, _)| path == "blaster/Game.entitlements")
+            .unwrap();
+        assert!(text.contains("ubiquity-kvstore-identifier"));
     }
 
     /// The project's files against the recorded set in `tests/ios_project/`; run with

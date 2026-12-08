@@ -447,6 +447,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(|world: &mut World| {
                 crate::platform_services::update_platform_services(world);
                 crate::typed_saves::update_typed_saves(world);
+                crate::cloud_settings::update(world);
             })
             .label(PLATFORM_SERVICES)
             .before(NET_RECEIVE),
@@ -1484,7 +1485,8 @@ impl GamePlugin {
         world.insert_resource(save_peeker(self.assets.clone()));
         // Where ABI 1.49's `save_delete` finds the slots it deletes.
         world.insert_resource(ackee_scene::SaveDir(self.assets.save_dir.clone()));
-        let settings = load_player_settings(&self.assets);
+        let mut settings = load_player_settings(&self.assets);
+        crate::cloud_settings::start(world, &self.assets.save_dir, &mut settings);
         apply_privacy(&settings);
         world.insert_resource(settings);
         // The player's own volumes (an options menu's sliders), as the last run left them.
@@ -2137,7 +2139,7 @@ fn write_player_settings(
 /// a crash or a power cut while writing leaves the old file whole (and a stale `.tmp`, which
 /// nothing reads and the next write goes over). Written in place, a cut left half a file,
 /// which the next start took for none and wrote defaults over.
-fn write_settings_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_settings_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -2187,6 +2189,7 @@ pub fn save_for_background(world: &mut World) {
         return;
     };
     save_player_settings(world, &assets);
+    crate::cloud_settings::send(world);
     let path = assets.save_path(BACKGROUND_SLOT);
     let version = world
         .resource::<SaveSettings>()

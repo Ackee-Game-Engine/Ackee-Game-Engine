@@ -152,6 +152,8 @@ struct Args {
     save_dir: Option<PathBuf>,
     /// `game.toml`'s `[platform] steam_app_id` (Phase 44b).
     steam_app_id: Option<u32>,
+    /// `game.toml`'s `[platform.icloud]`.
+    icloud: Option<ackee_project::IcloudSection>,
     simulate: bool,
     mute: bool,
     title: Option<String>,
@@ -712,6 +714,7 @@ fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
         }));
     args.close_on_escape &= config.window.close_on_escape;
     args.steam_app_id = config.platform.steam_app_id;
+    args.icloud.clone_from(&config.platform.icloud);
     if args.save_dir.is_none() {
         args.save_dir =
             Some(user_save_dir(&config.game.name).unwrap_or_else(|| base.join("saves")));
@@ -1733,6 +1736,18 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // Before the game's settings load. A headless run's must not depend on whose
+            // machine it ran on.
+            if let Some(icloud) = args.icloud.clone().filter(|_| !headless) {
+                app.world_mut()
+                    .insert_resource(ackee_engine::cloud_settings::CloudRules {
+                        most: icloud.most,
+                        least: icloud.least,
+                        bits: icloud.bits,
+                        together: icloud.together,
+                        local: icloud.local,
+                    });
+            }
             app.set_window(window_config(&args, format!("Ackee Player - {name}")))
                 .set_frame_limit(args.frames)
                 .add_plugin(GamePlugin {

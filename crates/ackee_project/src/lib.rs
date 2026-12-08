@@ -290,6 +290,27 @@ pub struct PlatformSection {
     /// are there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steam_app_id: Option<u32>,
+    /// `[platform.icloud]`: with one, the player's settings are kept in iCloud on iOS.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icloud: Option<IcloudSection>,
+}
+
+/// `[platform.icloud]`: the player's settings in iCloud, and how those two devices both changed
+/// are merged: the later is kept, but for these. `*` in a name stands for any one part of it
+/// between dots.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IcloudSection {
+    /// The greater value is kept.
+    pub most: Vec<String>,
+    /// The lesser value is kept.
+    pub least: Vec<String>,
+    /// Both values' bits are kept.
+    pub bits: Vec<String>,
+    /// Names starting with one of these come from one device, all together.
+    pub together: Vec<String>,
+    /// Names starting with one of these stay on the device.
+    pub local: Vec<String>,
 }
 
 impl PlatformSection {

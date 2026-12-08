@@ -225,6 +225,35 @@ one refresh each. The figures are in `docs/perf.md`.
 The budgets each reference device is held to are in `docs/perf.md`, under *Phones, tablets
 and the Mac*.
 
+## Progress in iCloud
+
+A game that keeps its progress in the player's settings can have them kept in iCloud, so the
+player finds them on their other devices and after deleting the app:
+
+```toml
+[platform.icloud]
+most = ["game.*.score"]        # the greater value is kept: `*` is any one part of a name
+least = ["game.*.time"]        # the lesser
+bits = ["game.owned"]          # both values' bits
+together = ["game.resume"]     # names starting like this come from one device
+local = ["audio"]              # names starting like this stay on the device
+```
+
+Where two devices changed a setting, the later change is kept, but for those. What is under
+`device.` and the graphics settings stay on the device. The app is signed for iCloud's key-value
+storage, which holds 1 MB, so Xcode's team must be able to add iCloud to the app's id.
+
+Settings from another device come before the game starts. They also come while it runs, once it
+says nothing in its hands would contradict them, as on a title screen:
+
+```rust
+ctx.set_global("cloud.ready", if on_title { 1.0 } else { 0.0 });
+if ctx.global("cloud.arrived") != self.arrived {
+    self.arrived = ctx.global("cloud.arrived");
+    self.load_progress(ctx);
+}
+```
+
 ## Purchases
 
 In-app purchases go through one set of calls whichever store sells them, and no store's SDK is in

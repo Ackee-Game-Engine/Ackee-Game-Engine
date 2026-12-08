@@ -5538,7 +5538,7 @@ run without the heat controller stepping the preset down.
 | Device | Sample, tier, preset | Budget | Measured |
 |---|---|---|---|
 | iPhone 14 (A15, 6 GB) | The platformer, Downlevel, Mobile Low | 16.67 ms (60 fps) | **met**: 598 frames in the last 10 s of ten minutes, nominal heat, 195 MB resident; the first frame 0.8 s after the start, and 10.8 s after the first start of a build |
-| iPad Pro 11-inch (M2, 8 GB) | The villa, Full, Mobile High | 33.3 ms (30 fps) | not yet (100A23) |
+| iPad Pro 12.9-inch (M2, 8 GB) | The villa, Full, Mobile High | 33.3 ms (30 fps) | **missed**: 62.7 ms mean, 77.7 ms p99 (2026-12-08), 1.25 GB resident; the forward pass is 33 ms of it and the lamp's shaft in the fog 7.6. It crashed before, and then took 147.5 ms at the whole screen's size |
 | MacBook Pro (Apple silicon, 8 GB) | The villa at 1080p, Full, High | 16.67 ms (60 fps) | **missed**: 41.8 ms mean, 42.6 ms p99 on an M2 (2026-12-07; 140.3 ms before the fog was fixed, below) |
 | MacBook Pro (Apple silicon, 8 GB) | Dynamic GI (Phase 13) at 1080p, its passes alone | 6 ms | **not measurable yet**; the whole frame is 33.7 ms on an M2 (2026-12-07; 57.1 ms before, below) |
 

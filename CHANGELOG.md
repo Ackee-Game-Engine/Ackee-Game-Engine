@@ -37,6 +37,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   70%, 50%), drops to 30 frames a second when it is critical or in Low Power Mode, and puts
   back what the game set once it cools. `ACKEE_THERMAL_STATE=serious` tries it without the
   heat.
+- The mobile presets draw no motion blur and no more than 2.4 million pixels, and Mobile High's
+  shadows have plain edges (Phase 100A23). A heavy scene no longer crashes as it starts on an
+  iPad: no more than two frames are with the GPU at once.
 - The third-person and top-down templates have on-screen controls on a phone or a tablet, and are
   held sideways (Phase 100A27).
 - An iPhone holds 60 frames a second where it showed 40 (Phase 100A23): a window's image is taken

@@ -77,7 +77,8 @@ pub(crate) fn start(world: &mut World) {
     let settings = preset.settings();
     renderer.set_scalability(settings.scalability);
     if !renderer.dynamic_resolution() {
-        renderer.set_render_scale(settings.render_scale);
+        let scale = settings.scale_for(renderer.size());
+        renderer.set_render_scale(scale);
     }
     if renderer.frame_rate_limit() == 0.0 {
         renderer.set_frame_rate_limit(settings.target_fps as f32);
@@ -96,6 +97,7 @@ pub(crate) fn start(world: &mut World) {
     if let Some(overrides) = world.resource_mut::<ackee_scene::GraphicsOverrides>() {
         for (name, on) in [
             ("dynamic_gi", settings.dynamic_gi),
+            ("motion_blur", settings.motion_blur),
             ("ray_traced_reflections", settings.ray_tracing),
         ] {
             if !on {

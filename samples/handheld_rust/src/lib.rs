@@ -15,7 +15,8 @@
 //! Left for another app, the game is saved by the engine to the slot `background`; started
 //! again after the system ended it, it goes on from there, and says so.
 //!
-//! Each second's line has the safe area, which way up the device is, the lifecycle, the
+//! Each second it also says how many frames it drew, and at what size, which changes as an
+//! iPad's window does. Each second's line has the safe area, which way up the device is, the lifecycle, the
 //! accelerometer (g) and the gyroscope (radians a second), and the text typed so far.
 
 use ackee::prelude::*;
@@ -26,6 +27,8 @@ use ackee::{Haptic, OrientationLock, Permission, PurchaseEvent, Sensor};
 pub struct Handheld {
     /// The whole seconds logged so far.
     second: u32,
+    /// Frames since the last line.
+    frames: u32,
     /// What the player typed while the field had focus.
     typed: String,
     /// What an input method was composing at the last frame.
@@ -99,6 +102,8 @@ impl Behaviour for Handheld {
             "handheld: started (mobile calls: {})",
             ctx.has_mobile()
         ));
+        // As many frames as the display shows: 120 a second on an iPad Pro.
+        ctx.set_graphics("frame_rate_limit", 0.0);
         // Once a run: the game the engine saved as the last run left the screen.
         static RESUMED: std::sync::Once = std::sync::Once::new();
         RESUMED.call_once(|| {
@@ -138,6 +143,7 @@ impl Behaviour for Handheld {
                 ctx.info(format_args!("handheld: {name}"));
             }
         }
+        self.frames += 1;
         let second = ctx.elapsed() as u32;
         if second <= self.second && self.second != 0 {
             return;
@@ -146,6 +152,11 @@ impl Behaviour for Handheld {
             return;
         }
         self.second = second;
+        let (width, height) = ctx.resolution();
+        ctx.info(format_args!(
+            "handheld: {} frames at {width}x{height}",
+            std::mem::take(&mut self.frames)
+        ));
         let played = ctx.global("seconds") + 1.0;
         ctx.set_global("seconds", played);
         ctx.info(format_args!("handheld: played {played} s in all"));

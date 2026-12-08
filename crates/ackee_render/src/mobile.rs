@@ -41,6 +41,9 @@ pub struct MobileSettings {
     pub tier: MobileTier,
     /// The share of the window's size the scene is drawn at before it is scaled up.
     pub render_scale: f32,
+    /// The most pixels the scene is drawn at, whatever the screen has: a 13-inch iPad's has
+    /// twice a phone's, which no share of it accounts for ([`Self::scale_for`]).
+    pub max_pixels: u32,
     /// The frame rate the preset is measured at (Phase 100A12 paces to it).
     pub target_fps: u32,
     /// Lighting is forward only on every mobile preset: the deferred pipeline's G-buffer costs
@@ -48,6 +51,8 @@ pub struct MobileSettings {
     pub deferred: bool,
     /// DDGI and voxel GI are off on mobile; scenes light from their baked GI.
     pub dynamic_gi: bool,
+    /// Motion blur is off on mobile: its passes read the whole screen several times over.
+    pub motion_blur: bool,
     /// Ray tracing (reflections, shadows, the ray scene) is off on mobile.
     pub ray_tracing: bool,
     /// Virtual geometry draws only on High, where Apple's M-class and recent Vulkan GPUs have
@@ -133,7 +138,7 @@ impl MobilePreset {
                     shadow_cascades: 3,
                     light_budget: 128,
                     fog_beams: 4,
-                    shadow_filter: 0,
+                    shadow_filter: 1,
                     texture_budget_mb: 1536,
                     particle_density: 1.0,
                 },
@@ -148,13 +153,29 @@ impl MobilePreset {
             scalability,
             tier,
             render_scale,
+            max_pixels: match self {
+                Self::Low => 1_700_000,
+                Self::Mid => 2_200_000,
+                Self::High => 2_400_000,
+            },
             target_fps,
             deferred: false,
             dynamic_gi: false,
+            motion_blur: false,
             ray_tracing: false,
             virtual_geometry,
             lights_2d,
         }
+    }
+}
+
+impl MobileSettings {
+    /// The share of a window of `size` the scene is drawn at: [`Self::render_scale`], or less
+    /// where that is more than [`Self::max_pixels`].
+    pub fn scale_for(&self, size: (u32, u32)) -> f32 {
+        let pixels = (f64::from(size.0) * f64::from(size.1)).max(1.0);
+        let most = (f64::from(self.max_pixels) / pixels).sqrt() as f32;
+        self.render_scale.min(most)
     }
 }
 
@@ -242,6 +263,21 @@ mod tests {
 
     /// The recorded table of each preset's settings: a change to a preset is a change here.
     #[test]
+    fn a_big_screen_is_drawn_at_no_more_than_the_presets_pixels() {
+        let mid = MobilePreset::Mid.settings();
+        // An iPhone 14's screen is within it, at the preset's own share.
+        assert_eq!(mid.scale_for((1170, 2532)), mid.render_scale);
+        // A 12.9-inch iPad Pro's is not.
+        let high = MobilePreset::High.settings();
+        let scale = high.scale_for((2732, 2048));
+        let drawn = (2732.0 * scale) * (2048.0 * scale);
+        assert!(
+            (drawn / high.max_pixels as f32 - 1.0).abs() < 0.01,
+            "{drawn}"
+        );
+    }
+
+    #[test]
     fn each_preset_has_its_recorded_settings() {
         let table: Vec<_> = MobilePreset::ALL
             .iter()
@@ -281,7 +317,7 @@ mod tests {
                 "mobile_mid Full scale 0.85 60 fps | tex 1 mesh 1 lod 0.75 foliage 0.6/0.75 \
                  shadow 1024 50m x2 filter 1 lights 64 beams 2 particles 0.6 budget 768 MB | vg false 2d 16",
                 "mobile_high Full scale 1 30 fps | tex 1 mesh 0 lod 1 foliage 0.85/1 \
-                 shadow 2048 80m x3 filter 0 lights 128 beams 4 particles 1 budget 1536 MB | vg true 2d 32",
+                 shadow 2048 80m x3 filter 1 lights 128 beams 4 particles 1 budget 1536 MB | vg true 2d 32",
             ]
         );
     }

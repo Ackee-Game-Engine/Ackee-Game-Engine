@@ -145,7 +145,8 @@ player left loads that slot when it starts. Audio stops for a call and comes bac
 
 A phone draws with one of three presets, Mobile Low, Mid and High, each a full set of
 [scalability](scalability.md) values: forward lighting only, baked GI rather than dynamic,
-no ray tracing, smaller shadows, and virtual geometry only on High. GLES 3 phones draw with the
+no ray tracing or motion blur, smaller shadows with plain edges, and virtual geometry only on
+High. Each draws at a share of the screen, and at no more than 1.7, 2.2 or 2.4 million pixels. GLES 3 phones draw with the
 Downlevel tier, and every Apple GPU with the Full tier. Which preset a device should start on
 is in `content/devices.ron`, rules matched against the GPU's name and the device's memory, which
 a game can put rules of its own in front of. A game's rules are a `devices.ron` at

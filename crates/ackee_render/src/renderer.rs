@@ -3371,17 +3371,23 @@ impl CopySchedule {
 /// the queue short; what is drawn does not change.
 const OFFSCREEN_IN_FLIGHT: usize = 3;
 
+/// The same for a window on an iPhone or an iPad, whose drawables do not hold a scene with as
+/// many passes as the villa's to few enough: it ran out in its first frames too, on an iPad Pro.
+const WINDOW_IN_FLIGHT: usize = 1;
+
 impl RenderFrame {
     /// Waits, after an offscreen frame's last submit, for the frame [`OFFSCREEN_IN_FLIGHT`]
     /// frames before it to finish on the GPU.
     fn bound_offscreen_frames(&mut self) {
-        if matches!(self.target, Target::Surface { .. }) {
-            return;
-        }
+        let most = match matches!(self.target, Target::Surface { .. }) {
+            true if cfg!(target_os = "ios") => WINDOW_IN_FLIGHT,
+            true => return,
+            false => OFFSCREEN_IN_FLIGHT,
+        };
         // An empty submit's index is reached once everything submitted before it has run.
         let index = self.queue.submit(std::iter::empty());
         self.offscreen_frames.push_back(index);
-        while self.offscreen_frames.len() > OFFSCREEN_IN_FLIGHT {
+        while self.offscreen_frames.len() > most {
             let Some(oldest) = self.offscreen_frames.pop_front() else {
                 break;
             };

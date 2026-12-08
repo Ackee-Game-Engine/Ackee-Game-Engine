@@ -44,6 +44,19 @@ pub(crate) struct Baseline {
     pub frame_rate_limit: f32,
 }
 
+impl Baseline {
+    /// Takes what the game has set since `was` was: a render scale or a frame rate limit that is
+    /// no longer what heat left there.
+    fn adopt(&mut self, was: Applied, render_scale: f32, frame_rate_limit: f32) {
+        if !self.dynamic_resolution && (render_scale - was.render_scale).abs() > 1e-4 {
+            self.render_scale = render_scale;
+        }
+        if frame_rate_limit != was.frame_rate_limit {
+            self.frame_rate_limit = frame_rate_limit;
+        }
+    }
+}
+
 /// What the renderer should draw with for some advice.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Applied {
@@ -118,6 +131,8 @@ pub(crate) struct HeatControl {
     since_poll: f64,
     /// Set while anything is stepped down: what to put back.
     baseline: Option<Baseline>,
+    /// What was last set from it, to tell what the game has set since.
+    set: Option<Applied>,
     /// The state and battery saver last logged.
     shown: (ThermalState, bool),
     /// On a phone or tablet, the preset in force, which heat steps down (Phase 100A12).
@@ -133,6 +148,7 @@ impl Default for HeatControl {
             last: None,
             since_poll: POLL_SECONDS,
             baseline: None,
+            set: None,
             shown: (ThermalState::Nominal, false),
             preset: None,
             scalability: None,
@@ -218,9 +234,15 @@ impl HeatControl {
             // Cool again: what the window asked for comes back.
             (false, Some(base)) => {
                 self.baseline = None;
+                self.set = None;
                 set(renderer, base, base_applied(base));
             }
             (true, base) => {
+                // A game sets its own scale and limit as it loads, which on a device that started
+                // warm is after the first step down: those are what it steps down from.
+                if let (Some(base), Some(was)) = (self.baseline.as_mut(), self.set) {
+                    base.adopt(was, renderer.render_scale(), renderer.frame_rate_limit());
+                }
                 let base = *self
                     .baseline
                     .get_or_insert(base.unwrap_or_else(|| Baseline {
@@ -229,7 +251,9 @@ impl HeatControl {
                         render_scale: renderer.render_scale(),
                         frame_rate_limit: renderer.frame_rate_limit(),
                     }));
-                set(renderer, base, applied(step, base));
+                let now = applied(step, base);
+                self.set = Some(now);
+                set(renderer, base, now);
             }
         }
     }
@@ -279,6 +303,28 @@ mod tests {
             render_scale: 1.0,
             frame_rate_limit,
         }
+    }
+
+    #[test]
+    fn a_game_s_own_scale_is_stepped_down_from_when_it_comes_late() {
+        let mut base = Baseline {
+            dynamic_resolution: false,
+            dynamic: DynamicResolution::default(),
+            render_scale: 0.75,
+            frame_rate_limit: 0.0,
+        };
+        let step = Step {
+            max_scale: 0.7,
+            fps: None,
+        };
+        let was = applied(step, base);
+        // Left alone, it stays.
+        base.adopt(was, was.render_scale, was.frame_rate_limit);
+        assert_eq!(base.render_scale, 0.75);
+        base.adopt(was, 0.5, 60.0);
+        let now = applied(step, base);
+        assert!((now.render_scale - 0.35).abs() < 1e-5);
+        assert_eq!(now.frame_rate_limit, 60.0);
     }
 
     #[test]

@@ -69,8 +69,8 @@ pub fn pack_file_name(project: &Project) -> String {
 }
 
 /// The asset directory (the startup scene's directory), the scene and the input map.
-struct GameFiles {
-    root: PathBuf,
+pub(crate) struct GameFiles {
+    pub(crate) root: PathBuf,
     scene: PathBuf,
     input: Option<PathBuf>,
 }
@@ -91,7 +91,7 @@ pub fn game_file_names(project: &Project) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn game_files(project: &Project) -> Result<GameFiles, String> {
+pub(crate) fn game_files(project: &Project) -> Result<GameFiles, String> {
     let scene = project.scene_path().ok_or_else(|| {
         format!(
             "`{}` has no [game] scene; only scene-based games can be cooked and packaged",
@@ -149,6 +149,7 @@ fn cook_options(project: &Project, files: &GameFiles) -> CookOptions {
         input: files.input.clone(),
         compress_textures: project.manifest.cook.compress_textures,
         small_textures: project.manifest.cook.small_textures,
+        textures_for_phones: false,
         quantize_meshes: project.manifest.cook.quantize_meshes,
         compress_animations: project.manifest.cook.compress_animations,
         cache: Some(cook_cache(project)),
@@ -391,6 +392,58 @@ pub(crate) fn prepare_and_cook(
     let pack = out.join(pack_file_name(project));
     cook_to_file(&cook_options(project, &files), &pack)?;
     Ok((pack, scene, input))
+}
+
+/// The game an iOS app carries (Phase 100A5): the pack, the notices and a game file that names
+/// the module linked into the player, in `out`. Returns the cook's summary.
+pub(crate) fn package_ios_game(
+    project: &Project,
+    out: &Path,
+    build_id: &str,
+) -> Result<String, String> {
+    let files = game_files(project)?;
+    let splash = splash_in_pack(project, &files)?;
+    let scene = relative_to(&files.scene, &files.root).expect("the scene is in its directory");
+    let input = files
+        .input
+        .as_deref()
+        .map(|input| {
+            relative_to(input, &files.root).ok_or_else(|| {
+                format!(
+                    "the input map `{}` must be in the scene's directory `{}` to be packaged",
+                    input.display(),
+                    files.root.display()
+                )
+            })
+        })
+        .transpose()?;
+    prepare_output(out)?;
+    let pack = out.join(pack_file_name(project));
+    // iPhones and iPads read ASTC, not the desktop's BC (Phase 100A11).
+    let options = CookOptions {
+        textures_for_phones: true,
+        ..cook_options(project, &files)
+    };
+    let report = summary(&cook_to_file(&options, &pack)?, &pack);
+    write_notices(out)?;
+    let graphs = copy_graph_modules(project, out)?;
+    let config = game_file(
+        project,
+        GameParts {
+            modules: Vec::new(),
+            linked: vec![project.manifest.project.name.clone()],
+            graphs,
+            packs: Vec::new(),
+            scene,
+            input,
+            splash,
+            build_id: Some(build_id.to_owned()),
+        },
+    );
+    let config_path = out.join(GAME_FILE);
+    std::fs::write(&config_path, config.to_toml())
+        .map_err(|e| format!("cannot write `{}`: {e}", config_path.display()))?;
+    Ok(report)
 }
 
 /// Writes the licences of what a package contains that is not Ackee's own.

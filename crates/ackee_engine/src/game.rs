@@ -121,6 +121,7 @@ impl Plugin for GamePlugin {
                 ),
                 Err(error) => ackee_core::log::error!(%error, "failed to load the startup scene"),
             }
+            warm_level_pipelines(world, &scene_path);
         });
         add_game_systems(app.schedule_mut(), self.hot_reload);
         if self.hot_reload {
@@ -313,6 +314,9 @@ pub mod labels {
     pub const OPACITY_MICROMAPS: &str = "opacity micromaps";
     /// Post-update: the engine's consent prompt, over whatever the game drew (Phase 29e).
     pub const PRIVACY_PROMPT: &str = "privacy prompt";
+    /// Post-update: the input map's on-screen controls (Phase 100A15), over what gameplay drew
+    /// and under the engine's prompts.
+    pub const TOUCH_CONTROLS: &str = "touch controls";
     /// Post-update, after [`NAVIGATION`]: queues the navigation mesh's debug lines.
     pub const NAVIGATION_DEBUG: &str = "navigation debug";
     /// Post-update, after transforms: blends the render volumes the camera is inside.
@@ -395,6 +399,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         })
         .label(OPACITY_MICROMAPS)
         .resource_mut::<Renderer>(),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::touch_controls::touch_controls_system)
+            .label(TOUCH_CONTROLS)
+            .before(PRIVACY_PROMPT),
     );
     schedule.add_system(
         Stage::PostUpdate,
@@ -1521,6 +1531,8 @@ impl GamePlugin {
             }
         }
         world.insert_resource(map);
+        // Its on-screen controls, for a touch device (Phase 100A15).
+        crate::touch_controls::install(world);
         crate::character_api::ensure_script_host(world);
     }
 }
@@ -1539,7 +1551,20 @@ pub fn apply_input_replay(world: &mut World) {
             if let (None, Some((width, height))) = (input.window_size(), rendered) {
                 input.set_window_size(ackee_core::math::Vec2::new(width as f32, height as f32));
             }
+            // Nor does a simulation, which renders nothing: the size a replay is written for.
+            if input.window_size().is_none() && !replay.0.touches.is_empty() {
+                input.set_window_size(ackee_core::math::Vec2::new(1280.0, 720.0));
+            }
             replay.0.apply(frame, input);
+        }
+        // The frame's fingers, now that they are down: on the on-screen controls, where the
+        // screen puts them, and as gestures (Phase 100A14).
+        crate::touch_controls::lay_out(world);
+        let delta = world
+            .resource::<Time>()
+            .map_or(0.0, |t| t.delta().as_secs_f64());
+        if let Some(input) = world.resource_mut::<Input>() {
+            input.advance_touch(delta);
         }
         // A replay presses what the player pressed: with the bindings it was recorded with, and
         // the map's own where it was recorded with none.
@@ -1816,8 +1841,13 @@ pub fn resolve_ui_icons(world: &mut World) {
             ),
             ackee_platform::InputDevice::KeyboardMouse => !matches!(
                 b,
-                ackee_platform::Binding::PadButton(_) | ackee_platform::Binding::PadAxis { .. }
+                ackee_platform::Binding::PadButton(_)
+                    | ackee_platform::Binding::PadAxis { .. }
+                    | ackee_platform::Binding::Gesture(_)
             ),
+            ackee_platform::InputDevice::Touch => {
+                matches!(b, ackee_platform::Binding::Gesture(_))
+            }
         };
         let binding = bindings.iter().find(on_device).or(bindings.first())?;
         Some(ackee_scene::rich_text::glyph_for(&binding.name()))
@@ -2146,6 +2176,28 @@ fn apply_privacy(settings: &ackee_scene::PlayerSettings) {
     ackee_report::set_telemetry_consent(ackee_report::Consent::from_setting(telemetry));
 }
 
+/// The save slot a phone's or tablet's game is kept in as it leaves the screen (Phase 100A7):
+/// a game that iOS ended in the background loads it to go on where the player was.
+pub const BACKGROUND_SLOT: &str = "background";
+
+/// Writes everything the system ending the app now would lose: the game in
+/// [`BACKGROUND_SLOT`], the player's settings, and saves still being written.
+pub fn save_for_background(world: &mut World) {
+    let Some(assets) = world.resource::<GameAssets>().cloned() else {
+        return;
+    };
+    save_player_settings(world, &assets);
+    let path = assets.save_path(BACKGROUND_SLOT);
+    let version = world
+        .resource::<SaveSettings>()
+        .map_or(0, |settings| settings.version);
+    match ackee_scene::save_slot::write(&path, &capture_scene(world), version) {
+        Ok(()) => ackee_core::log::info!(path = %path.display(), "saved for the background"),
+        Err(error) => ackee_core::log::error!(%error, "cannot save for the background"),
+    }
+    crate::typed_saves::flush_typed_saves(world);
+}
+
 /// Writes the player settings if gameplay changed them this frame.
 fn save_player_settings(world: &mut World, assets: &GameAssets) {
     let Some(settings) = world
@@ -2311,6 +2363,7 @@ pub fn process_requests(world: &mut World) {
         let path = assets.root.join(path);
         if path.is_file() {
             note_scene(&path, &assets.root);
+            warm_level_pipelines(world, &path);
             assets.scene = path;
             if let Some(kept) = world.resource_mut::<GameAssets>() {
                 kept.scene = assets.scene.clone();
@@ -2413,6 +2466,44 @@ fn scene_label(scene: &Path, asset_root: &Path) -> String {
 /// Tells a crash report which scene is being played.
 fn note_scene(scene: &Path, asset_root: &Path) {
     ackee_report::set_scene(Some(&scene_label(scene, asset_root)));
+}
+
+/// Builds the pipelines the level's last test run recorded (`<scene>.pipelines.ron`, Phase
+/// 100A13) before it plays, so its first frames compile none, and starts counting the ones a
+/// frame still has to build from here.
+pub fn warm_level_pipelines(world: &mut World, scene: &Path) {
+    let Some(renderer) = world.resource_mut::<ackee_render::Renderer>() else {
+        return;
+    };
+    let list = ackee_render::PipelineWarmList::path_for_scene(scene);
+    if ackee_vfs::is_file(&list) {
+        match ackee_render::PipelineWarmList::load(&list) {
+            Ok(list) => {
+                let built = renderer.warm_pipelines(&list);
+                ackee_core::log::info!(built, "warmed the level's pipelines");
+            }
+            Err(error) => ackee_core::log::warn!(%error, "the level's pipeline list is unreadable"),
+        }
+    }
+    renderer.mark_loaded();
+}
+
+/// Adds what this run's renderer built on demand to the level's pipeline list
+/// (`<scene>.pipelines.ron`), which the next run warms at load (`--record-pipelines`).
+/// Returns the file and how many pipelines frames built after the level loaded.
+pub fn record_level_pipelines(world: &World, scene: &Path) -> Result<(PathBuf, u32), String> {
+    let renderer = world
+        .resource::<ackee_render::Renderer>()
+        .ok_or("no renderer to record pipelines from")?;
+    let path = ackee_render::PipelineWarmList::path_for_scene(scene);
+    let mut list = if path.is_file() {
+        ackee_render::PipelineWarmList::load(&path)?
+    } else {
+        ackee_render::PipelineWarmList::default()
+    };
+    list.merge(&renderer.pipeline_warm_list());
+    list.save(&path)?;
+    Ok((path, renderer.pipelines_built_since_load()))
 }
 
 /// Loads a scene file (resolving prefabs relative to it) and spawns it.
@@ -4999,7 +5090,7 @@ impl RenderAssetCache {
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    ackee_vfs::modified(path)
 }
 
 /// State of the asset watchers (see [`reload_changed_scene`] and

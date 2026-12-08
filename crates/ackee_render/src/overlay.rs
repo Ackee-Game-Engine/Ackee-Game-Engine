@@ -6,6 +6,7 @@
 //! texture first ([`Lights2dGpu`]), and the sprites' fragments add up the lights that reach
 //! them through those masks, softened, and as their normal maps face them.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -1069,7 +1070,7 @@ impl Lights2dGpu {
     /// Draws each shadowed light's mask into its layer, cleared first.
     pub(crate) fn encode_masks(&self, encoder: &mut wgpu::CommandEncoder) {
         for (layer, triangles) in self.mask_draws.iter().enumerate() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee 2D light mask"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.mask_views[layer],

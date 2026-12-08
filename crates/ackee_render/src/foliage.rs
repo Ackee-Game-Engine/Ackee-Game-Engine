@@ -684,7 +684,8 @@ impl FoliageGpu {
                     layout: Some(&layout),
                     module: &cull_shader,
                     entry_point: Some(entry),
-                    compilation_options: Default::default(),
+                    // Each writes its workgroup memory whole before it reads it.
+                    compilation_options: crate::shader::unzeroed_workgroup_memory(),
                     cache: inputs.cache,
                 })
             };

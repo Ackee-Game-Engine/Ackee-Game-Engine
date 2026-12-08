@@ -715,6 +715,13 @@ impl AxisBinding {
         let analog: f32 = input.active_pad_state().map_or(0.0, |pad| {
             self.analog.iter().map(|a| pad.axis(a.axis) * a.scale).sum()
         });
+        // The on-screen controls' sticks move it as a pad's do.
+        let touch: f32 = self
+            .analog
+            .iter()
+            .map(|a| input.touch_pad().axis(a.axis) * a.scale)
+            .sum();
+        let analog = analog + touch;
         (digital + analog).clamp(-1.0, 1.0)
     }
 }

@@ -46,7 +46,11 @@ fn resolve(world: &World, path: &str) -> PathBuf {
 /// What is seen of a file now: its length and modification time; `None` when it is not there.
 fn stamp(path: &std::path::Path) -> Option<(u64, u128)> {
     if ackee_vfs::is_packed(path) {
-        return ackee_vfs::size(path).ok().map(|size| (size, 0));
+        // A pack's files never change; the live link's do.
+        let modified = ackee_vfs::modified(path)
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        return ackee_vfs::size(path).ok().map(|size| (size, modified));
     }
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     let modified = meta

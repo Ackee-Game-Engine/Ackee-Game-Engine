@@ -8,6 +8,7 @@
 //! the weather and hands it over as the [`SkyEvents`] resource; without it, nothing is drawn
 //! and the frame is the frame it was.
 
+use crate::graph::BeginPass as _;
 use ackee_core::math::{Mat4, Vec3};
 use bytemuck::{Pod, Zeroable};
 
@@ -304,7 +305,7 @@ impl SkyEventsRenderer {
             ],
         });
         if events.sky() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee sky events"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: color,
@@ -329,7 +330,7 @@ impl SkyEventsRenderer {
             pass.draw(0..3, 0..1);
         }
         if events.lens_drops > 0.0 {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee lens drops"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: color,

@@ -60,6 +60,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppForecaster",
             "probe_cpp20.CppGamer",
             "probe_cpp20.CppGroundskeeper",
+            "probe_cpp20.CppHandheld",
             "probe_cpp20.CppHeard",
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppLayouts",
@@ -134,6 +135,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppForecaster",
             "probe_cpp23.CppGamer",
             "probe_cpp23.CppGroundskeeper",
+            "probe_cpp23.CppHandheld",
             "probe_cpp23.CppHeard",
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppLayouts",
@@ -431,6 +433,40 @@ fn cpp_timekeeping_from_gameplay_code() {
         assert_eq!(cpp.scale.to_bits(), rust.scale.to_bits(), "{target}");
         assert_eq!(cpp.requests, rust.requests, "{target}");
         for ((name, a), (_, b)) in cpp.properties.iter().zip(&rust.properties) {
+            match (a, b) {
+                (PropertyValue::F32(a), PropertyValue::F32(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{target}.{name}")
+                }
+                _ => assert_eq!(a, b, "{target}.{name}"),
+            }
+        }
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.54: touch and the phone as a platform from C++ gameplay code, through the check the
+/// Rust probe runs, and every number the two report the same to the bit.
+#[test]
+fn cpp_touch_and_the_phone_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let rust = {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
+        let run = common::check_handheld(&mut host, &mut world, "probe_rust.Handheld");
+        host.unload_all(&mut world);
+        run
+    };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let cpp = common::check_handheld(&mut host, &mut world, &format!("{target}.CppHandheld"));
+        common::check_shopper(&mut host, &mut world, &format!("{target}.CppShopper"));
+        assert_eq!(cpp.len(), rust.len(), "{target}");
+        for ((name, a), (_, b)) in cpp.iter().zip(&rust) {
             match (a, b) {
                 (PropertyValue::F32(a), PropertyValue::F32(b)) => {
                     assert_eq!(a.to_bits(), b.to_bits(), "{target}.{name}")

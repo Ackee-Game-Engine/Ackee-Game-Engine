@@ -87,6 +87,15 @@ fn samples_simulate_identically_in_every_language() {
                 "{name}: the sliding crate's velocity is not zero: {report}"
             );
         }
+        // Two languages that both ignored the fingers would agree too (Phase 100A14).
+        if sample.name == "platformer_touch" {
+            for (name, report) in &reports {
+                assert!(
+                    report.contains("\"coins\": 11"),
+                    "{name}: the touches play the level: {report}"
+                );
+            }
+        }
         if sample.name == "demo_opening"
             && let Some((name, report)) = reports.first()
         {

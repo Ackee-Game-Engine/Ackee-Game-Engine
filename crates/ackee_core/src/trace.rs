@@ -31,8 +31,9 @@ use crate::profile::{self, FrameRecord, GPU_THREAD, ScopeRecord};
 
 /// The file's first bytes.
 pub const MAGIC: &[u8; 8] = b"ACKTRACE";
-/// The format version this build writes and the highest it reads.
-pub const VERSION: u16 = 1;
+/// The format version this build writes and the highest it reads. Version 2 added counters
+/// (Phase 100A22); a version 1 file reads as one without any.
+pub const VERSION: u16 = 2;
 /// The extension trace files use.
 pub const EXTENSION: &str = "ackt";
 
@@ -47,6 +48,16 @@ pub struct MemorySample {
     pub live_allocations: i64,
     /// Allocations counted under it since the run began.
     pub allocations: u64,
+}
+
+/// A number the engine follows over a run that is not a scope or a memory tag (Phase 100A22):
+/// the device's heat, Low Power Mode, battery and memory footprint. Each is a whole number in
+/// the unit its name ends with (`device.footprint_bytes`, `device.battery_permille`), taken
+/// when it changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterSample {
+    pub name: String,
+    pub value: i64,
 }
 
 /// One file read through the VFS.
@@ -88,6 +99,8 @@ pub struct TraceFrame {
     pub memory: Vec<MemorySample>,
     pub loads: Vec<AssetLoad>,
     pub net: Vec<NetMessage>,
+    /// Counters that changed since the frame before (version 2).
+    pub counters: Vec<CounterSample>,
 }
 
 impl TraceFrame {
@@ -98,6 +111,7 @@ impl TraceFrame {
             memory: Vec::new(),
             loads: Vec::new(),
             net: Vec::new(),
+            counters: Vec::new(),
         }
     }
 }
@@ -131,6 +145,7 @@ mod tag {
     pub const MEMORY: u8 = 0x13;
     pub const LOAD: u8 = 0x14;
     pub const NET: u8 = 0x15;
+    pub const COUNTER: u8 = 0x16;
 }
 
 fn nanos(duration: Duration) -> i64 {
@@ -300,6 +315,12 @@ impl Capture {
                 w.signed(nanos(message.time) - start);
                 w.varint(u64::from(message.bytes));
             }
+            for counter in &frame.counters {
+                let name = w.string(&counter.name);
+                w.byte(tag::COUNTER);
+                w.varint(name);
+                w.signed(counter.value);
+            }
         }
         w.byte(tag::END);
         w.out
@@ -359,7 +380,7 @@ impl Capture {
                         scopes: Vec::new(),
                     }));
                 }
-                tag::SCOPE | tag::GPU | tag::MEMORY | tag::LOAD | tag::NET => {
+                tag::SCOPE | tag::GPU | tag::MEMORY | tag::LOAD | tag::NET | tag::COUNTER => {
                     let frame =
                         frame.ok_or_else(|| DecodeError("a record before any frame".into()))?;
                     match record {
@@ -413,6 +434,11 @@ impl Capture {
                                 bytes,
                                 ok,
                             });
+                        }
+                        tag::COUNTER => {
+                            let name = r.string_ref()?;
+                            let value = r.signed()?;
+                            frame.counters.push(CounterSample { name, value });
                         }
                         _ => {
                             let direction = match r.byte()? {
@@ -718,6 +744,9 @@ struct Recorder {
     net: Vec<NetMessage>,
     /// The last figures each memory tag was sampled at.
     memory: HashMap<&'static str, (i64, i64, u64)>,
+    /// Counters that changed since the last frame taken, and each one's last value.
+    counters: Vec<CounterSample>,
+    counter_values: HashMap<String, i64>,
     hitch: Option<Hitch>,
     /// Hitches end their window here: a later one before it is in the same file.
     hitch_until: Duration,
@@ -735,6 +764,8 @@ fn recorder() -> MutexGuard<'static, Recorder> {
                 loads: Vec::new(),
                 net: Vec::new(),
                 memory: HashMap::new(),
+                counters: Vec::new(),
+                counter_values: HashMap::new(),
                 hitch: None,
                 hitch_until: Duration::ZERO,
                 saved: Vec::new(),
@@ -754,6 +785,8 @@ pub fn set_recording(on: bool) {
         recorder.loads.clear();
         recorder.net.clear();
         recorder.memory.clear();
+        recorder.counters.clear();
+        recorder.counter_values.clear();
         drop(recorder);
         profile::set_enabled(true);
         profile::restart_trace_feed();
@@ -799,6 +832,24 @@ pub fn asset_load(path: &Path, start: Duration, bytes: u64, ok: bool) {
     recorder().loads.push(load);
 }
 
+/// Records a counter's value (Phase 100A22), filed under the next frame taken if it changed.
+/// While recording is off it costs one atomic load.
+pub fn counter(name: &str, value: i64) {
+    if !is_recording() {
+        return;
+    }
+    let mut recorder = recorder();
+    if recorder.counter_values.get(name) == Some(&value) {
+        return;
+    }
+    recorder.counter_values.insert(name.to_owned(), value);
+    recorder.counters.retain(|pending| pending.name != name);
+    recorder.counters.push(CounterSample {
+        name: name.to_owned(),
+        value,
+    });
+}
+
 /// Records a network message sent or received now.
 pub fn net_message(direction: Direction, peer: u64, channel: u8, bytes: usize) {
     if !is_recording() {
@@ -825,6 +876,7 @@ pub(crate) fn ingest(frame: FrameRecord) {
     let mut traced = TraceFrame::new(frame);
     traced.loads = std::mem::take(&mut recorder.loads);
     traced.net = std::mem::take(&mut recorder.net);
+    traced.counters = std::mem::take(&mut recorder.counters);
     if let Some(report) = memory {
         for tag in report.tags {
             let figures = (tag.live_bytes, tag.live_allocations, tag.allocations);
@@ -886,7 +938,24 @@ fn trim(recorder: &mut Recorder) {
         .front()
         .is_some_and(|oldest| oldest.frame.start + window < end)
     {
-        recorder.frames.pop_front();
+        let Some(dropped) = recorder.frames.pop_front() else {
+            break;
+        };
+        carry_counters(dropped.counters, recorder.frames.front_mut());
+    }
+}
+
+/// A counter is filed when it changes, so the frame it changed in may leave the window while
+/// its value still holds: the oldest frame kept takes the dropped frame's counters it has no
+/// newer value of, and a trace of the last seconds still says what each counter was.
+fn carry_counters(dropped: Vec<CounterSample>, oldest: Option<&mut TraceFrame>) {
+    let Some(oldest) = oldest else {
+        return;
+    };
+    for counter in dropped {
+        if !oldest.counters.iter().any(|kept| kept.name == counter.name) {
+            oldest.counters.insert(0, counter);
+        }
     }
 }
 
@@ -1003,6 +1072,18 @@ pub fn chrome_trace_json(capture: &Capture) -> String {
                 ),
             );
         }
+        for counter in &frame.counters {
+            push(
+                &mut out,
+                format!(
+                    "{{\"name\":\"{}\",\"cat\":\"device\",\"ph\":\"C\",\"pid\":1,\"ts\":{},\
+                     \"args\":{{\"value\":{}}}}}",
+                    profile::escape(&counter.name),
+                    frame.frame.start.as_micros(),
+                    counter.value
+                ),
+            );
+        }
     }
     out.push_str(closing);
     out
@@ -1023,6 +1104,50 @@ pub fn describe(capture: &Capture) -> String {
     let messages: usize = capture.frames.iter().map(|f| f.net.len()).sum();
     let _ = write!(text, "; {loads} asset loads, {messages} network messages");
     text
+}
+
+/// A counter's range over a capture in words, in the unit its name ends with: megabytes for
+/// `_bytes`, a percentage for `_permille`, Apple's names for `thermal_state`.
+pub fn describe_counter(name: &str, (low, high, last): (i64, i64, i64)) -> String {
+    let value = |v: i64| -> String {
+        if name.ends_with("_bytes") {
+            format!("{:.0} MB", v as f64 / f64::from(1u32 << 20))
+        } else if name.ends_with("_permille") {
+            format!("{:.1}%", v as f64 / 10.0)
+        } else if name.ends_with("thermal_state") {
+            ["nominal", "fair", "serious", "critical"]
+                .get(v as usize)
+                .map_or_else(|| v.to_string(), |s| (*s).to_owned())
+        } else {
+            v.to_string()
+        }
+    };
+    if low == high {
+        format!("{name}: {}", value(last))
+    } else {
+        format!(
+            "{name}: {} to {} (last {})",
+            value(low),
+            value(high),
+            value(last)
+        )
+    }
+}
+
+/// Each counter in a capture, by name: its lowest, highest and last value.
+pub fn counter_ranges(capture: &Capture) -> BTreeMap<String, (i64, i64, i64)> {
+    let mut ranges: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
+    for counter in capture.frames.iter().flat_map(|frame| &frame.counters) {
+        ranges
+            .entry(counter.name.clone())
+            .and_modify(|(low, high, last)| {
+                *low = (*low).min(counter.value);
+                *high = (*high).max(counter.value);
+                *last = counter.value;
+            })
+            .or_insert((counter.value, counter.value, counter.value));
+    }
+    ranges
 }
 
 #[cfg(test)]
@@ -1075,6 +1200,10 @@ mod tests {
                 time: Duration::from_micros(start_us + 1),
                 bytes: 1200,
             });
+            traced.counters.push(CounterSample {
+                name: "device.thermal_state".into(),
+                value: (index % 4) as i64,
+            });
             traced
         };
         Capture {
@@ -1106,6 +1235,68 @@ mod tests {
         capture.save(&path).unwrap();
         assert_eq!(Capture::load(&path).unwrap(), capture);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_one_file_reads_as_one_without_counters() {
+        let mut capture = sample();
+        for frame in &mut capture.frames {
+            frame.counters.clear();
+        }
+        let mut bytes = capture.encode();
+        bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(Capture::decode(&bytes).unwrap(), capture);
+        // And a file newer than this build is refused by its version.
+        bytes[8..10].copy_from_slice(&(VERSION + 1).to_le_bytes());
+        assert!(Capture::decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn counters_are_kept_when_they_change_and_described() {
+        let ranges = counter_ranges(&sample());
+        assert_eq!(ranges["device.thermal_state"], (2, 3, 3));
+        assert_eq!(
+            describe_counter("device.thermal_state", ranges["device.thermal_state"]),
+            "device.thermal_state: serious to critical (last critical)"
+        );
+        assert_eq!(
+            describe_counter("device.footprint_bytes", (300 << 20, 512 << 20, 400 << 20)),
+            "device.footprint_bytes: 300 MB to 512 MB (last 400 MB)"
+        );
+        assert_eq!(
+            describe_counter("device.battery_permille", (734, 734, 734)),
+            "device.battery_permille: 73.4%"
+        );
+        let json = chrome_trace_json(&sample());
+        assert!(json.contains("\"name\":\"device.thermal_state\",\"cat\":\"device\",\"ph\":\"C\""));
+    }
+
+    #[test]
+    fn a_counter_that_changed_before_the_window_is_still_in_it() {
+        let mut capture = sample();
+        let dropped = std::mem::take(&mut capture.frames[0].counters);
+        let mut kept = capture.frames.remove(1);
+        kept.counters.clear();
+        kept.counters.push(CounterSample {
+            name: "device.footprint_bytes".into(),
+            value: 7,
+        });
+        let mut older = dropped.clone();
+        older.push(CounterSample {
+            name: "device.footprint_bytes".into(),
+            value: 5,
+        });
+        carry_counters(older, Some(&mut kept));
+        // The dropped thermal state is carried; the footprint keeps the newer value.
+        assert_eq!(kept.counters[0], dropped[0]);
+        assert_eq!(
+            kept.counters
+                .iter()
+                .filter(|c| c.name == "device.footprint_bytes")
+                .map(|c| c.value)
+                .collect::<Vec<_>>(),
+            [7]
+        );
     }
 
     #[test]

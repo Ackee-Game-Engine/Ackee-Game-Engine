@@ -69,7 +69,13 @@ scrolls by `mouse_wheel().y * line_height` feels right with either.
 
 Pads are read through [gilrs](https://gitlab.com/gilrs-project/gilrs): on Windows through
 Windows.Gaming.Input, which sees Xbox pads, anything XInput and most other USB and Bluetooth pads;
-on Linux through evdev. Pads can come and go while the game runs; up to eight are tracked.
+on Linux through evdev. On a Mac, an iPhone and an iPad, Apple's GameController framework reads
+the pads Apple supports (DualSense and DualShock 4, Xbox, Switch Pro and MFi pads), with their
+rumble, adaptive triggers, haptics and motion; on a Mac, gilrs reads any other pad through IOKit.
+Pads can come and go while the game runs; up to eight are tracked.
+
+`cargo run -p ackee_platform --example pads` reads this machine's pads for a few seconds and
+prints what the engine sees of them, a quick check that a pad is recognised.
 
 Every pad has one layout, named by **position**:
 
@@ -189,6 +195,127 @@ Pads are not read while the window is in the background (what they held is relea
 are), nor while a recorded replay plays, so a pad on the desk cannot change a replay. In the
 editor a pad reaches the game while it plays and its view has focus, as the keyboard does.
 
+## Touch
+
+On a phone, a tablet or a touchscreen, `Input::touches()` holds the fingers down (their
+position, where they touched down and, where the screen measures it, their pressure) and the
+gestures recognized this frame: tap, double tap, long press, swipe, pinch and rotate. Gestures
+are timed by the engine's frame clock, so a replay recognizes the same ones.
+
+A game written for a pad plays by touch through its own input map, two ways:
+
+- **Gestures as bindings.** `Gesture(Tap)`, `Gesture(DoubleTap)`, `Gesture(LongPress)`,
+  `Gesture(SwipeLeft)` (and `Right`, `Up`, `Down`), `Gesture(Pinch)` and `Gesture(Rotate)`
+  press an action on the frame the gesture is recognized:
+
+  ```ron
+  "Jump": [Key(Space), PadButton(South), Gesture(Tap)],
+  "Dodge": [PadButton(East), Gesture(SwipeLeft), Gesture(SwipeRight)],
+  ```
+
+- **On-screen controls.** The map's `touch_controls` declares virtual sticks and buttons, each
+  standing for a pad stick or button. The map's pad bindings read them beside the player's pad,
+  so `PadButton(South)` is pressed by the on-screen button and `analog: [(axis: LeftStickX)]`
+  moves with the on-screen stick. Each control keeps the finger that touched it until it lifts,
+  so a thumb drifting off the stick keeps steering.
+
+  ```ron
+  touch_controls: (
+      sticks: [(
+          stick: Left,
+          place: (anchor: BottomLeft, offset: (20.0, 20.0), size: (520.0, 420.0)),
+          radius: 90.0,
+      )],
+      buttons: [(
+          button: South,
+          place: (anchor: BottomRight, offset: (70.0, 60.0), size: (180.0, 180.0)),
+          label: "JUMP",
+      )],
+  ),
+  ```
+
+  A control's `place` is in UI units (the screen is 720 tall): `size` across and down, `offset`
+  in from the edges its `anchor` names (`TopLeft`, `Top`, `TopRight`, `Left`, `Center`,
+  `Right`, `BottomLeft`, `Bottom`, `BottomRight`), measured from the safe area, so a control
+  stays clear of a phone's notch, rounded corners and home indicator and follows the screen when
+  it turns. A stick is `Floating` (the default: it centres where the thumb lands in its place) or
+  `Fixed`; its `radius` is how far the thumb moves for a full push, a third of its place's
+  smaller side where left out.
+
+  The engine draws them over the game, a ring and a knob for each stick and a disc with its
+  label for each button, at the layout's `opacity` (0.6 where left out). With `show: Auto`, the
+  default, they show on a phone or tablet until a pad is used, and on any other machine once a
+  finger touches the screen, until a key or a pad is used; `Always` and `Never` override it.
+  `samples/platformer_assets/input.ron` declares a stick and a jump button.
+
+  **The player's own layout** (Phase 100A15). The player can make the controls fainter or
+  bolder, bigger or smaller, and move each one, and it is kept with their settings, so it
+  outlives every save. An options screen sets it with the settings calls it already has
+  (`set_setting`):
+
+  | Setting | |
+  |---|---|
+  | `touch.opacity` | 0 to 1; unset, the layout's `opacity` |
+  | `touch.size` | every control's size times this, 0.5 to 2; unset, 1 |
+  | `touch.arrange` | 1 while the player drags the controls into place, 0 to play |
+  | `touch.stick0.x`, `touch.stick0.y` | how far the first stick is moved, in UI units |
+  | `touch.button0.x`, `touch.button0.y` | the same for the first button; `button1` the next |
+
+  While `touch.arrange` is 1 the controls are drawn fully opaque, and a finger that lands on
+  one carries it instead of pressing it; where it is let go is written to its `touch.*`
+  settings. A control is grown about its centre and never leaves the safe area, however far it
+  is dragged. Setting the offsets back to 0 puts each where the map declared it.
+
+  A game can also build its own with `Input::set_touch_controls` (`ackee_platform::onscreen`),
+  with swipe areas for looking or aiming; those it places and draws itself.
+
+The player's device (`Input::last_device`) is `Touch` from the moment a finger touches down,
+so prompts can show touch rather than pad glyphs.
+
+Recordings (format 8) keep every finger's events in UI units, as they keep the cursor, so a
+replay touches the same places in a window of another size, and gestures and on-screen
+controls come out the same.
+
+### From gameplay code
+
+Gameplay reads the fingers and gestures in UI units, as it reads the mouse (ABI 1.54):
+
+```rust
+// Rust
+for gesture in ctx.gestures() {
+    if let ackee::Gesture::Swipe { direction, .. } = gesture {
+        dash(direction);
+    }
+}
+if let Some(finger) = ctx.touches().first() {
+    aim_at(finger.position);
+}
+```
+
+```cpp
+// C++
+for (const ackee::Gesture& gesture : gestures()) {
+    if (gesture.is_swipe()) {
+        dash(gesture.direction);
+    }
+}
+```
+
+The same version brings what else a phone has. Each answers on a desktop as a desktop is: no
+insets, no sensors, no haptics, everything granted, always in front.
+
+| Call | What it says |
+|---|---|
+| `safe_area()` | What the notch, the rounded corners and the home indicator leave, as insets from each edge in UI units. Keep buttons and text inside it. |
+| `orientation()`, `set_orientation(lock)` | Which way up the device is held; free, portrait or landscape, within what `[ios] orientation` allows. On a desktop, the window's shape. |
+| `sensor(Sensor::Accelerometer)`, `sensor(Sensor::Gyroscope)` | The device's own motion, in g and radians a second (a pad's is `pad_motion`). |
+| `haptic(kind, intensity)` | Light, medium or heavy impacts; success, warning and error; and a selection tick. |
+| `request_permission(p)`, `permission(p)` | The microphone, the camera and notifications. The system's prompt goes up only for a permission never asked, so a game can ask where the player reaches what needs it; asking again after a no answers `Denied`. A permission `ackee.toml` gives no reason for in `[permissions]` is `Unavailable`. |
+| `lifecycle()` | `Active`, `Inactive` (a call or the app switcher over the game: pause it) or `Background`. |
+
+`last_input_device()` answers `Touch` after a finger touches down. Graphs have the same as nodes
+under **Input / Touch** and **Platform / Mobile**.
+
 ## Local players
 
 Up to four people can play at one machine, each on their own device: the keyboard and mouse
@@ -244,8 +371,9 @@ haptics. `pad_capabilities(pad)` says which a pad has. `pad_motion(pad)` reads i
 (radians a second) and accelerometer (metres a second squared, gravity included).
 `set_trigger_effect(pad, right, effect)` sets a feedback, weapon or vibration effect, and
 `haptic_pulse(pad, right, strength, seconds)` plays a short pulse. A pad without the hardware
-says so, and asking it changes nothing. The extras come through Steam Input: gilrs reports
-none of them.
+says so, and asking it changes nothing. The extras come through Steam Input, and on macOS and
+iOS through GameController, which plays rumble and pulses through the pad's own haptics and
+trigger effects through a DualSense's adaptive triggers; gilrs reports none of them.
 
 ## Typed text
 

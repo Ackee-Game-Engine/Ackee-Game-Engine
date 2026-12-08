@@ -45,7 +45,9 @@ pub fn check_graphs(project: &Project) -> Result<(), String> {
 }
 
 fn cargo() -> Command {
-    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    for_macos_minimum(&mut command);
+    command
 }
 
 #[derive(Deserialize)]
@@ -258,7 +260,14 @@ fn build_cpp(project: &Project, profile: Profile) -> Result<PathBuf, String> {
 
 /// Builds a C++ project as a static library (release) in `build_dir` and returns the directory
 /// holding it.
-pub fn build_cpp_static(project: &Project, build_dir: &std::path::Path) -> Result<PathBuf, String> {
+///
+/// `configure` adds arguments to CMake's first configure: an iOS build's toolchain settings
+/// (Phase 100A5).
+pub fn build_cpp_static_with(
+    project: &Project,
+    build_dir: &std::path::Path,
+    configure: &[String],
+) -> Result<PathBuf, String> {
     if !build_dir.join("CMakeCache.txt").is_file() {
         run(
             Command::new("cmake")
@@ -266,9 +275,14 @@ pub fn build_cpp_static(project: &Project, build_dir: &std::path::Path) -> Resul
                 .arg(&project.dir)
                 .arg("-B")
                 .arg(build_dir)
-                .args(["-DCMAKE_BUILD_TYPE=Release", "-DACKEE_STATIC_MODULES=ON"]),
+                .args(["-DCMAKE_BUILD_TYPE=Release", "-DACKEE_STATIC_MODULES=ON"])
+                .args(configure),
             "cmake configure",
-        )?;
+        )
+        .inspect_err(|_| {
+            // Left behind, it would be taken for a configured build the next time.
+            let _ = std::fs::remove_file(build_dir.join("CMakeCache.txt"));
+        })?;
     }
     run(
         Command::new("cmake").arg("--build").arg(build_dir).args([
@@ -296,6 +310,7 @@ pub fn build_cpp_static(project: &Project, build_dir: &std::path::Path) -> Resul
 }
 
 fn run(command: &mut Command, what: &str) -> Result<(), String> {
+    for_macos_minimum(command);
     let status = command
         .status()
         .map_err(|e| format!("failed to run {what}: {e} (is CMake installed?)"))?;
@@ -303,5 +318,14 @@ fn run(command: &mut Command, what: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{what} failed"))
+    }
+}
+
+/// Builds a game's code for the oldest macOS Ackee supports, unless the developer set a
+/// deployment target of their own. Cargo, rustc and CMake all read the variable; it means
+/// nothing to a build for another platform.
+pub(crate) fn for_macos_minimum(command: &mut Command) {
+    if std::env::var_os("MACOSX_DEPLOYMENT_TARGET").is_none() {
+        command.env("MACOSX_DEPLOYMENT_TARGET", ackee_project::MACOS_MINIMUM);
     }
 }

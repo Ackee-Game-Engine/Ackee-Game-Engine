@@ -1,5 +1,6 @@
 //! HDR scene target, bloom, the tonemapping composite and FXAA.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
@@ -1009,7 +1010,7 @@ fn fullscreen(
     pipeline: &wgpu::RenderPipeline,
     groups: &[&wgpu::BindGroup],
 ) {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some("ackee post pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,

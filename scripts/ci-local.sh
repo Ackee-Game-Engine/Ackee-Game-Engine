@@ -56,6 +56,12 @@
 #                 mode read back, the driver's sleep pacing the frames, and a latency report
 #                 with whole, ordered frames. It needs no SDK: the driver's own nvapi64.dll
 #                 and Vulkan extension
+#   macos         macOS only (Phase 100A4), with `test` and `parity` for the rest of the macOS
+#                 job: the C++ SDK with Apple clang (C++20 and C++23, modules off) and with
+#                 Homebrew LLVM 18 (modules on), then the `.app` smoke run: the Blaster sample
+#                 packaged with `--target macos`, started through LaunchServices as a
+#                 double-click starts it, playing its recorded session to a report that must
+#                 equal the plain desktop package's byte for byte
 #   launcher      Phase 93: the Ackee Launcher. Its lists, model and UI kit under nextest (the
 #                 pictures of every page and card state are kept in the output folder), then
 #                 the launcher itself timed: its start, ten seconds left alone, and a list of
@@ -86,7 +92,7 @@ export ACKEE_REQUIRE_CPP=1
 # the steps run `ackee new` and `ackee edit` on projects that are gone when they finish.
 export ACKEE_USER_DIR="$out/ackee-user"
 
-all_steps=(editions notices unsafe fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss reflex launcher)
+all_steps=(editions notices unsafe fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss reflex macos launcher)
 steps=()
 for arg in "$@"; do
     case $arg in
@@ -97,6 +103,10 @@ done
 if [[ ${#steps[@]} -eq 0 ]]; then
     steps=("${all_steps[@]}")
 fi
+
+is_macos() {
+    [[ "$(uname -s)" == Darwin ]]
+}
 
 is_windows() {
     case "$(uname -s)" in
@@ -113,7 +123,8 @@ step_editions() {
     bash scripts/check-rust-editions.sh || return 1
     local manifest=crates/ackee_core/Cargo.toml
     cp "$manifest" "$out/ackee_core.Cargo.toml.bak"
-    sed -i 's/^edition.workspace = true\r\?$/edition = "2021"/' "$manifest"
+    # perl, not `sed -i`: BSD sed on a Mac takes `-i`'s next word for a backup suffix (100A4).
+    perl -pi -e 's/^edition\.workspace = true\r?$/edition = "2021"/' "$manifest"
     local accepted=0
     bash scripts/check-rust-editions.sh && accepted=1
     cp "$out/ackee_core.Cargo.toml.bak" "$manifest"
@@ -621,6 +632,67 @@ step_cpp_sdk() {
     return $status
 }
 
+# Phase 100A4: what a Mac adds to `test` and `parity` (which run there as everywhere).
+step_macos() {
+    if ! is_macos; then
+        echo "the macos step runs on a Mac"
+        return 1
+    fi
+    local status=0 std build
+    # Apple clang, as Xcode ships it: modules are off (it cannot build `import ackee;`).
+    for std in 20 23; do
+        build="$out/sdk-apple-cxx$std"
+        rm -rf "$build"
+        echo "--- Apple clang, C++$std"
+        cmake -S sdk/cpp -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_STANDARD=$std -DCMAKE_CXX_STANDARD_REQUIRED=ON -DCMAKE_CXX_EXTENSIONS=OFF \
+            -DACKEE_USE_MODULES=OFF -DACKEE_BUILD_TESTS=ON -DACKEE_WARNINGS_AS_ERRORS=ON \
+            && cmake --build "$build" && ctest --test-dir "$build" --output-on-failure || status=1
+    done
+    # Homebrew's LLVM 18 builds the named module.
+    local llvm
+    llvm=$(brew --prefix llvm@18 2>/dev/null)
+    if [[ -x "$llvm/bin/clang++" ]]; then
+        for std in 20 23; do
+            build="$out/sdk-llvm18-cxx$std"
+            rm -rf "$build"
+            echo "--- Homebrew LLVM 18, C++$std, modules on"
+            cmake -S sdk/cpp -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+                -DCMAKE_CXX_COMPILER="$llvm/bin/clang++" \
+                -DCMAKE_CXX_STANDARD=$std -DCMAKE_CXX_STANDARD_REQUIRED=ON -DCMAKE_CXX_EXTENSIONS=OFF \
+                -DACKEE_USE_MODULES=ON -DACKEE_BUILD_TESTS=ON -DACKEE_WARNINGS_AS_ERRORS=ON \
+                && cmake --build "$build" && ctest --test-dir "$build" --output-on-failure || status=1
+        done
+    else
+        echo "Homebrew LLVM 18 is not installed (brew install llvm@18): modules on are not tested"
+        status=1
+    fi
+
+    # The .app smoke run.
+    cargo build -p ackee_cli -p ackee_player || return 1
+    local ackee=${CARGO_TARGET_DIR:-target}/debug/ackee
+    local replay="$root/samples/blaster_assets/replays/play.ron"
+    local smoke="$out/macos-app"
+    rm -rf "$smoke"
+    "$ackee" package samples/blaster_rust --target macos --out "$smoke/app" || return 1
+    "$ackee" package samples/blaster_rust --static --out "$smoke/desktop" || return 1
+    local app
+    app=$(ls -d "$smoke/app/"*.app | head -1)
+    codesign --verify --strict "$app" || status=1
+    # `open` starts it as Finder does; -W waits for it to quit.
+    open -W -n "$app" --args --replay "$replay" --simulate --frames 900 --mute \
+        --report "$smoke/app.json" || status=1
+    "$smoke/desktop/blaster_rust" --replay "$replay" --simulate --frames 900 --mute \
+        --report "$smoke/desktop.json" || status=1
+    if cmp -s "$smoke/app.json" "$smoke/desktop.json"; then
+        echo "the .app played the recorded session to the desktop package's report"
+    else
+        echo "the .app's report differs from the desktop package's: see $smoke"
+        status=1
+    fi
+    return $status
+}
+
 results=()
 failed=0
 for step in "${steps[@]}"; do
@@ -641,7 +713,7 @@ for step in "${steps[@]}"; do
         results+=("FAIL  $step ($(($(date +%s) - started))s, see $log)")
         failed=1
     fi
-    echo "${results[-1]}"
+    echo "${results[${#results[@]}-1]}"
     # The regress step compares what the parity step has just rendered rather than rendering it
     # again.
     if [[ $step == parity ]]; then

@@ -59,7 +59,7 @@ use std::process::ExitCode;
 use ackee_engine::platform::DynamicResolutionConfig;
 use ackee_engine::prelude::*;
 use ackee_engine::vfs;
-use ackee_project::game_file::{GAME_FILE, GameFile};
+use ackee_project::game_file::GameFile;
 use ackee_project::user_dirs::{user_cache_dir, user_save_dir};
 
 pub use ackee_engine::script_host::ffi;
@@ -76,7 +76,7 @@ pub struct StaticModule {
 }
 
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
-                     [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
+                     [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] [--record-pipelines] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
                      [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--splash KEY=VALUE,...] [--window-icon FILE] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
@@ -146,6 +146,9 @@ struct Args {
     sequence: Option<String>,
     record: Option<PathBuf>,
     report: Option<PathBuf>,
+    /// `--record-pipelines`: add the pipelines frames built on demand to the level's list
+    /// (`<scene>.pipelines.ron`), which later runs build at load (Phase 100A13).
+    record_pipelines: bool,
     save_dir: Option<PathBuf>,
     /// `game.toml`'s `[platform] steam_app_id` (Phase 44b).
     steam_app_id: Option<u32>,
@@ -198,6 +201,9 @@ struct Args {
     profile: Option<PathBuf>,
     /// Serve the profiler's stream on this localhost port (Phase 47d).
     profile_port: Option<u16>,
+    /// `--live-link <port>` (Phase 100A21): files saved on the developer's machine are sent to the
+    /// running game, and it answers the editor's live tools.
+    live_link: Option<u16>,
     /// Wait for the profiler to attach before the first frame.
     profile_wait: bool,
     pack: Option<PathBuf>,
@@ -343,6 +349,7 @@ fn parse_args() -> Result<Args, String> {
             "--sequence" => args.sequence = Some(value("--sequence")?),
             "--record" => args.record = Some(value("--record")?.into()),
             "--report" => args.report = Some(value("--report")?.into()),
+            "--record-pipelines" => args.record_pipelines = true,
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
             "--simulate" => args.simulate = true,
             "--crash-test" => args.crash_test = Some(value("--crash-test")?),
@@ -464,6 +471,13 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| format!("--profile-port: `{port}` is not a port"))?,
                 );
             }
+            "--live-link" => {
+                let port = value("--live-link")?;
+                args.live_link = Some(
+                    port.parse()
+                        .map_err(|_| format!("--live-link: `{port}` is not a port"))?,
+                );
+            }
             "--pack" => args.pack = Some(value("--pack")?.into()),
             "--game" => args.game = Some(value("--game")?.into()),
             "--project" => {
@@ -554,7 +568,8 @@ fn build_features() -> Vec<&'static str> {
     features
 }
 
-/// The game file to use: `--game`, or `game.toml` beside the player when no modules are given.
+/// The game file to use: `--game`, or `game.toml` beside the player (or in its `.app`'s
+/// `Contents/Resources`) when no modules are given.
 fn game_file_path(args: &Args) -> Option<PathBuf> {
     if let Some(path) = &args.game {
         return Some(path.clone());
@@ -562,8 +577,7 @@ fn game_file_path(args: &Args) -> Option<PathBuf> {
     if !args.modules.is_empty() || !args.graphs.is_empty() {
         return None;
     }
-    let beside = std::env::current_exe().ok()?.with_file_name(GAME_FILE);
-    beside.is_file().then_some(beside)
+    ackee_project::game_file::packaged_game_file(&std::env::current_exe().ok()?)
 }
 
 /// The `[debug]` of a `game.toml` beside the player, read even when `--module` or `--graph`
@@ -572,8 +586,7 @@ fn game_file_path(args: &Args) -> Option<PathBuf> {
 fn shipped_beside() -> Result<Option<ackee_project::DebugSection>, String> {
     let Some(beside) = std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name(GAME_FILE))
-        .filter(|path| path.is_file())
+        .and_then(|exe| ackee_project::game_file::packaged_game_file(&exe))
     else {
         return Ok(None);
     };
@@ -632,7 +645,16 @@ fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
     if args.pack.is_none() {
         // In layers (Phase 44a): the game's packs, its DLC and the player's mods.
         let mods = ackee_project::layers::user_mods_dir(&config.game.name);
-        let layers = ackee_project::layers::content_layers(base, &config.game, mods.as_deref())?;
+        let mut layers =
+            ackee_project::layers::content_layers(base, &config.game, mods.as_deref())?;
+        if ackee_project::layers::added_packs_are_data_only() {
+            // App Store rule 2.5.2 (Phase 100A7): DLC and mods on iOS bring no code.
+            ackee_project::layers::refuse_added_code(&mut layers, |path| {
+                vfs::Pack::open(path)
+                    .map(|pack| pack.entries().map(|entry| entry.name.clone()).collect())
+                    .map_err(|e| e.to_string())
+            });
+        }
         for warning in &layers.warnings {
             eprintln!("warning: {warning}");
         }
@@ -1602,6 +1624,21 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     for module in &args.modules {
         app.load_module(module).map_err(|e| e.to_string())?;
     }
+    // The live link's files (Phase 100A21), before the graph modules load: they load the copies
+    // it can write to.
+    let live_files = match args.live_link {
+        // On a phone only a developer's tools can give the game an argument.
+        Some(_) if args.packaged && !cfg!(any(target_os = "ios", target_os = "android")) => {
+            return Err("a packaged game takes no live link".into());
+        }
+        Some(_) => {
+            let directory = std::env::temp_dir().join("ackee_live_link");
+            let files =
+                ackee_engine::device_link::LinkedFiles::prepare(&directory, None, &mut args.graphs);
+            Some(files.map_err(|e| format!("the live link's files: {e}"))?)
+        }
+        None => None,
+    };
     for (name, dir) in &args.graphs {
         app.load_graph_module(name, dir)
             .map_err(|e| e.to_string())?;
@@ -1645,6 +1682,27 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 Some(root) => in_content(root, scene),
                 None => normalize(scene)?,
             };
+            if let Some(files) = live_files {
+                let root = match &content {
+                    Some(root) => root.clone(),
+                    None => scene.parent().map(Path::to_owned).unwrap_or_default(),
+                };
+                // Over the packs: what the link sends is what the game reads.
+                vfs::mount_source(root, vfs::DirectorySource::new(&files.content));
+                let link = ackee_engine::device_link::DeviceLink::start(
+                    args.live_link.unwrap_or_default(),
+                    &std::env::var(ackee_engine::device_link::TOKEN_ENV).unwrap_or_default(),
+                    files,
+                    cfg!(target_abi = "sim")
+                        || !cfg!(any(target_os = "ios", target_os = "android")),
+                )?;
+                println!("live link on port {}", link.address().port());
+                app.world_mut().insert_resource(link);
+                app.add_system_to(
+                    ackee_engine::Stage::PreUpdate,
+                    ackee_engine::system(ackee_engine::device_link::serve),
+                );
+            }
             if !vfs::is_file(&scene) {
                 return Err(format!("scene `{}` not found", scene.display()));
             }
@@ -1684,7 +1742,8 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     },
                     input_map,
                     audio_output: !args.mute && !headless,
-                    hot_reload: args.hot_reload && !headless && content.is_none(),
+                    hot_reload: args.live_link.is_some()
+                        || (args.hot_reload && !headless && content.is_none()),
                     physics_layers,
                     net: args.net.clone(),
                 });
@@ -1844,6 +1903,18 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                             Ok(()) => println!("recorded input to {}", path.display()),
                             Err(e) => eprintln!("error: {e}"),
                         }
+                    }
+                });
+            }
+            if args.record_pipelines {
+                let scene = scene.clone();
+                app.add_shutdown_system(move |world| {
+                    match ackee_engine::game::record_level_pipelines(world, &scene) {
+                        Ok((path, built)) => println!(
+                            "recorded the level's pipelines to {} ({built} built during play)",
+                            path.display()
+                        ),
+                        Err(e) => eprintln!("error: {e}"),
                     }
                 });
             }
@@ -2219,7 +2290,16 @@ static ALLOCATOR: ackee_engine::core::memory::TrackingAllocator =
 ///
 /// A panic that ends the run leaves a crash report (Phase 29) and a failing exit code rather
 /// than unwinding out of `main`.
-pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
+pub fn main_with(static_modules: &'static [StaticModule]) -> ExitCode {
+    // An iOS app starts in the read-only root of the system. Files the command line names
+    // relative to where the player runs (a screenshot, a trace, a report) go to the app's
+    // Documents instead, from which `ackee run --device --pull` copies them back (Phase 100A2).
+    #[cfg(target_os = "ios")]
+    if let Some(home) = std::env::var_os("HOME") {
+        let documents = Path::new(&home).join("Documents");
+        let _ = std::fs::create_dir_all(&documents);
+        let _ = std::env::set_current_dir(&documents);
+    }
     // The crash monitor is this executable started again (Phase 29b); it opens no window and
     // touches nothing of the engine's.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2237,13 +2317,32 @@ pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
             }
         };
     }
+    // iOS lets only the app in front use the GPU, and an app is in front only once UIKit runs:
+    // a run without a window (a screenshot, a simulation, a capture) runs on a thread of its
+    // own beside a plain window UIKit shows, and the process ends with it (Phase 100A2).
+    #[cfg(target_os = "ios")]
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--screenshot" | "--simulate" | "--capture"))
+    {
+        ackee_engine::run_beside_a_window(Box::new(move || run_and_report(static_modules)));
+    }
+    if run_and_report(static_modules) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Runs the game, says why it failed if it did, and whether it ended well.
+fn run_and_report(static_modules: &[StaticModule]) -> bool {
     let finished = ackee_engine::report::run_guarded(|| run(static_modules));
     ackee_engine::report::end_telemetry_session();
     match finished {
-        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Ok(())) => true,
         Ok(Err(message)) => {
             eprintln!("error: {message}");
-            ExitCode::FAILURE
+            false
         }
         Err(crash) => {
             match crash.report {
@@ -2254,7 +2353,7 @@ pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
                 ),
                 None => eprintln!("the game crashed: {}", crash.message),
             }
-            ExitCode::FAILURE
+            false
         }
     }
 }

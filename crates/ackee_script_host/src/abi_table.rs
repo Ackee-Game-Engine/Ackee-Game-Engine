@@ -1028,4 +1028,30 @@ ackee_abi_core::abi_table! {
     nav_link(link: AckeeEntity, out: OptOut<AckeeNavLink>) -> bool = false; parallel =>
         crate::api_nav::nav_link;
     clock_now(out: OptOut<AckeeClock>) -> bool = false; parallel => crate::api_time::clock_now;
+    touch_count() -> u32 = 0; parallel => crate::api_mobile::touch_count;
+    touch(index: u32, out: OptOut<AckeeTouch>) -> bool = false; parallel => crate::api_mobile::touch;
+    gesture_next(index: u32, out: OptOut<AckeeGesture>) -> bool = false; parallel =>
+        crate::api_mobile::gesture_next;
+    safe_area(out: OptOut<AckeeInsets>) -> bool = false; parallel => crate::api_mobile::safe_area;
+    orientation() -> u32 = ACKEE_ORIENTATION_LANDSCAPE_LEFT; parallel =>
+        crate::api_mobile::orientation;
+    set_orientation(lock: u32) -> bool = false; host => crate::api_mobile::set_orientation;
+    sensor_read(sensor: u32, out: OptOut<AckeeVec3>) -> bool = false; parallel =>
+        crate::api_mobile::sensor_read;
+    haptic_play(kind: u32, intensity: f32) -> bool = false; host => crate::api_mobile::haptic_play;
+    permission_request(permission: u32) -> u32 = ACKEE_PERMISSION_UNAVAILABLE; host =>
+        crate::api_mobile::permission_request;
+    permission_state(permission: u32) -> u32 = ACKEE_PERMISSION_UNAVAILABLE; parallel =>
+        crate::api_mobile::permission_state;
+    app_lifecycle_state() -> u32 = ACKEE_LIFECYCLE_ACTIVE; parallel =>
+        crate::api_mobile::app_lifecycle_state;
+    purchase_products(ids: Str) -> bool = false; host => crate::api_purchases::purchase_products;
+    purchase_buy(product: Str) -> bool = false; host => crate::api_purchases::purchase_buy;
+    purchase_restore() -> bool = false; host => crate::api_purchases::purchase_restore;
+    purchase_finish(transaction: Str) -> bool = false; host =>
+        crate::api_purchases::purchase_finish;
+    purchase_next(out: OptOut<AckeePurchase>) -> bool = false; host =>
+        crate::api_purchases::purchase_next;
+    purchase_text(field: u32, out: TextOut) -> usize = 0; parallel =>
+        crate::api_purchases::purchase_text;
 }

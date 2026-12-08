@@ -92,6 +92,26 @@ pub const RENDERING: &[Def] = &[
     )
     .with_env(&[EnvAlias::value("ACKEE_GPU_SKINNING")]),
     Def::switch(
+        "r.coarse_fog",
+        "Lights the fog on an eighth of the grid, as a phone or a tablet does",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_COARSE_FOG")]),
+    Def::switch(
+        "r.late_acquire",
+        "Takes the window's image once the frame is with the GPU, rather than before it is drawn, \
+         as an iPhone or an iPad does",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_LATE_ACQUIRE")]),
+    Def::switch(
+        "r.lean_forward",
+        "Draws plain materials with a smaller forward shader on Apple's GPUs; off draws them \
+         with the whole one",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_LEAN_FORWARD")]),
+    Def::switch(
         "r.parallel_pipelines",
         "Builds render pipelines on the worker pool; off builds them one at a time",
         DEV,
@@ -355,15 +375,33 @@ pub const ENGINE: &[Def] = &[
 ];
 
 /// The platform services.
-pub const PLATFORM: &[Def] = &[Def::new(
-    "platform.fake_dlc",
-    Kind::Text,
-    "",
-    "DLC app ids (comma-separated) owned whatever the store says, with store pages that open \
+pub const PLATFORM: &[Def] = &[
+    Def::switch(
+        "platform.touch_device",
+        "Whether the machine is one a game is played on by touch, whose on-screen controls show \
+         before anything is touched: a phone or a tablet, unless this says",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_TOUCH_DEVICE")]),
+    Def::new(
+        "platform.fake_dlc",
+        Kind::Text,
+        "",
+        "DLC app ids (comma-separated) owned whatever the store says, with store pages that open \
      without a store; for tests, never in a shipped game",
-    DEV,
-)
-.with_env(&[EnvAlias::value("ACKEE_FAKE_DLC")])];
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_FAKE_DLC")]),
+    Def::new(
+        "platform.test_store",
+        Kind::Text,
+        "",
+        "Products (comma-separated ids, each with `:consumable` or `:subscription` if it is one) a \
+     test store sells for nothing, in place of the platform's; for tests, never in a shipped game",
+        DEV,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_TEST_STORE")]),
+];
 
 /// The tools.
 pub const TOOLS: &[Def] = &[Def::new(

@@ -59,6 +59,14 @@ replay = "platformer_assets/replays/run.ron"
 simulate_frames = 600
 package = true
 
+# The same run by touch (Phase 100A14): the on-screen stick and jump button.
+[[sample]]
+name = "platformer_touch"
+sample = "platformer"
+frames = 540
+replay = "platformer_assets/replays/touch.ron"
+simulate_frames = 600
+
 [[sample]]
 name = "lights"
 frames = 180

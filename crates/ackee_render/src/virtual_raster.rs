@@ -28,6 +28,7 @@
 //! count, because a bin can hold more clusters than one dimension of a dispatch may launch:
 //! `cs_vg_mesh_args` turns each bin's count into rows once a frame, after the traversal.
 
+use crate::graph::BeginPass as _;
 use bytemuck::{Pod, Zeroable};
 
 use std::collections::HashMap;
@@ -940,7 +941,7 @@ impl VirtualRasterer {
         else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee virtual raster"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &visibility.view,

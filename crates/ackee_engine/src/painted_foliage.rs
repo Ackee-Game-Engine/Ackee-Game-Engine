@@ -98,7 +98,7 @@ pub fn update_painted_foliage(world: &mut World) {
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    ackee_vfs::modified(path)
 }
 
 fn origin_epoch(world: &World) -> u64 {

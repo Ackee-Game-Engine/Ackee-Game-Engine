@@ -1671,6 +1671,26 @@ struct LinkAndClockProbe : ackee::Component {
     using ackee::Component::nav_link;
     using ackee::Component::nav_set_link_enabled;
 };
+// ABI 1.54: touch and the phone as a platform.
+struct HandheldProbe : ackee::Component {
+    using ackee::Component::gestures;
+    using ackee::Component::has_mobile;
+    using ackee::Component::haptic;
+    using ackee::Component::last_input_device;
+    using ackee::Component::lifecycle;
+    using ackee::Component::orientation;
+    using ackee::Component::permission;
+    using ackee::Component::request_permission;
+    using ackee::Component::buy_product;
+    using ackee::Component::finish_purchase;
+    using ackee::Component::next_purchase_event;
+    using ackee::Component::request_products;
+    using ackee::Component::restore_purchases;
+    using ackee::Component::safe_area;
+    using ackee::Component::sensor;
+    using ackee::Component::set_orientation;
+    using ackee::Component::touches;
+};
 struct NavProbe : ackee::Component {
     using ackee::Component::has_navigation;
     using ackee::Component::nav_agent;
@@ -4374,6 +4394,114 @@ bool fake_clock_now(void*, AckeeClock* out) {
     return true;
 }
 
+// ABI 1.54: a phone held landscape right with one finger down, which tapped once; a camera
+// asked for once, the prompt still up.
+struct FakePhone {
+    std::uint32_t lock = ACKEE_ORIENTATION_LOCK_FREE;
+    std::uint32_t haptic = 99;
+    float intensity = 0.0f;
+    bool camera_asked = false;
+} g_phone;
+std::uint32_t fake_touch_count(void*) { return 1; }
+bool fake_touch(void*, std::uint32_t index, AckeeTouch* out) {
+    if (index != 0 || out == nullptr) {
+        return false;
+    }
+    *out = AckeeTouch{7, AckeeVec2{100.0f, 200.0f}, AckeeVec2{90.0f, 210.0f}, -1.0f, 0};
+    return true;
+}
+bool fake_gesture_next(void*, std::uint32_t index, AckeeGesture* out) {
+    if (out == nullptr || index > 1) {
+        return false;
+    }
+    *out = index == 0 ? AckeeGesture{ACKEE_GESTURE_TAP, AckeeVec2{300.0f, 100.0f}, AckeeVec2{}, 0.0f}
+                      : AckeeGesture{ACKEE_GESTURE_SWIPE_LEFT, AckeeVec2{50.0f, 60.0f}, AckeeVec2{-1.0f, 0.0f}, 80.0f};
+    return true;
+}
+bool fake_safe_area(void*, AckeeInsets* out) {
+    if (out == nullptr) {
+        return false;
+    }
+    *out = AckeeInsets{0.0f, 47.0f, 0.0f, 34.0f};
+    return true;
+}
+std::uint32_t fake_orientation(void*) { return ACKEE_ORIENTATION_LANDSCAPE_RIGHT; }
+bool fake_set_orientation(void*, std::uint32_t lock) {
+    if (lock > ACKEE_ORIENTATION_LOCK_LANDSCAPE) {
+        return false;
+    }
+    g_phone.lock = lock;
+    return true;
+}
+bool fake_sensor_read(void*, std::uint32_t sensor, AckeeVec3* out) {
+    if (sensor != ACKEE_SENSOR_ACCELEROMETER || out == nullptr) {
+        return false;
+    }
+    *out = AckeeVec3{0.0f, -1.0f, 0.0f};
+    return true;
+}
+bool fake_haptic_play(void*, std::uint32_t kind, float intensity) {
+    g_phone.haptic = kind;
+    g_phone.intensity = intensity;
+    return true;
+}
+std::uint32_t fake_permission_state(void*, std::uint32_t permission) {
+    switch (permission) {
+    case ACKEE_PERMISSION_MICROPHONE:
+        return ACKEE_PERMISSION_GRANTED;
+    case ACKEE_PERMISSION_CAMERA:
+        return g_phone.camera_asked ? ACKEE_PERMISSION_ASKING : ACKEE_PERMISSION_NOT_ASKED;
+    default:
+        return ACKEE_PERMISSION_UNAVAILABLE;
+    }
+}
+std::uint32_t fake_permission_request(void* host, std::uint32_t permission) {
+    if (permission == ACKEE_PERMISSION_CAMERA) {
+        g_phone.camera_asked = true;
+    }
+    return fake_permission_state(host, permission);
+}
+std::uint32_t fake_app_lifecycle_state(void*) { return ACKEE_LIFECYCLE_INACTIVE; }
+
+struct FakeStore {
+    std::string asked;
+    bool said = false;
+};
+FakeStore g_purchases;
+bool fake_purchase_products(void*, const char* ids, std::size_t length) {
+    g_purchases.asked.assign(ids, length);
+    return length > 0;
+}
+bool fake_purchase_buy(void*, const char* product, std::size_t length) {
+    g_purchases.asked.assign(product, length);
+    g_purchases.said = false;
+    return length > 0;
+}
+bool fake_purchase_restore(void*) {
+    g_purchases.asked = "restore";
+    return true;
+}
+bool fake_purchase_finish(void*, const char* transaction, std::size_t length) {
+    g_purchases.asked.assign(transaction, length);
+    return length > 0;
+}
+bool fake_purchase_next(void*, AckeePurchase* out) {
+    if (g_purchases.said) {
+        return false;
+    }
+    g_purchases.said = true;
+    *out = AckeePurchase{ACKEE_PURCHASE_PURCHASED, ACKEE_PRODUCT_CONSUMABLE};
+    return true;
+}
+std::size_t fake_purchase_text(void*, std::uint32_t field, char* out, std::size_t capacity) {
+    // A product's id too long for the SDK's first buffer.
+    const std::string text = field == ACKEE_PURCHASE_TEXT_PRODUCT       ? std::string(100, 'p')
+                             : field == ACKEE_PURCHASE_TEXT_TRANSACTION ? "t-1"
+                                                                        : "";
+    std::copy_n(text.data(), std::min(capacity, text.size()), out);
+    return text.size();
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -4968,6 +5096,23 @@ const AckeeApi g_api{
     fake_pad_steam_input,
     fake_nav_link,
     fake_clock_now,
+    fake_touch_count,
+    fake_touch,
+    fake_gesture_next,
+    fake_safe_area,
+    fake_orientation,
+    fake_set_orientation,
+    fake_sensor_read,
+    fake_haptic_play,
+    fake_permission_request,
+    fake_permission_state,
+    fake_app_lifecycle_state,
+    fake_purchase_products,
+    fake_purchase_buy,
+    fake_purchase_restore,
+    fake_purchase_finish,
+    fake_purchase_next,
+    fake_purchase_text,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -8036,6 +8181,83 @@ int main() {
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 
+    // ABI 1.54: touch and the phone as a platform.
+    {
+        HandheldProbe probe;
+        AckeeContext probe_ctx{&g_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &probe_ctx);
+        check(probe.has_mobile(), "a 1.54 host has the phone calls");
+        const auto fingers = probe.touches();
+        check(fingers.size() == 1 && fingers[0].id == 7 && fingers[0].position == ackee::Vec2{100.0f, 200.0f} &&
+                  fingers[0].start == ackee::Vec2{90.0f, 210.0f} && !fingers[0].pressure.has_value(),
+              "a finger, its pressure unmeasured");
+        const auto made = probe.gestures();
+        check(made.size() == 2 && made[0].kind == ackee::GestureKind::Tap && made[0].position == ackee::Vec2{300.0f, 100.0f} &&
+                  !made[0].is_swipe(),
+              "a tap, read until the host says there are no more");
+        check(made[1].is_swipe() && made[1].direction == ackee::Vec2{-1.0f, 0.0f} && made[1].value == 80.0f,
+              "and a swipe left, its length");
+        check(probe.safe_area() == ackee::Insets{0.0f, 47.0f, 0.0f, 34.0f}, "the safe area");
+        check(probe.orientation() == ackee::Orientation::LandscapeRight, "held landscape right");
+        check(probe.set_orientation(ackee::OrientationLock::Portrait) && g_phone.lock == ACKEE_ORIENTATION_LOCK_PORTRAIT,
+              "locked to portrait");
+        const auto acceleration = probe.sensor(ackee::Sensor::Accelerometer);
+        check(acceleration.has_value() && acceleration->y == -1.0f && !probe.sensor(ackee::Sensor::Gyroscope).has_value(),
+              "an accelerometer and no gyroscope");
+        check(probe.haptic(ackee::Haptic::Success) && g_phone.haptic == ACKEE_HAPTIC_SUCCESS && g_phone.intensity == 1.0f,
+              "a haptic, at full strength by default");
+        check(probe.permission(ackee::Permission::Camera) == ackee::PermissionState::NotAsked &&
+                  probe.request_permission(ackee::Permission::Camera) == ackee::PermissionState::Asking &&
+                  probe.permission(ackee::Permission::Microphone) == ackee::PermissionState::Granted &&
+                  probe.permission(static_cast<ackee::Permission>(42)) == ackee::PermissionState::Unavailable,
+              "permissions as the host has them");
+        check(probe.lifecycle() == ackee::Lifecycle::Inactive, "not in front");
+        check(probe.request_products({"coins", "pass"}) && g_purchases.asked == "coins\npass\n", "products, a line each");
+        check(probe.buy_product("coins") && g_purchases.asked == "coins" && !probe.buy_product(""), "a purchase asked for");
+        const auto bought = probe.next_purchase_event();
+        check(bought.has_value() && bought->kind == ackee::PurchaseEventKind::Purchased &&
+                  bought->product_kind == ackee::ProductKind::Consumable && bought->product == std::string(100, 'p') &&
+                  bought->transaction == "t-1" && bought->title.empty(),
+              "and made, its texts whole");
+        check(!probe.next_purchase_event().has_value(), "said once");
+        check(probe.finish_purchase("t-1") && g_purchases.asked == "t-1", "finished");
+        check(probe.restore_purchases() && g_purchases.asked == "restore", "what is owned asked for");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        // A host from before 1.54 has none of them, and the SDK answers as a desktop does.
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_MOBILE_MINOR - 1;
+        old_api.touch_count = nullptr;
+        old_api.touch = nullptr;
+        old_api.gesture_next = nullptr;
+        old_api.safe_area = nullptr;
+        old_api.orientation = nullptr;
+        old_api.set_orientation = nullptr;
+        old_api.sensor_read = nullptr;
+        old_api.haptic_play = nullptr;
+        old_api.permission_request = nullptr;
+        old_api.permission_state = nullptr;
+        old_api.app_lifecycle_state = nullptr;
+        old_api.purchase_products = nullptr;
+        old_api.purchase_buy = nullptr;
+        old_api.purchase_restore = nullptr;
+        old_api.purchase_finish = nullptr;
+        old_api.purchase_next = nullptr;
+        old_api.purchase_text = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_mobile() && probe.touches().empty() && probe.gestures().empty() &&
+                  probe.safe_area() == ackee::Insets{} && probe.orientation() == ackee::Orientation::LandscapeLeft &&
+                  !probe.set_orientation(ackee::OrientationLock::Free) &&
+                  !probe.sensor(ackee::Sensor::Accelerometer).has_value() && !probe.haptic(ackee::Haptic::Light) &&
+                  probe.request_permission(ackee::Permission::Camera) == ackee::PermissionState::Granted &&
+                  probe.lifecycle() == ackee::Lifecycle::Active && !probe.request_products({"coins"}) &&
+                  !probe.buy_product("coins") && !probe.restore_purchases() && !probe.finish_purchase("t-1") &&
+                  !probe.next_purchase_event().has_value(),
+              "an older host answers as a desktop");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
     // Easing (Phase 31f): the curves are the Rust SDK's, bit for bit.
     {
         check(ackee::ease::fingerprint() == ackee::ease::fingerprint_value, "the easing fingerprint is pinned");
@@ -8069,6 +8291,18 @@ int main() {
         check(ackee::strings::format("{0} scored {1}", {"Ada", "12"}) == "Ada scored 12" &&
                   ackee::strings::parse_int("+7") == 7 && !ackee::strings::parse_float("inf").has_value(),
               "format and parse");
+        // As Rust's `str::parse::<f32>`, whichever library parses: correctly rounded, an
+        // infinity past the largest float, a subnormal or zero below the smallest.
+        const auto parsed = [](std::string_view text) { return ackee::strings::parse_float(text).value_or(-1.0f); };
+        check(parsed("0.1") == 0.1f && parsed("-2.5e3") == -2500.0f && parsed("3.4028235e38") == 3.4028235e38f,
+              "floats parse correctly rounded");
+        check(parsed("1e39") == std::numeric_limits<float>::infinity() &&
+                  parsed("-1e39") == -std::numeric_limits<float>::infinity(),
+              "a float too large is an infinity");
+        check(parsed("1e-40") > 0.0f && parsed("1e-40") < std::numeric_limits<float>::min() && parsed("1e-60") == 0.0f,
+              "a float too small is a subnormal or zero");
+        check(!ackee::strings::parse_float("1.5x").has_value() && !ackee::strings::parse_float("nan").has_value(),
+              "only decimal numbers parse");
     }
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);

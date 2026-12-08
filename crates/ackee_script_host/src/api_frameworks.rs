@@ -403,6 +403,7 @@ fn abi_binding(binding: &ackee_platform::Binding) -> AckeeBinding {
             },
             threshold,
         },
+        Binding::Gesture(kind) => simple(ACKEE_BINDING_GESTURE, kind.index()),
     }
 }
 
@@ -434,6 +435,9 @@ fn engine_binding(binding: &AckeeBinding) -> Option<ackee_platform::Binding> {
             },
             threshold: Some(binding.threshold).filter(|t| (0.0..=1.0).contains(t))?,
         },
+        ACKEE_BINDING_GESTURE => Binding::Gesture(ackee_platform::touch::GestureKind::from_index(
+            binding.code,
+        )?),
         _ => return None,
     })
 }

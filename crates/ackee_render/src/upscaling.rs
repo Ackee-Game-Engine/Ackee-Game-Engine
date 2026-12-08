@@ -27,6 +27,7 @@
 //! history, so it is the same for every upscaler, and the step that runs one is in one place in
 //! the frame for DLSS, ray reconstruction and frame generation to hook into.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
@@ -477,7 +478,7 @@ fn fullscreen<'e>(
             })
         })
         .collect();
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &attachments,
         depth_stencil_attachment: None,

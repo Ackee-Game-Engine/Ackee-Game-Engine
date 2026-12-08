@@ -21,6 +21,7 @@
 //!
 //! See `docs/adr/0053-toon-shading-and-outlines.md`.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use ackee_core::math::Mat4;
@@ -448,7 +449,7 @@ impl OutlineGpu {
         let Some((_, group)) = &self.group else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee outline"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: hdr,

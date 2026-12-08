@@ -1,0 +1,18 @@
+[package]
+name = "handheld_rust"
+description = "Phase 100A16/17 sample: what a phone or tablet tells a game, logged once a second on the device."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` and `ackee run --device` can link the module in.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

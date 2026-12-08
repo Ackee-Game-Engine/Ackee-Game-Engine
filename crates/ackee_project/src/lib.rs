@@ -121,6 +121,15 @@ pub struct Manifest {
     /// `[platform]`: the stores the game is on (Phase 44b).
     #[serde(default)]
     pub platform: PlatformSection,
+    /// `[macos]`: the application bundle `ackee package --target macos` makes (Phase 100A3).
+    #[serde(default)]
+    pub macos: MacosSection,
+    /// `[ios]`: the iPhone and iPad app `ackee package --target ios` makes (Phase 100A5).
+    #[serde(default)]
+    pub ios: IosSection,
+    /// `[permissions]`: why the game asks for each runtime permission (Phase 100A19).
+    #[serde(default)]
+    pub permissions: PermissionsSection,
     /// `[steam]`: SteamPipe's build scripts (Phase 69d).
     #[serde(default)]
     pub steam: SteamSection,
@@ -289,6 +298,105 @@ impl PlatformSection {
     }
 }
 
+/// `[macos]` in `ackee.toml`: what a macOS application bundle says about the game (Phase
+/// 100A3).
+///
+/// ```toml
+/// [macos]
+/// bundle_id = "com.studio.blaster"
+/// version = "1.2.0"
+/// build = "42"
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MacosSection {
+    /// `CFBundleIdentifier`, in reverse-DNS form. Without one the bundle gets
+    /// `com.example.<name>`, which runs but which no store or notarization accepts.
+    pub bundle_id: Option<String>,
+    /// `CFBundleShortVersionString`, the version players see: "1.0" when unset.
+    pub version: Option<String>,
+    /// `CFBundleVersion`, the build number: "1" when unset.
+    pub build: Option<String>,
+    /// `LSApplicationCategoryType`: "public.app-category.games" when unset; a game can name a
+    /// subcategory (`public.app-category.action-games`).
+    pub category: Option<String>,
+}
+
+/// `[ios]` in `ackee.toml`: what the iPhone and iPad app says about the game (Phase 100A5).
+///
+/// ```toml
+/// [ios]
+/// bundle_id = "com.studio.blaster"
+/// version = "1.2.0"
+/// build = "42"
+/// orientation = "landscape"
+/// team = "ABCDE12345"
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IosSection {
+    /// `CFBundleIdentifier`; `com.example.<name>` when unset, which installs on a device of
+    /// the developer's own but which App Store Connect refuses.
+    pub bundle_id: Option<String>,
+    /// `CFBundleShortVersionString`: "1.0" when unset.
+    pub version: Option<String>,
+    /// `CFBundleVersion`: "1" when unset.
+    pub build: Option<String>,
+    /// The oldest iOS and iPadOS the app installs on: [`IOS_MINIMUM`] when unset, and never
+    /// lower.
+    pub deployment_target: Option<String>,
+    /// Which ways up the game may be held.
+    pub orientation: IosOrientation,
+    /// The Apple developer team that signs the app (`DEVELOPMENT_TEAM`). Without one, Xcode
+    /// asks for a team when the project is first built for a device.
+    pub team: Option<String>,
+    /// Whether the game sells in-app purchases (Phase 100A25): the app is built with the App
+    /// Store's shim.
+    pub purchases: bool,
+    /// Parallel compile jobs on a remote Mac (100A6); chosen from its memory when unset.
+    pub remote_jobs: Option<u32>,
+}
+
+/// `[ios] orientation`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IosOrientation {
+    /// Any way up the device turns to (an iPhone does not turn upside down).
+    #[default]
+    Any,
+    Portrait,
+    Landscape,
+}
+
+/// `[permissions]` in `ackee.toml`: the reason shown to the player for each runtime permission
+/// the game asks for (Phase 100A19). iOS ends an app that asks for a permission without one.
+///
+/// ```toml
+/// [permissions]
+/// microphone = "Voice chat with your team"
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PermissionsSection {
+    pub microphone: Option<String>,
+    pub camera: Option<String>,
+    pub notifications: Option<String>,
+}
+
+impl PermissionsSection {
+    /// Each permission given a reason, by its name, in a fixed order.
+    pub fn reasons(&self) -> Vec<(&'static str, &str)> {
+        [
+            ("microphone", &self.microphone),
+            ("camera", &self.camera),
+            ("notifications", &self.notifications),
+        ]
+        .into_iter()
+        .filter_map(|(name, reason)| Some((name, reason.as_deref()?)))
+        .collect()
+    }
+}
+
 /// `[package]` in `ackee.toml` (Phase 44a).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -300,6 +408,10 @@ pub struct PackageSection {
     /// `icon = "art/game.ico"`: the `.ico` `ackee package` writes into the Windows executable,
     /// relative to `ackee.toml`.
     pub icon: Option<String>,
+    /// `app_icon = "art/icon.png"`: one square PNG of 1024 pixels or more, from which the app
+    /// icons of every size are made: the macOS `.icns` and the iOS and iPadOS icon set (Phase
+    /// 100A26). A macOS package uses it ahead of `icon`.
+    pub app_icon: Option<String>,
 }
 
 /// One chunk of a packaged game's content.
@@ -848,6 +960,16 @@ pub struct ProjectSection {
 
 /// This engine's version, as `[project] engine` records it and `ackee --version` prints it.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The oldest macOS a build of Ackee or of a game runs on (the owner, 2026-12-03). Every Mac
+/// build is made with `MACOSX_DEPLOYMENT_TARGET` set to it: the engine's own through
+/// `.cargo/config.toml`, the C++ SDK's through its `CMakeLists.txt`, and a game's through the
+/// `ackee` tool, which also writes it into a packaged `.app`'s `LSMinimumSystemVersion`.
+pub const MACOS_MINIMUM: &str = "26.0";
+
+/// The oldest iOS and iPadOS a packaged game installs on (`[ios] deployment_target`'s default
+/// and floor).
+pub const IOS_MINIMUM: &str = "16.0";
 
 /// The lines `ackee new` adds to a new project's `[project]` section for the launcher: the
 /// title (the name, until the developer writes a better one), a description and the engine

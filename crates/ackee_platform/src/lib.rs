@@ -4,14 +4,38 @@
 //! turns platform events into an [`Input`] resource that gameplay code reads.
 
 mod actions;
+pub mod app_menu;
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_vendor = "apple")]
+#[expect(
+    unsafe_code,
+    reason = "GameController and Core Haptics are reached by Objective-C messages, which objc2 \
+              cannot check (scripts/unsafe-allow.toml)"
+)]
+mod apple_pads;
 mod backend;
 pub mod clipboard;
 pub mod contexts;
+pub mod device;
 pub mod display;
+pub mod display_link;
 mod gamepad;
+pub mod ios_device;
+pub mod ios_permissions;
+pub mod ios_text;
+pub mod onscreen;
+#[cfg(target_os = "ios")]
+#[expect(
+    unsafe_code,
+    reason = "UIKit's pasteboard is reached by Objective-C messages, which objc2 cannot \
+              check (scripts/unsafe-allow.toml)"
+)]
+mod pasteboard;
+pub mod permissions;
 pub mod players;
+pub mod power;
 pub mod text_input;
+pub mod touch;
 pub mod window_icon;
 
 use std::collections::HashSet;
@@ -20,7 +44,7 @@ use ackee_core::math::Vec2;
 pub use actions::{
     AnalogBinding, AxisBinding, Binding, ClockEvent, INPUT_RECORDING_VERSION, InputMap,
     InputRecording, KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, PlatformEvent,
-    PlatformValue, TextEvent, WheelDirection,
+    PlatformValue, TextEvent, TouchEvent, WheelDirection,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;
@@ -172,9 +196,82 @@ pub struct Input {
     /// What the IME is composing and has not committed (Phase 70d): held from frame to frame
     /// until the IME changes it, commits it or is turned off.
     composition: Option<Composition>,
+    /// Fingers on a touchscreen and their gestures (Phase 100A14).
+    touches: touch::Touches,
+    /// The game's on-screen controls, and what they hold as a pad would.
+    touch_controls: Option<onscreen::TouchControls>,
+    touch_pad: onscreen::TouchPad,
 }
 
 impl Input {
+    /// The fingers on the screen and this frame's gestures.
+    pub fn touches(&self) -> &touch::Touches {
+        &self.touches
+    }
+
+    /// Moves the touch clock on by the frame's time (the engine's, so a replay sees the same
+    /// gestures), reporting a long press that has come due. The engine calls it once a frame,
+    /// before gameplay runs.
+    pub fn advance_touch(&mut self, seconds: f64) {
+        self.touches.advance(seconds);
+        if let Some(controls) = &mut self.touch_controls {
+            controls.update(&self.touches, &mut self.touch_pad);
+        }
+    }
+
+    /// One finger's event: what the window reports, or what a replay plays back. Positions are
+    /// physical pixels.
+    pub fn touch_event(
+        &mut self,
+        id: u64,
+        phase: touch::TouchPhase,
+        position: Vec2,
+        pressure: Option<f32>,
+    ) {
+        if phase == touch::TouchPhase::Started {
+            self.pads.last_device = InputDevice::Touch;
+        }
+        self.touches.handle(id, phase, position, pressure);
+    }
+
+    /// Puts the game's on-screen controls in force (`None` takes them away); the input map's
+    /// pad bindings read what they hold from the next frame.
+    pub fn set_touch_controls(&mut self, controls: Option<onscreen::TouchControls>) {
+        self.touch_controls = controls;
+        if self.touch_controls.is_none() {
+            self.touch_pad = onscreen::TouchPad::default();
+        }
+    }
+
+    /// Places the on-screen controls an input map declared on a window `window` pixels across
+    /// and down, inside `safe_area` (insets in pixels), at `pixels_per_unit` pixels a UI unit
+    /// ([`onscreen::TouchControls::lay_out`]).
+    pub fn lay_out_touch_controls(
+        &mut self,
+        window: Vec2,
+        safe_area: [f32; 4],
+        pixels_per_unit: f32,
+    ) {
+        if let Some(controls) = &mut self.touch_controls {
+            controls.lay_out(window, safe_area, pixels_per_unit);
+        }
+    }
+
+    /// The on-screen controls in force, to draw them.
+    pub fn touch_controls(&self) -> Option<&onscreen::TouchControls> {
+        self.touch_controls.as_ref()
+    }
+
+    /// The controls, to change what the player chose of them (Phase 100A15).
+    pub fn touch_controls_mut(&mut self) -> Option<&mut onscreen::TouchControls> {
+        self.touch_controls.as_mut()
+    }
+
+    /// What the on-screen controls hold, as a pad would.
+    pub fn touch_pad(&self) -> &onscreen::TouchPad {
+        &self.touch_pad
+    }
+
     /// Is the key currently held?
     pub fn key_down(&self, key: KeyCode) -> bool {
         self.keys_down.contains(&key)
@@ -244,6 +341,7 @@ impl Input {
     /// Tells the input the window's scale factor, which pixel scrolling is divided by.
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
         self.scale_factor = scale_factor;
+        self.touches.set_scale_factor(scale_factor);
     }
 
     /// Mouse buttons pressed this frame, in a stable order.
@@ -375,6 +473,15 @@ impl Input {
                 self.cursor_position = Some(position);
             }
             WindowEvent::CursorLeft { .. } => self.cursor_position = None,
+            WindowEvent::Touch(touch) => {
+                let pressure = touch.force.map(|force| force.normalized() as f32);
+                self.touch_event(
+                    touch.id,
+                    touch.phase.into(),
+                    Vec2::new(touch.location.x as f32, touch.location.y as f32),
+                    pressure,
+                );
+            }
             WindowEvent::Resized(size) => {
                 self.window_size = Some(Vec2::new(size.width as f32, size.height as f32));
             }
@@ -406,6 +513,8 @@ impl Input {
                 // A pad is not the window's, but a game in the background should not be
                 // played by it either; the backend ignores pads until focus comes back.
                 self.release_pads();
+                // A finger on the screen of a window in the background is no longer ours.
+                self.touches.cancel_all();
             }
             _ => {}
         }
@@ -421,6 +530,8 @@ impl Input {
         self.mouse_motion = Vec2::ZERO;
         self.scroll_delta = Vec2::ZERO;
         self.text.clear();
+        self.touches.end_frame();
+        self.touch_pad.end_frame();
         self.end_pad_frame();
     }
 

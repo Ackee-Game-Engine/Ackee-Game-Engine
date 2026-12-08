@@ -12,7 +12,8 @@ if [[ $# -ge 1 ]]; then
 fi
 
 offenders=$(
-    cargo metadata --format-version 1 --no-deps "${manifest_args[@]}" | jq -r '
+    # The `+` form: bash 3.2, which macOS ships, calls an empty array unbound under `set -u`.
+    cargo metadata --format-version 1 --no-deps ${manifest_args[@]+"${manifest_args[@]}"} | jq -r '
         .packages[]
         | select(
             (.edition | tonumber) < 2024

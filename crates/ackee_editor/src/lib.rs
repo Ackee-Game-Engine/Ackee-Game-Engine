@@ -145,6 +145,7 @@ pub fn screenshot(
     style(&context);
     let step = Duration::from_secs_f64(1.0 / 60.0);
     for frame in 0..frames.max(1) {
+        app.sync_device_preview();
         app.update(step);
         let texture = app.sync_viewport_texture(&mut painter);
         let input = egui::RawInput {
@@ -166,5 +167,16 @@ pub fn screenshot(
     // A scene saved on the way (by `setup`) has its project's picture on disk before this
     // returns, as it has before a window closes.
     app.finish_project_picture();
+    if app.ui.device_pixels && app.device_preview().is_some() {
+        // A store screenshot (Phase 100A26): the game's own picture at the device's pixels,
+        // without the editor or the device's body around it.
+        return app
+            .editor
+            .world()
+            .resource::<Renderer>()
+            .ok_or_else(|| "the editor has no renderer".to_owned())?
+            .read_pixels()
+            .map_err(|e| e.to_string());
+    }
     read_texture(painter.device(), painter.queue(), &target).map_err(|e| e.to_string())
 }

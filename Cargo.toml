@@ -62,6 +62,7 @@ members = [
     "runtime/ackee_player",
     "runtime/ackee_server",
     "samples/spinner_rust",
+    "samples/handheld_rust",
     "samples/level_tools_extension",
     "samples/demo_rust",
     "samples/blaster_rust",
@@ -131,6 +132,7 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_50",
     "crates/ackee_script_host/test_modules/probe_abi_1_51",
     "crates/ackee_script_host/test_modules/probe_abi_1_52",
+    "crates/ackee_script_host/test_modules/probe_abi_1_53",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.

@@ -332,6 +332,7 @@ impl InputMap {
             axes: self.axes.clone(),
             networked: self.networked.clone(),
             contexts: self.contexts.clone(),
+            touch_controls: self.touch_controls.clone(),
             runtime: Default::default(),
         }
     }

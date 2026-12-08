@@ -89,6 +89,7 @@ pub mod layout;
 pub mod mathf;
 mod media;
 mod mix_desk;
+mod mobile;
 mod music;
 mod nav;
 mod net;
@@ -98,6 +99,7 @@ mod physics;
 mod players;
 mod privacy;
 mod procedural;
+mod purchases;
 mod ragdoll;
 mod reactivity;
 mod reflect;
@@ -164,6 +166,10 @@ pub use key::Key;
 pub use latency::{DriverLatency, LatencyReport, LatencyTechnology, LowLatencyMode};
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
 pub use mix_desk::SoundShape;
+pub use mobile::{
+    Gesture, Haptic, Insets, Lifecycle, Orientation, OrientationLock, Permission, PermissionState,
+    Sensor, Touch,
+};
 pub use music::{BusId, EqBand, Quantize};
 pub use nav::{NavAgent, NavHit, NavLinkInfo, NavLinkKind, NavPath, NavPoint};
 pub use net::{NetMode, NetOwner};
@@ -176,6 +182,7 @@ pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use players::{PadCapabilities, PadMotion, PlayerEvent, PlayerInfo, TriggerEffect};
 pub use privacy::{Consent, Sharing};
 pub use procedural::ProceduralCell;
+pub use purchases::{ProductKind, PurchaseEvent};
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reactivity::Observe;
 pub use reflect::{

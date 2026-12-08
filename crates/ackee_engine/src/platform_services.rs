@@ -61,6 +61,25 @@ pub fn install(world: &mut World, backend: Box<dyn PlatformServices>, save_dir: 
         }
     }
     world.insert_resource(Services::new(backend));
+    if let Some(store) = store() {
+        world.insert_resource(store);
+    }
+}
+
+/// The store in-app purchases go through (Phase 100A25): a test one where `ACKEE_TEST_STORE`
+/// names what it sells, the App Store in an iOS app with the shim, and otherwise none.
+fn store() -> Option<ackee_platform_services::purchases::Store> {
+    use ackee_platform_services::purchases::Store;
+    if let Some(text) = ackee_core::cvar::text_given("platform.test_store") {
+        ackee_core::log::info!(products = %text, "ACKEE_TEST_STORE: purchases go to a test store");
+        return Some(Store::test(&text));
+    }
+    #[cfg(target_os = "ios")]
+    if let Some(store) = ackee_platform_services::storekit::StoreKit::registered() {
+        ackee_core::log::info!("purchases go to the App Store");
+        return Some(Store::new(Box::new(store)));
+    }
+    None
 }
 
 /// The installed services, made (null) where there are none.

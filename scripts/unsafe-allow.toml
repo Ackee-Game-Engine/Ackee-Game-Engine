@@ -47,6 +47,11 @@ extra = 2
 reason = "the frozen ABI 1.52 probe: a module written by hand against the raw table, as every frozen probe is, to prove a 1.52 module still loads under 1.53"
 
 [[allow]]
+crate = "crates/ackee_script_host/test_modules/probe_abi_1_53"
+extra = 2
+reason = "the frozen ABI 1.53 probe: a module written by hand against the raw table, as every frozen probe is, to prove a 1.53 module still loads under 1.54"
+
+[[allow]]
 crate = "crates/ackee_engine"
 extra = 3
 reason = "the wall clock's local offset from UTC (ADR 0153, src/wall_clock.rs): GetTimeZoneInformation on Windows (1) and localtime_r elsewhere (2), each a foreign call that fills one struct, with its safety comment"
@@ -60,3 +65,63 @@ reason = "Phase 26 (ADR 0151): a system's query rows, resources and commands rea
 crate = "sdk/rust/ackee_macros"
 extra = 1
 reason = "Phase 26 (ADR 0151): the #[system] macro's generated entry point, which turns the host's raw system context into the typed parameters"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 1
+reason = "the macOS application menu (Phase 100A1): AppKit's NSMenuItem takes its action as a raw selector, so creating an item with one is unsafe in objc2; the actions are AppKit's own responder methods, in src/app_menu.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 14
+reason = "gamepads through Apple's GameController framework (Phase 100A17): its controllers, profiles, adaptive triggers and motion, and Core Haptics for rumble, are reached by Objective-C messages, which objc2 cannot type without its framework crates; each block has its safety comment, in src/apple_pads.rs (13) and examples/pads.rs (1)"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 2
+reason = "the iOS clipboard (Phase 100A17): arboard has no iOS backend, so copy and paste reach UIKit's UIPasteboard by Objective-C messages, which objc2 cannot type without its framework crates; one block to read and one to write, each with its safety comment, in src/pasteboard.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 1
+reason = "the device's heat and Low Power Mode on macOS and iOS (Phase 100A12): NSProcessInfo's thermalState and isLowPowerModeEnabled are reached by Objective-C messages, which objc2 cannot type without its Foundation crate on iOS; one block with its safety comment, in src/power.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 4
+reason = "frame pacing through CADisplayLink (Phase 100A12): the link's target is an Objective-C class whose init calls NSObject's, the link is made from the window's NSView (macOS) or its class (iOS) with a raw selector, and it is added to its thread's run loop, each a block with its safety comment, in src/display_link.rs"
+
+[[allow]]
+crate = "crates/ackee_render"
+extra = 1
+reason = "the window's Metal surface reached through wgpu's as_hal to set its minimum present duration (Phase 100A12, third_party/PATCHES.md wgpu-hal 11), one block with its safety comment, in src/renderer.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 14
+reason = "the phone's and tablet's own motion, haptics, orientation, keyboard and lifecycle (Phases 100A16 and 100A17): Core Motion, Core Haptics and UIKit's feedback generators, keyboard layout guide, window scene and application are reached by Objective-C messages, which objc2 cannot check without their framework crates; each block with its safety comment, in src/ios_device.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 4
+reason = "the game's memory footprint and the battery for device traces (Phase 100A22): Mach's task_info, iOS's os_proc_available_memory, sysctl's hw.memsize and UIDevice's batteryLevel, each a foreign call with its safety comment, in src/power.rs"
+
+[[allow]]
+crate = "crates/ackee_render"
+extra = 4
+reason = "a frame captured to a .gputrace for Xcode (Phase 100A22): Metal's shared capture manager (twice) and the descriptor's capture object, in src/gpu_capture.rs, and the device reached through wgpu's as_hal, in src/renderer.rs; each block with its safety comment"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 1
+reason = "the on-screen keyboard's text with an IME's composition on iOS (Phase 100A17): the text view main.m writes hands text over as a C string, read once, in src/ios_text.rs"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 7
+reason = "the system's permission prompts on iOS (Phase 100A19): AVFoundation, UserNotifications and the app's bundle by Objective-C messages, each block with its safety comment, in src/ios_permissions.rs"
+
+[[allow]]
+crate = "crates/ackee_platform_services"
+extra = 1
+reason = "in-app purchases on iOS (Phase 100A25): the app's StoreKit shim hands texts over as C strings, read once, in src/storekit.rs"

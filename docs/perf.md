@@ -5525,3 +5525,232 @@ off, 80.7 frames a second (12.39 ms), 24.65 ms and 47.36 ms; on, 79.0 (12.66 ms)
   from a run that showed none of it. The lost devices were not reproduced with their
   cause printed; the likeliest is wgpu-hal's swapchain acquire, which waits one second for an
   image and takes that wait running out for an unexpected driver error.
+
+## Phones, tablets and the Mac (Phase 100A28)
+
+The budgets Part A holds each reference device to. They are targets, set before the devices
+were measured, with what was measured beside them (Phase 100A23), taken with the release player
+on the device. A frame-time row is only met when it holds for ten minutes without the heat
+controller stepping the preset down; a missed one is given from a shorter run.
+
+### Frame time
+
+| Device | Sample, tier, preset | Budget | Measured |
+|---|---|---|---|
+| iPhone 14 (A15, 6 GB) | The platformer, Downlevel, Mobile Low | 16.67 ms (60 fps) | **met**: 598 frames in the last 10 s of ten minutes, nominal heat, 195 MB resident; the first frame 0.8 s after the start, and 10.8 s after the first start of a build |
+| iPad Pro 12.9-inch (M2, 8 GB) | The villa, Full, Mobile High | 33.3 ms (30 fps) | **missed**: 62.7 ms mean, 77.7 ms p99 (2026-12-08), 1.25 GB resident; the forward pass is 33 ms of it and the lamp's shaft in the fog 7.6. It crashed before, and then took 147.5 ms at the whole screen's size |
+| MacBook Pro (Apple silicon, 8 GB) | The villa at 1080p, Full, High | 16.67 ms (60 fps) | **missed**: 41.8 ms mean, 42.6 ms p99 on an M2 (2026-12-07; 140.3 ms before the fog was fixed, below) |
+| MacBook Pro (Apple silicon, 8 GB) | Dynamic GI (Phase 13) at 1080p, its passes alone | 6 ms | **not measurable yet**; the whole frame is 33.7 ms on an M2 (2026-12-07; 57.1 ms before, below) |
+
+The frame budget is the whole frame at the preset's target rate, as the player's report
+counts it, with the render scale the preset starts at (0.75 on Mobile Low). The 6 ms is the
+share of a frame the Phase 11 plan gave dynamic GI on Apple's M-series GPUs. The roadmap names
+the MacBook Pro's chip as an M1; the one these phases were built on reports an Apple M2, so the
+measured row says which it was taken on.
+
+### Memory
+
+| Device | Budget | Why |
+|---|---|---|
+| iPhone 14 | 1.5 GB resident: **met**, 195 MB for the platformer and 519 MB for the third-person template | iOS ends an app above roughly 3 GB on a 6 GB phone; half of that leaves the system and the GPU driver room. Mobile Low's texture budget is 384 MB of it. |
+| iPad Pro 12.9-inch (M2) | 3 GB resident: **met**, 1.25 GB for the villa | The same share of 8 GB; Mobile High's texture budget is 1.5 GB of it. |
+| MacBook Pro (Apple silicon, 8 GB) | 4 GB resident | Unified memory: what the game takes the editor, Xcode and the build cannot have. **Met**: the villa peaks at 1.3 GB, the GI tour at 0.9 GB (below). |
+
+Resident is the process's physical footprint, as Xcode's memory gauge and the player's report
+give it, the GPU's allocations included (on Apple silicon they are the same memory).
+
+### Size and the edit loop
+
+| What | Budget | Why |
+|---|---|---|
+| The platformer's IPA | 200 MB | Above it the App Store asks before downloading over a phone's data. Not measured: no build has been made for the store yet (100A24). |
+| The villa's IPA, installed | 4 GB, the rest as on-demand resources | The App Store's limit for the app itself; `ackee package --chunk` (100A24) moves the rest to on-demand packs. Not measured. |
+| The platformer's `.app`, notarized | 200 MB | The same game as the IPA; Metal shaders and the player are the same. **Met** at 75 MB, signed ad hoc and not yet notarized (below). |
+| An asset or graph edit, saved to shown on the iPhone | 2 s | Part A's "done" for the live link (100A21). **Met** at about 0.5 s: a saved level, iPhone 14, by cable. |
+
+### Measured on the Mac (Phase 100A23)
+
+Taken 2026-12-04 on a 13-inch MacBook Pro (M2, 2022, 8 GB) on macOS 26, Metal, with the
+packaged release players (`ackee package --static`).
+The window is headless at 1920×1080, which the Mac's compositor does not pace, so these are
+the GPU's own frame times.
+
+```bash
+target/debug/ackee package samples/villa_rust --static --out out/villa
+/usr/bin/time -l out/villa/villa_rust --mute --headless-size 1920x1080 \
+    --frames 400 --frame-times 200
+target/debug/ackee package samples/gi_rust --static --out out/gi
+/usr/bin/time -l out/gi/gi_rust --mute --headless-size 1920x1080 \
+    --replay samples/gi_assets/replays/tour.ron --frames 900 --frame-times 600
+```
+
+| Run | Mean | Median | 99th percentile | Peak footprint |
+|---|---|---|---|---|
+| The villa, Full, High (200 frames after 200) | 140.33 ms (7 fps) | 143.99 ms | 158.71 ms | 1.22–1.30 GB |
+| The GI tour, Full (600 frames after 300) | 57.13 ms (17 fps) | 57.62 ms | 70.05 ms | 0.91 GB |
+
+Peak footprint is `time -l`'s, which on Apple silicon counts the GPU's allocations. The
+platformer's `.app` (`ackee package samples/platformer_rust --target macos`) is 75 MB.
+
+Both frame budgets are missed by a wide margin, the villa's by more than eight times. They
+are left as they were set: they are what a Mac should do, and this is where the work is.
+
+- **Where the villa's frame goes.** Apple's GPUs take no timestamps inside a pass, so
+  `--perf-report` has no per-pass times on Metal and the 6 ms GI row cannot be read off it.
+  An Instruments trace (`xcrun xctrace record --template 'Metal System Trace'`), taken while
+  the Metal work was under way with a build that compiled its shaders without fast math, put
+  most of the villa's frame in two places: the forward pass's fragment shading and the froxel
+  fog's compute. Those two are where the Mac's first optimisation goes, and a per-pass split
+  through Metal's counter sample buffers at stage boundaries is what would let the GI row be
+  measured.
+- **Not yet measured:** ten minutes at a time, as the rows ask; and the heat controller's
+  steps over such a run.
+
+### Measured on the iPad Pro (Phases 100A2, 100A17, 100A22)
+
+The 12.9-inch iPad Pro (6th generation, M2, 8 GB, iPadOS 26.6.2), running
+`samples/handheld_rust` (a lit cube on a floor, the Full tier, at the screen's own 2732 × 2048,
+no frame rate limit) from `ackee run --device`, with `--trace` and the trace pulled back:
+
+```bash
+ackee run samples/handheld_rust --device=<UDID> --team <team> --frames 1500 \
+  --pull handheld.ackt -- --trace handheld.ackt
+ackee trace info samples/handheld_rust/dist/handheld_rust-ios/pulled/handheld.ackt
+```
+
+| What | Measured |
+|---|---|
+| Frame time (the trace's last 10 s, 373 frames) | 26.70 ms mean (37.4 fps), 25.02 ms median, 29.95 ms 99th percentile |
+| Where the frame goes | `acquire` 26 ms: waiting for a drawable, so the GPU is the limit at the screen's full resolution |
+| Startup, first launch of a build | 24.6 s building the pipelines (Metal compiles every shader), the first frame after it |
+| Startup, later launches | 0.31 s building the pipelines from Metal's cache; the first frame 0.6 s after the process starts |
+| Memory footprint | 674 MB in the trace's last 10 s; 1,541 MB at its peak, while the pipelines built |
+| Memory budget (half of what iPadOS lets the app have) | 2,560 MB: **met** |
+| Thermal state, Low Power Mode, battery | nominal, off, 100% (the trace's counters) |
+
+The iPad's frame time budget is the villa's at Mobile High, still to be run (100A23).
+
+**Building it on the 8 GB Mac.** `ackee run --device` after a change to two engine crates
+(`ackee_core` and `ackee_platform`, so 35 crates compiled again for `aarch64-apple-ios`, then
+Xcode's link and signing, the install and a 25-second run): 6 minutes in all, the largest
+process at 1.34 GB resident, with `-j 2`. A first build for a device target, with nothing
+compiled yet, is still to be timed.
+
+### The forward pass on the iPhone (Phase 100A23)
+
+Measured 2026-12-07 on an iPhone 14 with `samples/handheld_rust` (a cube and a floor under a
+sun). On Mobile Mid (Full tier, 0.85 of the screen) it ran at 38 frames a second, and Instruments
+put 22.7 ms of each frame in the forward pass alone. Drawing the same scene at 0.3 of the screen
+held 60, and so did the Downlevel tier: the cost was the fragment shader, and not what it ran but
+how much of it there was. An Apple GPU pays in registers for every branch a shader has.
+
+Three changes, none of which changes the picture (`tests/lean_forward.rs`):
+
+- the main light's shadow and the reflection are each looked up in one place, where the shadow
+  had four and the reflection three (every platform);
+- the two cascades a shadow blends between are one look-up in a loop (every platform);
+- on Apple's GPUs, a plain material (no layers, scattering, relief or detail normal) in a frame
+  with no toon shading, decals, surface weather, dynamic probes or debug view is drawn by a
+  forward shader built without the code for those (`LEAN`). `ACKEE_LEAN_FORWARD=off` turns it
+  off.
+
+| Where | Before | Looked up once | And lean |
+|---|---|---|---|
+| M2, `mobile_presets`' scene, Mid, 2152×994 headless | 9.64 ms | 8.50 ms | **4.41 ms** |
+| iPhone 14, handheld, Mid: frames shown in 10 s | about 380 | 589 | **596** (60 fps) |
+| iPhone 14, handheld, at the full screen's size: frames in 10 s | not taken | 592 | **599** (60 fps) |
+
+The frames shown in ten seconds are the figure to read on the phone: a trace's mean frame there
+leaves out the wait for the display, and the phone's GPU slows its clock to what the display
+needs, so neither it nor a pass's time compares two builds that both hold 60.
+
+Ten minutes of it on Mobile Mid (36,000 frames) held 60: the last ten seconds showed 599 frames,
+with 451 MB resident of the 1.5 GB budget. The phone started warm (`fair`) and had cooled to
+`nominal` three minutes in, where it ended.
+
+### 120 frames a second on the iPad Pro (Phase 100A7)
+
+`samples/handheld_rust` with no frame rate limit on the 12.9-inch iPad Pro (M2), ten minutes each
+(2026-12-08):
+
+| Preset | Frames a second |
+|---|---|
+| Mobile Low, Downlevel | **119 or 120 in 596 of the 600 seconds**, 102 in the worst |
+| Mobile High, Full | 120 for five minutes and three quarters, then about 92; the thermal state stayed nominal |
+
+It ran at 37 on Mobile High before the forward pass, the window's images and the pixels drawn were
+seen to (below).
+
+### Forty frames a second on the iPhone (Phase 100A23)
+
+With the fog fixed (below), the two 3D starters both ran at exactly 41 frames a second on the
+iPhone 14, shown for one refresh and two by turns, though the GPU drew a frame in 15 ms and was
+idle for a third of the time, at its lowest clock (2026-12-07, Instruments). A window on iOS has three images,
+and one that is taken is held until the display has shown it and moved on. The renderer took
+each before it recorded the frame, so it was held through the CPU's work as well as the GPU's,
+and the next frame waited for an image with nothing on the GPU.
+
+On iOS the frame is now drawn into a texture of its own and submitted, and only then is an image
+taken and the frame copied into it (`ACKEE_LATE_ACQUIRE` turns it on or off). A frame with no
+lamps and nothing that reflects the scene also has a forward shader without the code for either
+(`BARE`, on top of `LEAN` below).
+
+| iPhone 14, Mobile Mid, frames shown in 10 s | As it was | With the fog fixed | Image taken late |
+|---|---|---|---|
+| `starter_third_person_rust` | 86 (8.8 fps) | 399 | **599** (60 fps) |
+| `starter_top_down_rust` (no fog) | 399 | 399 | **599** (60 fps) |
+
+### Fog on Apple's GPUs (Phase 100A23)
+
+Found 2026-12-07 with `samples/starter_third_person_rust`, which ran at 8.8 frames a second on an
+iPhone 14: Instruments put 102 ms of each frame in the fog, 921,600 froxels of it, and 6.5 ms in
+the forward pass. Lighting the froxels was not the cost; the resolve after it was. It keeps a tile
+of 600 values in workgroup memory, which wgpu has zeroed first, and on Metal one thread of a group
+writes the zeroes while the other 255 wait. The resolve writes the whole tile before reading any
+of it, so it asks for no zeroes now, and neither do the dynamic probes' blend, the ocean's
+transform and the foliage's cull, which are the same shape. No picture changes.
+
+A phone or a tablet also has an eighth of the froxels (80 × 45 × 32), with one tap of the sun's
+shadow in each; `ACKEE_COARSE_FOG` turns that on or off anywhere.
+
+| M2, `mobile_presets`' scene, Mid, 2152×994 headless | Whole frame |
+|---|---|
+| No fog | 4.47 ms |
+| Fog, as it was | 54.76 ms |
+| Fog, not zeroed | **5.46 ms** |
+| Fog, not zeroed, a phone's grid | **4.48 ms** |
+
+### Frame pacing on the Mac (Phase 100A12)
+
+The spinner (`samples/spinner_rust`) in a 1280 × 720 window under a frame rate limit, on the
+M2's built-in display at 60 Hz, traced with Instruments' Display, Frame Lifetimes and Hitches
+instruments. A frame counts as shown when WindowServer first reads the drawable the player
+wrote, from the trace's `metal-io-surface-access` table. Nothing else in the trace separates
+the game's frames: Frame Lifetimes lists the screen's composited frames, and the iOS Simulator,
+running beside it, redrew those at 60 Hz throughout.
+
+```bash
+cargo build -p ackee_player -p spinner_rust
+ACKEE_DISPLAY_LINK=on xcrun xctrace record --instrument Display --instrument 'Frame Lifetimes' \
+  --instrument Hitches --output on.trace --launch -- target/debug/ackee_player \
+  --module target/debug/libspinner_rust.dylib --component Spinner --window-size 1280x720 \
+  --frame-rate-limit 30 --frames 300 --mute --no-hot-reload
+```
+
+| Limit | Paced by | Minimum present duration | Frames shown for the limit's refreshes | 1 | 3 | 4+ |
+|---|---|---|---|---|---|---|
+| 30 | the clock | none (before) | 161 of 212 (75.9%) | 26 | 25 | 0 |
+| 30 | the display link | none | 171 of 216 (79.2%) | 24 | 18 | 3 |
+| 30 | the display link | 25 ms | **270 of 274 (98.5%)** | 2 | 1 | 1 |
+| 30 | the clock (`ACKEE_DISPLAY_LINK=off`) | 25 ms | **273 of 273 (100%)** | 0 | 0 | 0 |
+| 60 | V-Sync (the limit stands aside) | none | **369 of 371 (99.5%)** | – | 0 | 1 (a 5-refresh stall) |
+
+The columns 1, 3 and 4+ count frames shown for that many refreshes instead (at 60, the 2 is
+one frame shown for two). The link alone started every frame on its tick, 33.3 ± 0.1 ms
+apart, and the frames still bunched: the drawable is shown at the first refresh after the GPU
+finishes, which fell either side of a refresh from one frame to the next. The minimum
+duration (third_party/PATCHES.md, wgpu-hal 11) is what keeps them two refreshes each, with
+the link or without it. The link is kept for what the clock cannot know: a ProMotion screen's
+rate and the moment each refresh comes. The iPhone 14 run the roadmap asks for is not done
+yet.
+

@@ -24,6 +24,7 @@
 //! Only 8-bit surface formats take the picture: an HDR surface (16-bit float or 10-bit) shows
 //! the background alone, cleared by a render pass with no pipeline either.
 
+use crate::graph::BeginPass as _;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
@@ -431,7 +432,7 @@ impl Showing {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("startup splash"),
             });
-        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        drop(encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("startup splash"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,

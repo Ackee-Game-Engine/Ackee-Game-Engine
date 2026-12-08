@@ -12,6 +12,7 @@
 //! GPU each frame in a pass of their own, sampled by the surface for displacement near the
 //! camera, slopes and folding. Visual only: no query reads them.
 
+use crate::graph::BeginPass as _;
 use std::sync::Arc;
 
 use ackee_core::math::{Mat4, Vec3};
@@ -541,7 +542,8 @@ impl FftOcean {
                 layout: Some(&pipeline_layout),
                 module: &module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                // Each writes its workgroup memory whole before it reads it.
+                compilation_options: crate::shader::unzeroed_workgroup_memory(),
                 cache: None,
             })
         };
@@ -1380,7 +1382,7 @@ impl WaterRenderer {
                 }))
             })
             .collect();
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee water"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: color,

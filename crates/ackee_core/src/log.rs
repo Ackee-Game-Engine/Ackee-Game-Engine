@@ -15,8 +15,8 @@ use tracing_subscriber::EnvFilter;
 const FILTER_VARIABLES: [&str; 2] = ["ACKEE_LOG", "RUST_LOG"];
 
 /// What is logged: `ACKEE_LOG`, else `RUST_LOG`, in `tracing`'s directive syntax
-/// (`warn,ackee_render=debug`), else `info`. A filter that does not parse is reported on
-/// stderr and the next one is tried, so a typo never silences the log.
+/// (`warn,ackee_render=debug`), else [`DEFAULT_FILTER`]. A filter that does not parse is
+/// reported on stderr and the next one is tried, so a typo never silences the log.
 fn filter() -> EnvFilter {
     // `ACKEE_LOG` is `core.log`'s old name (Phase 85b): the console variable, so a value the
     // command line gave it counts too.
@@ -37,8 +37,12 @@ fn filter_from(var: impl Fn(&str) -> Option<String>) -> EnvFilter {
             Err(error) => eprintln!("ignoring {name}={directives:?}: {error}"),
         }
     }
-    EnvFilter::new("info")
+    EnvFilter::new(DEFAULT_FILTER)
 }
+
+/// What is logged when nothing says: `info`, but winit's iOS event loop only for errors. It
+/// warns of its own event order every frame there (winit 0.30), which says nothing of the game.
+const DEFAULT_FILTER: &str = "info,winit::platform_impl::ios::app_state=error";
 
 /// Installs the default console logger, filtered as `filter` says. Safe to call more than
 /// once; later calls (or an already-installed subscriber) are ignored.

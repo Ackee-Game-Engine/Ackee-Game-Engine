@@ -12,12 +12,14 @@ mod follow_ups;
 mod frameworks;
 mod front_of_house;
 mod full_body;
+mod handheld;
 mod inventory;
 mod layouts;
 mod pads;
 mod players;
 mod reactivity;
 mod render_extras;
+mod shopper;
 mod synth;
 mod timekeeper;
 mod two_d;
@@ -49,6 +51,8 @@ pub use front_of_house::{FrontOfHouse, check_front_of_house};
 #[allow(unused_imports)]
 pub use full_body::check_full_body;
 #[allow(unused_imports)]
+pub use handheld::check_handheld;
+#[allow(unused_imports)]
 pub use inventory::inventory_transcript;
 #[allow(unused_imports)]
 pub use layouts::{check_layout_draws, check_layouts, check_screens};
@@ -60,6 +64,8 @@ pub use players::check_players;
 pub use reactivity::{check_reactivity, check_requirements_end_with_modules};
 #[allow(unused_imports)]
 pub use render_extras::check_render_extras;
+#[allow(unused_imports)]
+pub use shopper::check_shopper;
 #[allow(unused_imports)]
 pub use synth::check_synth;
 #[allow(unused_imports)]
@@ -1994,6 +2000,28 @@ pub fn probe_abi_1_50() -> PathBuf {
         target_dir
             .join("debug")
             .join(library_file_name("probe_abi_1_50"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.53 probe module and returns its path.
+pub fn probe_abi_1_53() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_53");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_53", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_53 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_53"))
     })
     .clone()
 }

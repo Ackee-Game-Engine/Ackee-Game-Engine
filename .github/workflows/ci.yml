@@ -47,6 +47,8 @@ jobs:
           # 1.97.1 is the minimum supported Rust (edition 2024) for the whole engine.
           - { os: ubuntu-24.04, toolchain: "1.97.1" }
           - { os: windows-latest, toolchain: stable }
+          # The Apple code (Metal, AppKit, UIKit, Core Motion) only builds on a Mac (Phase 100A4).
+          - { os: macos-26, toolchain: stable }
     env:
       # Overrides rust-toolchain.toml so the MSRV row really uses 1.97.1.
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
@@ -71,6 +73,11 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
         shell: bash
+      - name: The engine checks for iOS (Phase 100A4)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          cargo check --target aarch64-apple-ios -p ackee_engine -p ackee_player
       - name: The runtime crates check for wasm32
         if: matrix.toolchain == 'stable' && runner.os == 'Linux'
         run: |
@@ -239,12 +246,106 @@ jobs:
       - name: Test (includes C++17 rejection test)
         run: ctest --test-dir build/sdk --output-on-failure
 
+  # A Mac in the cloud (Phases 100A4 and 100A6): what a hosted Mac can check without a GPU of
+  # its own. The tests that need none, the C++ SDK on Apple clang and Homebrew LLVM 18, the
+  # `.app` smoke run, and an iOS game built by `ackee run --device` for the Simulator and
+  # played there to its first frames (100A5, 100A8). Metal rendering, parity and the editor's
+  # screenshots are `scripts/ci-local.sh test parity macos` on the reference MacBook Pro.
+  macos:
+    name: macOS / ${{ matrix.part }}
+    runs-on: macos-26
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, cpp-sdk, packages]
+    env:
+      # A hosted Mac's disk holds the engine's build only without debug info.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Git LFS object ids
+        if: matrix.part != 'cpp-sdk'
+        id: lfs
+        shell: bash
+        run: echo "id=$(git lfs ls-files -l | cut -d' ' -f1 | sort | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        if: matrix.part != 'cpp-sdk'
+        with:
+          path: .git/lfs
+          key: lfs-${{ steps.lfs.outputs.id }}
+          restore-keys: lfs-
+      - if: matrix.part != 'cpp-sdk'
+        run: git lfs pull
+      - name: Install Rust stable
+        if: matrix.part != 'cpp-sdk'
+        run: rustup toolchain install stable --profile minimal --target aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.part != 'cpp-sdk'
+        with:
+          key: macos-${{ matrix.part }}
+      - uses: taiki-e/install-action@v2
+        if: matrix.part == 'tests'
+        with:
+          tool: nextest
+      - name: The tests that need no GPU
+        if: matrix.part == 'tests'
+        run: cargo nextest run --profile flaky $LIGHT_PACKAGES
+      - name: The C++ SDK with Apple clang (modules off) and Homebrew LLVM 18 (modules on)
+        if: matrix.part == 'cpp-sdk'
+        run: |
+          brew install ninja llvm@18
+          llvm=$(brew --prefix llvm@18)
+          for std in 20 23; do
+            cmake -S sdk/cpp -B build/apple-$std -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_CXX_STANDARD=$std -DCMAKE_CXX_STANDARD_REQUIRED=ON -DCMAKE_CXX_EXTENSIONS=OFF \
+              -DACKEE_USE_MODULES=OFF -DACKEE_BUILD_TESTS=ON -DACKEE_WARNINGS_AS_ERRORS=ON
+            cmake --build build/apple-$std
+            ctest --test-dir build/apple-$std --output-on-failure
+            cmake -S sdk/cpp -B build/llvm18-$std -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_CXX_COMPILER="$llvm/bin/clang++" \
+              -DCMAKE_CXX_STANDARD=$std -DCMAKE_CXX_STANDARD_REQUIRED=ON -DCMAKE_CXX_EXTENSIONS=OFF \
+              -DACKEE_USE_MODULES=ON -DACKEE_BUILD_TESTS=ON -DACKEE_WARNINGS_AS_ERRORS=ON
+            cmake --build build/llvm18-$std
+            ctest --test-dir build/llvm18-$std --output-on-failure
+          done
+      - name: The .app plays the recorded session to the desktop package's report
+        if: matrix.part == 'packages'
+        run: |
+          cargo build -p ackee_cli -p ackee_player
+          replay="$PWD/samples/blaster_assets/replays/play.ron"
+          target/debug/ackee package samples/blaster_rust --target macos --out smoke/app
+          target/debug/ackee package samples/blaster_rust --static --out smoke/desktop
+          app=$(ls -d smoke/app/*.app | head -1)
+          codesign --verify --strict "$app"
+          exe=$(ls "$app/Contents/MacOS/" | head -1)
+          "$app/Contents/MacOS/$exe" --replay "$replay" --simulate --frames 900 --mute --report smoke/app.json
+          smoke/desktop/blaster_rust --replay "$replay" --simulate --frames 900 --mute --report smoke/desktop.json
+          cmp smoke/app.json smoke/desktop.json
+          rm -rf smoke samples/blaster_rust/build-static
+      - name: An iOS build from `ackee run --device`, played in the Simulator
+        if: matrix.part == 'packages'
+        run: |
+          # An iPhone of the newest iOS runtime, by its UDID: a hosted Mac has several runtimes,
+          # each with an iPhone of the same name.
+          simulator=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          runtimes = [r for r in devices if '.iOS-' in r and any(d['name'].startswith('iPhone') for d in devices[r])]
+          newest = max(runtimes, key=lambda r: [int(p) for p in r.rsplit('iOS-', 1)[1].split('-')])
+          print(next(d['udid'] for d in devices[newest] if d['name'].startswith('iPhone')))
+          ")
+          echo "simulator: $simulator"
+          # A game with a scene: only those are packaged for iOS.
+          target/debug/ackee run samples/handheld_rust --device="$simulator" --frames 120
+
   # The one check main's ruleset requires (.github/rulesets/main-ci.json): it passes when every
   # job above did. Jobs and matrix rows can then be added or renamed without touching the rule.
   passed:
     name: CI passed
     if: always()
-    needs: [lint, test, docs, miri, unsafe-count, rust-editions, notices, cpp-sdk]
+    needs: [lint, test, docs, miri, unsafe-count, rust-editions, notices, cpp-sdk, macos]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job succeeded

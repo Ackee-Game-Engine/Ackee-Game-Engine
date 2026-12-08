@@ -71,6 +71,9 @@ fn surface_state_none() -> SurfaceState {
 
 // Whether the scene has any surface state at all.
 fn surface_state_present() -> bool {
+    @if(LEAN)
+    return false;
+    @if(!LEAN)
     return frame.surface.w > 0.0;
 }
 

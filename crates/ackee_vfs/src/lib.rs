@@ -49,6 +49,12 @@ pub trait Source: Send + Sync + std::fmt::Debug {
         self.read(name).map(|bytes| bytes.len() as u64)
     }
 
+    /// When a file was last written, for a source whose files change while it is mounted (a
+    /// directory). `None` by default: a pack's never do.
+    fn modified(&self, _name: &str) -> Option<std::time::SystemTime> {
+        None
+    }
+
     /// Reads a file without blocking the caller. The default runs [`Source::read`] on the I/O
     /// workers; sources that are asynchronous by nature override it.
     fn read_async(self: Arc<Self>, name: &str) -> Pending<io::Result<Vec<u8>>>
@@ -121,6 +127,10 @@ impl Source for DirectorySource {
     fn size(&self, name: &str) -> io::Result<u64> {
         Ok(std::fs::metadata(self.checked(name)?)?.len())
     }
+
+    fn modified(&self, name: &str) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.path(name)?).ok()?.modified().ok()
+    }
 }
 
 impl DirectorySource {
@@ -177,6 +187,23 @@ pub fn unmount(root: impl AsRef<Path>) {
         .unwrap_or_else(|e| e.into_inner())
         .retain(|mount| mount.root != root);
     MOUNTS_CHANGED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Says a mounted source's files have changed (the live link put one in a mounted directory),
+/// so every [`Stamp`] of a mounted file goes stale.
+pub fn mounted_files_changed() {
+    MOUNTS_CHANGED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// When the file [`read`] would find was last written: a watcher's question. `None` for a file
+/// in a pack, which is never written, and where there is no such file.
+pub fn modified(path: impl AsRef<Path>) -> Option<std::time::SystemTime> {
+    let path = path.as_ref();
+    match find(path) {
+        Some((source, name)) => source.modified(&name),
+        None if removed(path) => None,
+        None => std::fs::metadata(path).ok()?.modified().ok(),
+    }
 }
 
 /// Whether anything is mounted.

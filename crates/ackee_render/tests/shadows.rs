@@ -197,8 +197,17 @@ fn spot_lights_cast_shadows() {
     let lit = local_scene(&mut renderer, &assets, occluder, spot(false));
     // The cube hides the floor below it from the camera, so the shadow shows as a ring.
     assert!(darker(&shadowed, &lit) > 40, "{}", darker(&shadowed, &lit));
-    // Far from the cube the floor is unchanged.
-    assert_eq!(shadowed.pixel(64, 8), lit.pixel(64, 8));
+    // Far from the cube the floor is unchanged, to the last level of a channel: that far out
+    // the floor is all but black, and Metal on an M2 rounds one channel of it a level apart
+    // between the two frames (Phase 100A2).
+    let (far_shadowed, far_lit) = (shadowed.pixel(64, 8), lit.pixel(64, 8));
+    assert!(
+        far_shadowed
+            .iter()
+            .zip(far_lit)
+            .all(|(a, b)| a.abs_diff(b) <= 1),
+        "{far_shadowed:?} against {far_lit:?}"
+    );
 }
 
 #[test]

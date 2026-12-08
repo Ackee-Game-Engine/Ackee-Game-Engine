@@ -21,6 +21,7 @@
 //! the vertex path while they are highlighted. Not virtual geometry, terrain, foliage, crowds,
 //! hair strands or particles, and nothing outside the pictures.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -475,7 +476,7 @@ impl HighlightGpu {
         let Some((_, group)) = &self.group else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee highlight"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: hdr,

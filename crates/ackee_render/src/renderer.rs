@@ -1,6 +1,7 @@
 //! GPU device, render targets, resources, and the frame graph of shadow, forward,
 //! post-processing and UI passes.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use ackee_asset::{ColorSpace, CookedTexture, ImageData, MeshData, TextureData, TextureEncoding};
@@ -339,6 +340,9 @@ pub struct Material {
     /// frame's ([`CharacterUniforms`]), not the material's.
     built_wrinkles: [f32; 4],
     built_pupil: [f32; 4],
+    /// Whether the lean forward shader draws it as the whole one would ([`LeanPipelines`]): a
+    /// standard surface with no layers, scattering, relief or detail normal.
+    lean: bool,
 }
 
 impl Material {
@@ -1657,6 +1661,17 @@ impl PipelineKey {
         )
     }
 
+    /// Whether there is a lean pipeline for this key ([`LeanPipelines`]): an opaque or masked
+    /// lit template, unmorphed.
+    fn takes_lean(self) -> bool {
+        !self.morphing
+            && self.graph == 0
+            && matches!(
+                self.template,
+                MaterialTemplate::Lit | MaterialTemplate::Masked
+            )
+    }
+
     /// Whether the GPU-driven path can draw this key. Skinned meshes are posed rather than
     /// fetched, morphing ones carry a vertex buffer the arena knows nothing about, and
     /// transparent ones have to be drawn back to front. A mirrored draw takes the vertex
@@ -1967,6 +1982,9 @@ pub(crate) struct FrameSettings {
     opacity_micromaps: bool,
     /// Whether the forward pass tests against the pre-pass's depth ([`Renderer::set_depth_reuse`]).
     depth_reuse: bool,
+    /// Whether plain materials draw with the lean forward shader where it is built
+    /// ([`Renderer::set_lean_forward`]).
+    lean_forward: bool,
     /// Where the frame's pipeline comes from (ADR 0069): the graphics setting and the project,
     /// with the active camera's filled in as the frame is taken.
     pipeline: crate::deferred::PipelineChoice,
@@ -2662,6 +2680,9 @@ pub(crate) enum FrameCommand {
     SetTextureFeedback(bool),
     /// [`Renderer::shift_origin`]: the world moved by `-delta` under the camera.
     ShiftOrigin(Vec3),
+    /// [`Renderer::set_min_present_duration`]: the least time a presented frame stays on
+    /// screen, in seconds (Phase 100A12).
+    SetMinPresentDuration(f64),
 }
 
 /// A command can go to another thread with the packet (not on the web, where there is no
@@ -3341,6 +3362,45 @@ impl CopySchedule {
     }
 }
 
+/// How many frames drawn to an offscreen or recording target may be on the GPU at once.
+///
+/// A window's frames are paced by its drawables; nothing paces a headless run's, which can
+/// queue command buffers far faster than the GPU finishes them. An iPad gives a process only
+/// so many: the demo's headless run, recording its passes in parallel, ran out of them in its
+/// first frames (`Failed to allocate IOGPUDeviceShmem`). Three frames keep the GPU busy and
+/// the queue short; what is drawn does not change.
+const OFFSCREEN_IN_FLIGHT: usize = 3;
+
+/// The same for a window on an iPhone or an iPad, whose drawables do not hold a scene with as
+/// many passes as the villa's to few enough: it ran out in its first frames too, on an iPad Pro.
+const WINDOW_IN_FLIGHT: usize = 1;
+
+impl RenderFrame {
+    /// Waits, after an offscreen frame's last submit, for the frame [`OFFSCREEN_IN_FLIGHT`]
+    /// frames before it to finish on the GPU.
+    fn bound_offscreen_frames(&mut self) {
+        let most = match matches!(self.target, Target::Surface { .. }) {
+            true if cfg!(target_os = "ios") => WINDOW_IN_FLIGHT,
+            true => return,
+            false => OFFSCREEN_IN_FLIGHT,
+        };
+        // An empty submit's index is reached once everything submitted before it has run.
+        let index = self.queue.submit(std::iter::empty());
+        self.offscreen_frames.push_back(index);
+        while self.offscreen_frames.len() > most {
+            let Some(oldest) = self.offscreen_frames.pop_front() else {
+                break;
+            };
+            if let Err(error) = self.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(oldest),
+                timeout: None,
+            }) {
+                tracing::warn!(%error, "waiting for an offscreen frame");
+            }
+        }
+    }
+}
+
 /// On the web there is no render thread, and no presenter to schedule around.
 #[cfg(target_arch = "wasm32")]
 #[derive(Default)]
@@ -3787,7 +3847,7 @@ fn present_held_image(
             label: Some("ackee frame generation held frame"),
         });
     {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee frame generation held frame"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,
@@ -4080,7 +4140,31 @@ impl RenderFrame {
                 Ok(())
             }
             FrameCommand::SetTextureFeedback(on) => self.set_texture_feedback(on),
+            FrameCommand::SetMinPresentDuration(seconds) => {
+                self.apply_min_present_duration(seconds);
+                Ok(())
+            }
         }
+    }
+
+    /// The window's surface keeps each frame it presents on screen at least `seconds`, where
+    /// the back end can (Metal's `presentDrawable:afterMinimumDuration:`, through the patched
+    /// wgpu-hal); elsewhere, and without a window, nothing changes.
+    fn apply_min_present_duration(&mut self, seconds: f64) {
+        let Target::Surface { surface, .. } = &self.target else {
+            return;
+        };
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            // SAFETY: the surface is only read to set a value it keeps behind an atomic; the
+            // guard is dropped here and no hal resource is destroyed through it.
+            if let Some(hal) = unsafe { surface.as_hal::<wgpu::hal::api::Metal>() } {
+                hal.set_min_present_duration(seconds);
+                tracing::debug!(seconds, "the window presents with a minimum duration");
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let _ = (surface, seconds);
     }
 }
 
@@ -4354,6 +4438,13 @@ pub(crate) struct RenderFrame {
     /// Whether the forward pass may test against the pre-pass's depth
     /// ([`Renderer::set_depth_reuse`]).
     depth_reuse_on: bool,
+    /// [`Renderer::set_lean_forward`].
+    lean_forward: bool,
+    /// The passes of the frame the tile audit last looked at, and what it has found.
+    tile_audited: Vec<&'static str>,
+    /// What a window's frame is drawn into before its image is taken ([`Self::presents_late`]).
+    late_target: Option<(wgpu::Texture, wgpu::TextureView)>,
+    tile_warnings: std::collections::BTreeSet<crate::graph::TileWarning>,
     /// The scalability settings the frame draws with ([`Renderer::set_scalability`]).
     scalability: crate::scalability::Scalability,
     shadow_light_layout: wgpu::BindGroupLayout,
@@ -4469,6 +4560,10 @@ pub(crate) struct RenderFrame {
     /// A render thread's generating window's submits, around the presenter's copies, and the
     /// last real frame whose gap after its generated frame it has learnt from.
     copy_schedule: CopySchedule,
+    /// The submissions of the last frames drawn to an offscreen or recording target, which
+    /// nothing presents and so nothing paces: a frame waits for the one [`OFFSCREEN_IN_FLIGHT`]
+    /// frames before it (Phase 100A2).
+    offscreen_frames: std::collections::VecDeque<wgpu::SubmissionIndex>,
     observed_key: Option<std::time::Duration>,
     /// When a render thread's generating window's presents were finished on the GPU, where the
     /// device can say ([`crate::present_timing`]): made with the first such present.
@@ -4785,6 +4880,25 @@ impl Renderer {
         vsync: bool,
         hdr: bool,
     ) -> Result<Self, RenderError> {
+        Ok(
+            Self::start_with_surface_hdr(target, width, height, vsync, hdr)
+                .await?
+                .finish(),
+        )
+    }
+
+    /// The quick half of [`Renderer::with_surface_hdr`]: the device up and the window's surface
+    /// configured. [`WindowStart::finish`] builds the pipelines, which is most of a cold start
+    /// (seconds where the shader cache is empty), and may run on another thread, so the thread
+    /// that owns the window keeps answering it meanwhile: iOS ends an app whose main thread
+    /// does not answer for long enough (Phase 100A8).
+    pub async fn start_with_surface_hdr(
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        hdr: bool,
+    ) -> Result<WindowStart, RenderError> {
         let choice = crate::backend::preferred_backend();
         let attempts = crate::backend::window_attempts(choice);
         let ((surface, adapter, device, queue), fell_back) =
@@ -4838,34 +4952,28 @@ impl Renderer {
         config.desired_maximum_frame_latency = 2;
         // The startup splash copies its picture into the swapchain image.
         crate::splash::prepare(&mut config, &caps);
+        // So does a frame whose image is taken late.
+        if late_acquire() && caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+            config.usage |= wgpu::TextureUsages::COPY_DST;
+        }
         surface.configure(&device, &config);
         let surface = std::sync::Arc::new(surface);
         // The driver's low latency mode, where it was asked for and the window has one
         // (NVIDIA Reflex, ADR 0126); it takes the swapchain just configured.
         let low_latency = crate::low_latency::LowLatency::for_window(&adapter, &device, &surface);
-        // Shown from now until the game's first frame: the build below is most of a cold start.
-        crate::splash::begin(&surface, &device, &queue, &config);
-
-        let color_format = config.format;
-        let health = crate::device_health::DeviceHealth::watch(&device);
-        let mut renderer = Self::build(
+        Ok(WindowStart {
             adapter,
             device,
             queue,
-            health,
-            Target::Surface { surface, config },
-            color_format,
-            width.max(1),
-            height.max(1),
-        );
-        renderer.frame.sync_mut().vsync_mode = vsync_mode;
-        renderer.assets.settings.vsync = vsync_mode;
-        renderer.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
-        renderer.assets.low_latency = low_latency;
-        renderer.frame.sync_mut().present_modes = caps.present_modes;
-        renderer.assets.backend_outcome = backend_outcome;
-        crate::splash::end();
-        Ok(renderer)
+            surface,
+            config,
+            present_modes: caps.present_modes,
+            vsync_mode,
+            low_latency,
+            backend_outcome,
+            width: width.max(1),
+            height: height.max(1),
+        })
     }
 
     /// Creates a renderer that draws into an offscreen texture (tests, screenshots, CI).
@@ -5787,7 +5895,8 @@ impl Renderer {
 
         let objects = ObjectBuffers::new(&device, object_layout, caps.tier == Tier::Full, 64);
         let indirect_capacity = 64;
-        let indirect_buffer = create_indirect_buffer(&device, indirect_capacity);
+        let indirect_buffer =
+            create_indirect_buffer(&device, indirect_capacity, caps.indirect_draws);
         let skin_alignment = palette_alignment(&device);
         let skin_storage = caps.tier == Tier::Full;
         let skin_window = PaletteLayout::new(skin_storage, skin_alignment, 0, []).window;
@@ -5896,6 +6005,7 @@ impl Renderer {
             mega_geometry: true,
             opacity_micromaps: true,
             depth_reuse: false,
+            lean_forward: true,
             pipeline: crate::deferred::PipelineChoice {
                 project: crate::deferred::RenderPipeline::from_env(),
                 ..Default::default()
@@ -6006,6 +6116,7 @@ impl Renderer {
                 ready_clock: None,
                 ready_pacer: Default::default(),
                 copy_schedule: CopySchedule::default(),
+                offscreen_frames: std::collections::VecDeque::new(),
                 observed_key: None,
                 pipelined: false,
                 dynamic,
@@ -6043,6 +6154,10 @@ impl Renderer {
                 mega_geometry_on: true,
                 opacity_micromaps_on: true,
                 depth_reuse_on: false,
+                lean_forward: true,
+                tile_audited: Vec::new(),
+                late_target: None,
+                tile_warnings: Default::default(),
                 scalability: Default::default(),
                 shadow_light_layout,
                 shadow_maps,
@@ -7262,6 +7377,71 @@ impl Renderer {
             Some(file) => file.save(),
             None => Ok(()),
         }
+    }
+
+    /// The level has loaded: from here, a pipeline a frame has to build is counted in
+    /// [`Renderer::pipelines_built_since_load`] (Phase 100A13).
+    pub fn mark_loaded(&mut self) {
+        self.frame.sync_mut().scene.built_in_frames = 0;
+    }
+
+    /// Pipelines frames built since [`Renderer::mark_loaded`]: each one compiled mid-play,
+    /// a hitch on a phone. A level warmed with what a test run recorded builds none.
+    pub fn pipelines_built_since_load(&self) -> u32 {
+        self.frame.sync().scene.built_in_frames
+    }
+
+    /// The pipelines this renderer built on demand, for a level's warm list: what
+    /// [`Renderer::warm_pipelines`] builds at load on the next run. Sorted, so a recording of
+    /// the same level is the same file.
+    pub fn pipeline_warm_list(&self) -> crate::PipelineWarmList {
+        let scene = &self.frame.sync().scene;
+        let mut list = crate::PipelineWarmList::default();
+        for key in scene.forward.keys().filter(|key| key.morphing) {
+            list.forward.push(crate::WarmForward {
+                template: key.template,
+                skinned: key.skinned,
+                double_sided: key.double_sided,
+                mirrored: key.mirrored,
+            });
+        }
+        list.overdraw = scene.overdraw_morphing.keys().copied().collect();
+        list.shadows = scene.shadows_morphing.keys().copied().collect();
+        list.sort();
+        list
+    }
+
+    /// Builds the pipelines a warm list names that are not built yet, before play, so the
+    /// first frames that draw with them do not stop to compile them. Returns how many it
+    /// built. Through the pipeline cache where the backend has one.
+    pub fn warm_pipelines(&mut self, list: &crate::PipelineWarmList) -> usize {
+        let frame = self.frame.sync_mut();
+        let device = frame.device.clone();
+        let scene = &mut frame.scene;
+        let mut built = 0;
+        for warm in &list.forward {
+            built += usize::from(scene.ensure_forward(
+                &device,
+                PipelineKey {
+                    template: warm.template,
+                    skinned: warm.skinned,
+                    double_sided: warm.double_sided,
+                    morphing: true,
+                    graph: 0,
+                    mirrored: warm.mirrored,
+                },
+            ));
+        }
+        for &skinned in &list.overdraw {
+            built += usize::from(scene.ensure_overdraw(&device, skinned));
+        }
+        for &(mode, skinned) in &list.shadows {
+            // Only the shadow modes there are.
+            if mode <= 2 {
+                built += usize::from(scene.ensure_shadow(&device, mode, skinned));
+            }
+        }
+        built
     }
 
     /// Adds line segments to draw over the next frame, hidden behind scene geometry unless
@@ -10026,6 +10206,44 @@ impl Renderer {
         &self.frame.published().present_modes
     }
 
+    /// Starts capturing the GPU's work into `path`, a `.gputrace` Xcode's Metal debugger opens,
+    /// with each render-graph pass a debug group named as the pass (Phase 100A22); see
+    /// `gpu_capture.rs`. Only Metal writes one, and only where `MTL_CAPTURE_ENABLED=1`.
+    pub fn start_gpu_capture(&self, path: &std::path::Path) -> Result<(), String> {
+        #[cfg(target_vendor = "apple")]
+        {
+            // SAFETY: the device is only read to name it to Metal's capture manager; the guard
+            // is dropped here and nothing of the hal's is destroyed through it.
+            let Some(hal) = (unsafe { self.assets.device.as_hal::<wgpu::hal::api::Metal>() })
+            else {
+                return Err("a GPU capture to a file is Metal's; this renderer is not".into());
+            };
+            crate::gpu_capture::start(hal.raw_device(), path)
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            let _ = path;
+            Err("a GPU capture to a file is Metal's (Xcode); elsewhere, RenderDoc or PIX".into())
+        }
+    }
+
+    /// Ends what [`Renderer::start_gpu_capture`] started, writing its file.
+    pub fn stop_gpu_capture(&self) {
+        #[cfg(target_vendor = "apple")]
+        crate::gpu_capture::stop();
+    }
+
+    /// Keeps each frame the window presents on screen at least `seconds` before the next
+    /// replaces it; 0 presents each at the refresh after it is drawn, as by default. The windowed
+    /// runner sets it while the display link paces a frame rate limit (Phase 100A12), so that a
+    /// limit of a whole number of refreshes shows every frame for the same number of them. Only
+    /// Metal acts on it; every other back end, and a renderer without a window, ignores it.
+    pub fn set_min_present_duration(&mut self, seconds: f64) {
+        let _ = self
+            .frame
+            .command(FrameCommand::SetMinPresentDuration(seconds));
+    }
+
     /// Asks for a frame rate limit in frames a second, 0 for none (`frame_rate_limit` by name).
     /// Negative and non-finite values are taken as 0. Only the windowed runner acts on it --
     /// it paces the *rendered* frames, so with frame generation twice as many are presented --
@@ -10317,6 +10535,75 @@ impl RenderFrame {
             }
             Target::Offscreen { .. } => Ok(None),
         }
+    }
+
+    /// Whether this frame is drawn into a texture of its own and copied into the window's image,
+    /// which is only taken once the frame is with the GPU (`r.late_acquire`; on an iPhone or an
+    /// iPad unless it says). Makes the texture.
+    ///
+    /// A window on iOS has three images, and one that is taken is held until the display has
+    /// shown it and moved on. Taken before the frame was drawn, each was held through the CPU's
+    /// work on it as well as the GPU's: the next frame waited for one with the GPU idle, and a
+    /// frame the GPU draws in 15 ms was shown forty times a second (docs/perf.md, *Forty frames
+    /// a second on the iPhone*).
+    fn presents_late(&mut self) -> bool {
+        let Target::Surface { config, .. } = &self.target else {
+            return false;
+        };
+        if !late_acquire()
+            || self.frame_generation.enabled()
+            || !config.usage.contains(wgpu::TextureUsages::COPY_DST)
+        {
+            self.late_target = None;
+            return false;
+        }
+        let (width, height, format) = (config.width, config.height, config.format);
+        let fits = self.late_target.as_ref().is_some_and(|(texture, _)| {
+            (texture.width(), texture.height(), texture.format()) == (width, height, format)
+        });
+        if !fits {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee window frame"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            self.late_target = Some((texture, view));
+        }
+        true
+    }
+
+    /// Takes the window's image for the frame just submitted, and copies the frame into it
+    /// ([`Self::presents_late`]); `None` where the window has none to give.
+    fn acquire_late(&mut self) -> Result<Option<Acquired>, RenderError> {
+        let Some(acquired) = self.acquire()? else {
+            return Ok(None);
+        };
+        if let Some((frame, _)) = &self.late_target
+            && frame.size() == acquired.texture().size()
+        {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("ackee window frame"),
+                });
+            encoder.copy_texture_to_texture(
+                frame.as_image_copy(),
+                acquired.texture().as_image_copy(),
+                frame.size(),
+            );
+            self.queue.submit([encoder.finish()]);
+        }
+        Ok(Some(acquired))
     }
 
     /// Presents an acquired texture whose commands are submitted, and notes it.
@@ -10918,6 +11205,14 @@ impl Renderer {
             ("meshlet reuse", &scene.meshlet_reuse),
             ("mesh shader", &scene.meshlet_tasks),
             ("mesh shader reuse", &scene.meshlet_tasks_reuse),
+            ("lean forward", &scene.lean.forward),
+            ("lean forward reuse", &scene.lean.forward_reuse),
+            ("lean meshlet", &scene.lean.meshlet),
+            ("lean meshlet reuse", &scene.lean.meshlet_reuse),
+            ("bare forward", &scene.bare.forward),
+            ("bare forward reuse", &scene.bare.forward_reuse),
+            ("bare meshlet", &scene.bare.meshlet),
+            ("bare meshlet reuse", &scene.bare.meshlet_reuse),
         ] {
             lines.extend(set.keys().map(|key| format!("{kind} {key:?}")));
         }
@@ -11577,6 +11872,21 @@ impl Renderer {
     /// pre-pass already took for the nearest surface there, is drawn rather than seen through.
     pub fn set_depth_reuse(&mut self, on: bool) {
         self.assets.settings.depth_reuse = on;
+    }
+
+    /// What the frames drawn so far load and store for nothing (Phase 100A10), in a development
+    /// build, which also logs it; empty in a release one.
+    #[doc(hidden)]
+    pub fn tile_warnings(&self) -> Vec<crate::graph::TileWarning> {
+        self.frame.sync().tile_warnings.iter().cloned().collect()
+    }
+
+    /// Whether plain materials draw with the lean forward shader, on the devices that build it
+    /// (Apple's); on by default. The picture is the same either way: for a test or a measurement
+    /// that compares the two.
+    #[doc(hidden)]
+    pub fn set_lean_forward(&mut self, on: bool) {
+        self.assets.settings.lean_forward = on;
     }
 
     /// Whether the forward pass tests against the pre-pass's depth
@@ -12658,7 +12968,12 @@ impl Renderer {
         }
         let srgb = color_space == ColorSpace::Srgb;
         let compressed = self.assets.caps.compressed_textures;
+        let astc = self.assets.caps.astc_textures;
         let (format, data): (wgpu::TextureFormat, Vec<u8>) = match texture.encoding {
+            TextureEncoding::Astc4x4 | TextureEncoding::Astc8x8 if astc => (
+                astc_format(texture.encoding, srgb).expect("an ASTC encoding"),
+                texture.levels.concat(),
+            ),
             TextureEncoding::Bc7 if compressed => (
                 if srgb {
                     wgpu::TextureFormat::Bc7RgbaUnormSrgb
@@ -12697,7 +13012,9 @@ impl Renderer {
             TextureEncoding::Bc7
             | TextureEncoding::Bc5
             | TextureEncoding::Bc1
-            | TextureEncoding::Bc4 => (
+            | TextureEncoding::Bc4
+            | TextureEncoding::Astc4x4
+            | TextureEncoding::Astc8x8 => (
                 rgba8_format(color_space),
                 (0..texture.levels.len())
                     .flat_map(|level| texture.decode_level(level).rgba8)
@@ -13580,9 +13897,16 @@ impl Renderer {
                 layout: &self.assets.material_layout,
                 entries: &entries,
             });
+        let lean = desc.graph.is_none()
+            && desc.surface_kind == crate::faces::SurfaceKind::Standard
+            && layer_flags == 0
+            && subsurface.is_none()
+            && template_uniform.surface[0] == 0.0
+            && template_uniform.surface[2] == 0.0;
         Material {
             bind_group,
             uniform,
+            lean,
             built_wrinkles: [
                 0.0,
                 0.0,
@@ -13850,6 +14174,7 @@ impl RenderFrame {
             scene_lists_clustered,
             mega_geometry,
             opacity_micromaps,
+            lean_forward,
             depth_reuse,
             pipeline,
             gbuffer_view,
@@ -13945,6 +14270,7 @@ impl RenderFrame {
         self.mega_geometry_on = mega_geometry;
         self.opacity_micromaps_on = opacity_micromaps;
         self.depth_reuse_on = depth_reuse;
+        self.lean_forward = lean_forward;
         self.scalability = scalability;
     }
 }
@@ -15777,8 +16103,11 @@ impl RenderFrame {
         // A render thread's generating window acquires after the frame is submitted, so the
         // real frame the presenter holds can be shown while this one is drawn (Phase 23).
         let late = self.late_generation();
+        // An iPhone's or an iPad's window does too, so the GPU has this frame's work while the
+        // display still holds every image.
+        let late_present = !late && self.presents_late();
         // Acquire the frame first so a skipped frame does no work.
-        let surface_texture = match self.presents() && !late {
+        let surface_texture = match self.presents() && !late && !late_present {
             true => match self.acquire()? {
                 Some(acquired) => Some(acquired),
                 None => return Ok(()),
@@ -16024,7 +16353,7 @@ impl RenderFrame {
         };
         let (decal_margin, fog_margin) = (
             margin(None),
-            margin(Some((crate::fog::FROXELS.0, crate::fog::FROXELS.1))),
+            margin(Some((crate::fog::froxels().0, crate::fog::froxels().1))),
         );
         let kept_decals = match self.decals.as_mut() {
             Some(decals) if self.caps.tier == Tier::Full => {
@@ -16543,6 +16872,19 @@ impl RenderFrame {
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        // Whether the frame has nothing the lean forward shader leaves out ([`LeanPipelines`]):
+        // what its every-frame flags say here, as the whole shader would read them.
+        let plain_frame = frame.toon[0] <= 0.5
+            && frame.debug[0] == 0
+            && frame.light_counts[2] == 0
+            && frame.surface[3] <= 0.0;
+        // And what the bare one leaves out besides: lamps, what reflects the scene, and the
+        // clouds' shadows.
+        let bare_lights = frame.light_counts[1] == 0
+            && frame.screen[3] <= 0.0
+            && frame.reflections[0] <= 0.0
+            && frame.planar_params[0] <= 0.0
+            && frame.cloud_shadow[3] <= 0.0;
         // The mirror's view of the frame (planar.rs): the camera's uniform with the view
         // replaced by its mirror image, and everything that belongs to the camera's own
         // screen switched off, because none of it was made for this view.
@@ -17907,17 +18249,22 @@ impl RenderFrame {
         }
         // The pipelines and per-mesh groups a morphing draw needs, built the first frame that
         // asks for them. A Full-tier frame poses its faces in a compute pass and never does.
+        let mut built = 0;
         for draw in forward.iter().filter(|d| d.key.morphing) {
-            self.scene.ensure_forward(&self.device, draw.key);
+            built += u32::from(self.scene.ensure_forward(&self.device, draw.key));
             // The overdraw view draws the same vertices through a pipeline of its own. Built
             // whether or not the frame is in that view, so that turning the view on mid-frame
             // can never find a pipeline missing.
-            self.scene.ensure_overdraw(&self.device, draw.key.skinned);
+            built += u32::from(self.scene.ensure_overdraw(&self.device, draw.key.skinned));
         }
         for draw in shadow_casters.iter().flatten().filter(|d| d.key.morphing) {
-            self.scene
-                .ensure_shadow(&self.device, draw.shadow_mode(), draw.key.skinned);
+            built += u32::from(self.scene.ensure_shadow(
+                &self.device,
+                draw.shadow_mode(),
+                draw.key.skinned,
+            ));
         }
+        self.scene.built_in_frames += built;
         for draw in forward
             .iter()
             .chain(shadow_casters.iter().flatten())
@@ -18185,7 +18532,8 @@ impl RenderFrame {
         if indirect && !forward_batches.is_empty() {
             if forward_batches.len() > self.indirect_capacity {
                 self.indirect_capacity = forward_batches.len().next_power_of_two();
-                self.indirect_buffer = create_indirect_buffer(&self.device, self.indirect_capacity);
+                self.indirect_buffer =
+                    create_indirect_buffer(&self.device, self.indirect_capacity, true);
             }
             let mut args = Vec::with_capacity(forward_batches.len() * 20);
             let meshes = crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes);
@@ -18816,9 +19164,11 @@ impl RenderFrame {
             (_, _, Some(targets)) => targets.hudless_view(),
             (Target::Offscreen { view, .. }, _, None) => view,
             (Target::Surface { .. } | Target::Recording { .. }, Some(view), None) => view,
-            (Target::Surface { .. } | Target::Recording { .. }, None, None) => {
-                unreachable!("presented frames are acquired above")
-            }
+            (Target::Surface { .. } | Target::Recording { .. }, None, None) => self
+                .late_target
+                .as_ref()
+                .map(|(_, view)| view)
+                .expect("presented frames are acquired above, or drawn into this"),
         };
 
         let ui_images = std::mem::take(&mut content.ui_images);
@@ -18857,6 +19207,13 @@ impl RenderFrame {
         if let Some(probes) = self.probes.as_mut() {
             probes.prepare(&self.queue, camera_position, trace_probes);
         }
+        let lean_frame = plain_frame && !trace_probes && self.lean_forward;
+        let bare_frame = bare_lights
+            && self
+                .reflection_probes
+                .as_ref()
+                .is_none_or(|probes| probes.is_empty())
+            && content.reflection_probes.is_empty();
         if let Some(reflection_probes) = self.reflection_probes.as_mut().filter(|_| voxelize) {
             // A ray may travel as far as the coarsest cascade reaches.
             let reach = self
@@ -19585,7 +19942,7 @@ impl RenderFrame {
                 });
             }
             graph.add_pass("virtual resolve", &[seen], &[hdr], move |ctx| {
-                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ackee virtual resolve"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: ctx.view(hdr),
@@ -19636,7 +19993,7 @@ impl RenderFrame {
         let record_shadow_view = |encoder: &mut wgpu::CommandEncoder,
                                   index: usize,
                                   target: &wgpu::TextureView| {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee shadow view"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -19960,6 +20317,7 @@ impl RenderFrame {
                     mirror_colour,
                     mirror_depth,
                     Some(wgpu::Color::TRANSPARENT),
+                    wgpu::StoreOp::Discard,
                 );
                 let mut current = None;
                 for b in reflection_batches {
@@ -20041,7 +20399,7 @@ impl RenderFrame {
             let tint_target = graph.import("coloured shadows", tints);
             graph.add_pass("coloured shadows", &[], &[tint_target], move |ctx| {
                 for (cascade, casters) in tint_casters.iter().enumerate().take(layer_count) {
-                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee coloured shadow view"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &shadow_maps.tint_layers[cascade],
@@ -20182,8 +20540,14 @@ impl RenderFrame {
             let foliage_frame = &foliage_frame;
             let vat_frame = &vat_frame;
             let impostor_frame = &impostor_frame;
+            // The pre-pass's own depth buffer, which a frame that does not reuse it needs no longer
+            // than the passes that draw over it.
+            let pre_pass_depth = match depth_reuse {
+                true => depth,
+                false => graph.import_scratch("pre-pass depth", screen_space.depth_buffer_view()),
+            };
             let motion_reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
-            let mut motion_writes = vec![scene_depth, velocity, normals, scatter];
+            let mut motion_writes = vec![scene_depth, velocity, normals, scatter, pre_pass_depth];
             motion_writes.extend(guide_targets.into_iter().flatten());
             graph.add_pass(
                 "depth and motion",
@@ -20202,13 +20566,11 @@ impl RenderFrame {
                         })
                     };
                     let target = |view, clear| attachment(view, wgpu::LoadOp::Clear(clear));
-                    let depth_attachment = |load| {
+                    let last_store = ctx.store(pre_pass_depth);
+                    let depth_attachment = |load, store| {
                         Some(wgpu::RenderPassDepthStencilAttachment {
                             view: screen_space.depth_buffer_view(),
-                            depth_ops: Some(wgpu::Operations {
-                                load,
-                                store: wgpu::StoreOp::Store,
-                            }),
+                            depth_ops: Some(wgpu::Operations { load, store }),
                             stencil_ops: None,
                         })
                     };
@@ -20353,10 +20715,13 @@ impl RenderFrame {
                         target(ctx.view(scatter), wgpu::Color::WHITE),
                     ];
                     let Some([diffuse, f0, guide_depth]) = guide_targets else {
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee depth and motion"),
                             color_attachments: &usual,
-                            depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                            depth_stencil_attachment: depth_attachment(
+                                wgpu::LoadOp::Clear(1.0),
+                                last_store,
+                            ),
                             timestamp_writes: None,
                             occlusion_query_set: None,
                             multiview_mask: None,
@@ -20386,10 +20751,13 @@ impl RenderFrame {
                                 },
                             ),
                         ]);
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee depth and motion with ray reconstruction guides"),
                             color_attachments: &attachments,
-                            depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                            depth_stencil_attachment: depth_attachment(
+                                wgpu::LoadOp::Clear(1.0),
+                                wgpu::StoreOp::Store,
+                            ),
                             timestamp_writes: None,
                             occlusion_query_set: None,
                             multiview_mask: None,
@@ -20398,10 +20766,10 @@ impl RenderFrame {
                     }
                     let keep = [velocity, scene_depth, normals, scatter]
                         .map(|id| attachment(ctx.view(id), wgpu::LoadOp::Load));
-                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee depth and motion"),
                         color_attachments: &keep,
-                        depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Load),
+                        depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Load, last_store),
                         timestamp_writes: None,
                         occlusion_query_set: None,
                         multiview_mask: None,
@@ -20420,7 +20788,7 @@ impl RenderFrame {
                 graph.add_pass(
                     "hair depth and motion",
                     &reads,
-                    &[scene_depth, velocity, normals, scatter],
+                    &[scene_depth, velocity, normals, scatter, pre_pass_depth],
                     move |ctx| {
                         let keep = |view| {
                             Some(wgpu::RenderPassColorAttachment {
@@ -20433,7 +20801,7 @@ impl RenderFrame {
                                 },
                             })
                         };
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee hair depth and motion"),
                             color_attachments: &[
                                 keep(ctx.view(velocity)),
@@ -20446,7 +20814,7 @@ impl RenderFrame {
                                     view: screen_space.depth_buffer_view(),
                                     depth_ops: Some(wgpu::Operations {
                                         load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                        store: ctx.store(pre_pass_depth),
                                     }),
                                     stencil_ops: None,
                                 },
@@ -20467,96 +20835,105 @@ impl RenderFrame {
             {
                 let ids = graph.import("object ids", ids_view);
                 let id_batches = &forward_batches;
-                graph.add_pass("object ids", &[scene_depth, velocity], &[ids], move |ctx| {
-                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("ackee object ids"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: ctx.view(ids),
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: screen_space.depth_buffer_view(),
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    for (i, b) in id_batches.iter().enumerate() {
-                        let (key, material, handle, skin, posed, morph) = b.key;
-                        if key.template == MaterialTemplate::Transparent {
-                            continue;
-                        }
-                        let masked = key.template == MaterialTemplate::Masked;
-                        let path = match (key.skinned, key.morphing, posed.is_some()) {
-                            (true, true, _) => crate::screen_space::MotionPath::MorphSkinned,
-                            (false, true, _) => crate::screen_space::MotionPath::Morphed,
-                            (true, false, _) => crate::screen_space::MotionPath::Skinned,
-                            (false, false, true) => crate::screen_space::MotionPath::Posed,
-                            (false, false, false) => crate::screen_space::MotionPath::Static,
-                        };
-                        let Some(pipeline) = screen_space.object_id_pipeline(masked, path) else {
-                            continue;
-                        };
-                        pass.set_pipeline(pipeline);
-                        pass.set_bind_group(0, &screen_space.view_group, &[]);
-                        let material = materials.get(material).expect("filtered above");
-                        pass.set_bind_group(1, &material.bind_group, &[]);
-                        let (group, offsets, instance) =
-                            screen_space.object_group(objects, b.first);
-                        pass.set_bind_group(2, group, &offsets);
-                        let mesh = meshes.get(handle).expect("filtered above");
-                        if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
-                            continue;
-                        }
-                        if let Some(skin) = skin.filter(|_| !key.morphing) {
-                            pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
-                            let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
-                            pass.set_vertex_buffer(1, skin_buffer.slice(..));
-                        }
-                        if let (true, Some(group), Some(morph), Some(table)) = (
-                            key.morphing,
-                            screen_space.morph_group(handle.to_bits(), key.skinned),
-                            morph,
-                            mesh.vertex_morphs.as_ref(),
-                        ) {
-                            match (key.skinned, skin) {
-                                (true, Some(skin)) => {
-                                    pass.set_bind_group(3, group, &[skin, skin, morph, morph]);
+                graph.add_pass(
+                    "object ids",
+                    &[scene_depth, velocity, pre_pass_depth],
+                    &[ids],
+                    move |ctx| {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("ackee object ids"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: ctx.view(ids),
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: screen_space.depth_buffer_view(),
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: ctx.store(pre_pass_depth),
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        for (i, b) in id_batches.iter().enumerate() {
+                            let (key, material, handle, skin, posed, morph) = b.key;
+                            if key.template == MaterialTemplate::Transparent {
+                                continue;
+                            }
+                            let masked = key.template == MaterialTemplate::Masked;
+                            let path = match (key.skinned, key.morphing, posed.is_some()) {
+                                (true, true, _) => crate::screen_space::MotionPath::MorphSkinned,
+                                (false, true, _) => crate::screen_space::MotionPath::Morphed,
+                                (true, false, _) => crate::screen_space::MotionPath::Skinned,
+                                (false, false, true) => crate::screen_space::MotionPath::Posed,
+                                (false, false, false) => crate::screen_space::MotionPath::Static,
+                            };
+                            let Some(pipeline) = screen_space.object_id_pipeline(masked, path)
+                            else {
+                                continue;
+                            };
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, &screen_space.view_group, &[]);
+                            let material = materials.get(material).expect("filtered above");
+                            pass.set_bind_group(1, &material.bind_group, &[]);
+                            let (group, offsets, instance) =
+                                screen_space.object_group(objects, b.first);
+                            pass.set_bind_group(2, group, &offsets);
+                            let mesh = meshes.get(handle).expect("filtered above");
+                            if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                                continue;
+                            }
+                            if let Some(skin) = skin.filter(|_| !key.morphing) {
+                                pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
+                                let skin_buffer =
+                                    mesh.skin_buffer.as_ref().expect("filtered above");
+                                pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                            }
+                            if let (true, Some(group), Some(morph), Some(table)) = (
+                                key.morphing,
+                                screen_space.morph_group(handle.to_bits(), key.skinned),
+                                morph,
+                                mesh.vertex_morphs.as_ref(),
+                            ) {
+                                match (key.skinned, skin) {
+                                    (true, Some(skin)) => {
+                                        pass.set_bind_group(3, group, &[skin, skin, morph, morph]);
+                                    }
+                                    _ => pass.set_bind_group(3, group, &[morph, morph]),
                                 }
-                                _ => pass.set_bind_group(3, group, &[morph, morph]),
+                                if key.skinned
+                                    && let Some(buffer) = mesh.skin_buffer.as_ref()
+                                {
+                                    pass.set_vertex_buffer(1, buffer.slice(..));
+                                }
+                                pass.set_vertex_buffer(
+                                    morph_row_slot(key.skinned),
+                                    table.rows.slice(..),
+                                );
                             }
-                            if key.skinned
-                                && let Some(buffer) = mesh.skin_buffer.as_ref()
-                            {
-                                pass.set_vertex_buffer(1, buffer.slice(..));
+                            if let (Some(range), Some(skinning)) = (previous_posed[i], skinning) {
+                                let stride = crate::skinning::POSITION_STRIDE;
+                                pass.set_vertex_buffer(
+                                    1,
+                                    skinning
+                                        .previous_positions(range.warm)
+                                        .slice(u64::from(range.current) * stride..),
+                                );
                             }
-                            pass.set_vertex_buffer(
-                                morph_row_slot(key.skinned),
-                                table.rows.slice(..),
-                            );
+                            pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                         }
-                        if let (Some(range), Some(skinning)) = (previous_posed[i], skinning) {
-                            let stride = crate::skinning::POSITION_STRIDE;
-                            pass.set_vertex_buffer(
-                                1,
-                                skinning
-                                    .previous_positions(range.warm)
-                                    .slice(u64::from(range.current) * stride..),
-                            );
-                        }
-                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
-                    }
-                });
+                    },
+                );
             }
             // The highlight mask (highlight.rs, ADR 0153): the highlighted draws again, through
             // the pre-pass's vertex stages. Every one first with no depth test, writing its
@@ -20572,10 +20949,10 @@ impl RenderFrame {
                 let marks = &highlight_marks;
                 graph.add_pass(
                     "highlight mask",
-                    &[scene_depth, velocity],
+                    &[scene_depth, velocity, pre_pass_depth],
                     &[mask],
                     move |ctx| {
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee highlight mask"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                 view: ctx.view(mask),
@@ -20591,7 +20968,7 @@ impl RenderFrame {
                                     view: screen_space.depth_buffer_view(),
                                     depth_ops: Some(wgpu::Operations {
                                         load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                        store: ctx.store(pre_pass_depth),
                                     }),
                                     stencil_ops: None,
                                 },
@@ -20795,7 +21172,8 @@ impl RenderFrame {
                 // occlusion, the reflections and the temporal filter read it after this.
                 let draw_meshlet_motion = &draw_meshlet_motion;
                 // Ray Reconstruction's guides too, where the frame writes them.
-                let mut recovery_writes = vec![scene_depth, velocity, normals, scatter];
+                let mut recovery_writes =
+                    vec![scene_depth, velocity, normals, scatter, pre_pass_depth];
                 recovery_writes.extend(guide_targets.into_iter().flatten());
                 graph.add_pass(
                     "depth and motion recovery",
@@ -20825,7 +21203,7 @@ impl RenderFrame {
                                 .flatten()
                                 .map(|id| target(ctx.view(id))),
                         );
-                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                             label: Some("ackee depth and motion recovery"),
                             color_attachments: &attachments,
                             depth_stencil_attachment: Some(
@@ -20833,7 +21211,7 @@ impl RenderFrame {
                                     view: screen_space.depth_buffer_view(),
                                     depth_ops: Some(wgpu::Operations {
                                         load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                        store: ctx.store(pre_pass_depth),
                                     }),
                                     stencil_ops: None,
                                 },
@@ -20903,24 +21281,30 @@ impl RenderFrame {
                 }
                 let b = &forward_batches[i];
                 let (key, material, handle, skin, posed, morph) = b.key;
-                if current != Some(key) {
-                    let reused = key
-                        .reuse_key()
-                        .filter(|_| reuse)
-                        .and_then(|reused| scene.forward_reuse.get(&reused));
+                let drawn = materials.get(material).expect("filtered above");
+                let lean = lean_frame && drawn.lean && key.takes_lean();
+                let wanted = (key, lean);
+                if current != Some(wanted) {
+                    let reused = key.reuse_key().filter(|_| reuse);
+                    let set = scene.lean(bare_frame);
+                    let lean = match reused {
+                        _ if !lean => None,
+                        Some(reused) => set.forward_reuse.get(&reused),
+                        None => set.forward.get(&key),
+                    };
+                    let reused = reused.and_then(|reused| scene.forward_reuse.get(&reused));
                     pass.set_pipeline(if overdraw {
                         scene.overdraw(key.skinned, key.morphing)
-                    } else if let Some(pipeline) = reused {
+                    } else if let Some(pipeline) = lean.or(reused) {
                         pipeline
                     } else {
                         &scene.forward[&key]
                     });
                     pass.set_bind_group(0, frame_bind_group, &[]);
-                    current = Some(key);
+                    current = Some(wanted);
                 }
                 let mesh = meshes.get(handle).expect("filtered above");
-                let material = materials.get(material).expect("filtered above");
-                pass.set_bind_group(1, &material.bind_group, &[]);
+                pass.set_bind_group(1, &drawn.bind_group, &[]);
                 let (offset, instance) = objects.locate(b.first);
                 pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
                 if !bind_draw_geometry(pass, handle, mesh, posed, arena) {
@@ -20995,22 +21379,31 @@ impl RenderFrame {
                         if meshlet_in_gbuffer.get(bucket).copied().unwrap_or(false) {
                             continue;
                         }
-                        let pipeline = match (tasks, key.reuse_key().filter(|_| depth_reuse)) {
+                        let drawn = materials.get(material).expect("filtered above");
+                        let reused = key.reuse_key().filter(|_| depth_reuse);
+                        // The lean one where there is one; the mesh-shader path has none.
+                        let set = scene.lean(bare_frame);
+                        let lean = match reused {
+                            _ if tasks || !lean_frame || !drawn.lean => None,
+                            Some(reused) => set.meshlet_reuse.get(&reused),
+                            None => set.meshlet.get(&key),
+                        };
+                        let pipeline = lean.or(match (tasks, reused) {
                             (true, Some(reused)) => scene.meshlet_tasks_reuse.get(&reused),
                             (false, Some(reused)) => scene.meshlet_reuse.get(&reused),
                             (true, None) => scene.meshlet_tasks.get(&key),
                             (false, None) => scene.meshlet.get(&key),
-                        };
+                        });
                         let Some(pipeline) = pipeline else {
                             continue;
                         };
-                        if current != Some((key, tasks)) {
+                        let wanted = (key, tasks, lean.is_some());
+                        if current != Some(wanted) {
                             pass.set_pipeline(pipeline);
                             pass.set_bind_group(0, frame_bind_group, &[]);
-                            current = Some((key, tasks));
+                            current = Some(wanted);
                         }
-                        let material = materials.get(material).expect("filtered above");
-                        pass.set_bind_group(1, &material.bind_group, &[]);
+                        pass.set_bind_group(1, &drawn.bind_group, &[]);
                         // The same objects either way: a mesh shader reads them where a vertex
                         // shader would, and the layout says so.
                         let (offset, _) = objects.locate(0);
@@ -21348,6 +21741,13 @@ impl RenderFrame {
         }
         graph.begin_group(RecordingGroup::pool("record forward"));
         graph.add_pass("forward pass", &forward_reads, opaque_writes, |ctx| {
+            // Kept for the pass it may be cut in two for (below), and for whatever later passes
+            // test against it; a phone's plain frame has neither, and never writes it out.
+            let last_store = ctx.store(depth);
+            let first_store = match opaque_copy.is_some() && outline_pass.is_none() {
+                true => wgpu::StoreOp::Store,
+                false => last_store,
+            };
             let (color, depth) = (ctx.view(hdr), ctx.view(depth));
             // Virtual geometry cleared both and drew into them; without it this is the first
             // pass to touch them, and the frame is what it always was.
@@ -21366,6 +21766,7 @@ impl RenderFrame {
                     color,
                     depth,
                     None,
+                    first_store,
                 ),
                 // The pre-pass's depth, kept: the colour alone starts afresh.
                 true => begin_forward_pass_over_depth(
@@ -21373,8 +21774,16 @@ impl RenderFrame {
                     color,
                     depth,
                     clear.expect("no virtual geometry drew in a frame that reuses the depth"),
+                    first_store,
                 ),
-                false => begin_forward_pass(ctx.encoder, "ackee forward pass", color, depth, clear),
+                false => begin_forward_pass(
+                    ctx.encoder,
+                    "ackee forward pass",
+                    color,
+                    depth,
+                    clear,
+                    first_store,
+                ),
             };
             draw_opaque(&mut pass);
             if outline_pass.is_some() {
@@ -21385,7 +21794,14 @@ impl RenderFrame {
             // is what has no motion vectors of its own. Without one it is one pass, as always.
             if let Some((targets, scene)) = opaque_copy {
                 drop(pass);
-                pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
+                pass = keep_opaque(
+                    ctx.encoder,
+                    scene,
+                    &targets.opaque,
+                    color,
+                    depth,
+                    last_store,
+                );
             }
             draw_blended(&mut pass);
         });
@@ -21410,10 +21826,11 @@ impl RenderFrame {
                 &reads,
                 &forward_writes,
                 |ctx| {
+                    let store = ctx.store(depth);
                     let (color, depth) = (ctx.view(hdr), ctx.view(depth));
                     let mut pass = match opaque_copy {
                         Some((targets, scene)) => {
-                            keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth)
+                            keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth, store)
                         }
                         None => begin_forward_pass(
                             ctx.encoder,
@@ -21421,6 +21838,7 @@ impl RenderFrame {
                             color,
                             depth,
                             None,
+                            store,
                         ),
                     };
                     draw_blended(&mut pass);
@@ -21490,7 +21908,7 @@ impl RenderFrame {
                 &[field, hdr, depth],
                 &[hdr],
                 move |ctx| {
-                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee precipitation"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: ctx.view(hdr),
@@ -21505,7 +21923,7 @@ impl RenderFrame {
                             view: ctx.view(depth),
                             depth_ops: Some(wgpu::Operations {
                                 load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
+                                store: ctx.store(depth),
                             }),
                             stencil_ops: None,
                         }),
@@ -21526,7 +21944,7 @@ impl RenderFrame {
             let mut reads = hair_reads.clone();
             reads.push(hdr);
             graph.add_pass("hair cards", &reads, &[hdr, depth], move |ctx| {
-                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ackee hair cards"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: ctx.view(hdr),
@@ -21541,7 +21959,7 @@ impl RenderFrame {
                         view: ctx.view(depth),
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
+                            store: ctx.store(depth),
                         }),
                         stencil_ops: None,
                     }),
@@ -21566,7 +21984,8 @@ impl RenderFrame {
                 &reads,
                 &[accumulation, revealage],
                 move |ctx| {
-                    hair.record_strands(ctx.encoder, ctx.view(depth));
+                    let store = ctx.store(depth);
+                    hair.record_strands(ctx.encoder, ctx.view(depth), store);
                 },
             );
             graph.add_pass(
@@ -22094,7 +22513,7 @@ impl RenderFrame {
                 graph.add_pass("ui", &ui_reads, &[layer], move |ctx| {
                     let scene_depth = world_canvas_depth.then(|| (ctx.view(depth), depth_size));
                     let target = ctx.view(layer);
-                    ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    ctx.encoder.begin_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee ui layer clear"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: target,
@@ -22215,6 +22634,12 @@ impl RenderFrame {
         let mut schedule = std::mem::take(&mut self.copy_schedule);
         let presenter = self.real_presenter.as_ref().filter(|_| late);
         schedule.begin_frame(device, queue, presenter.is_some());
+        // A development build checks what the passes load and store (100A10) each time the
+        // frame's passes change.
+        if cfg!(debug_assertions) && !graph.pass_names().eq(self.tile_audited.iter().copied()) {
+            self.tile_audited = graph.pass_names().collect();
+            graph.audit_tiles();
+        }
         let mut recorded = graph
             .record_submitting(device, graph_pool, timer, vec![head], &mut |commands| {
                 schedule.submit(device, queue, presenter, commands);
@@ -22222,6 +22647,11 @@ impl RenderFrame {
             .expect("the frame graph is well formed");
         self.submitted_early = recorded.submitted_early;
         self.frame_passes = std::mem::take(&mut recorded.passes);
+        for warning in recorded.tile_warnings.drain(..) {
+            if self.tile_warnings.insert(warning.clone()) {
+                tracing::warn!(%warning, "memory bandwidth a tile GPU spends on nothing");
+            }
+        }
         if let Some(capture) = recorded.capture.take() {
             self.pass_capture = Some(capture);
         }
@@ -22291,6 +22721,7 @@ impl RenderFrame {
             schedule.finish_frame(&self.device, &self.queue);
             self.copy_schedule = schedule;
         }
+        self.bound_offscreen_frames();
         self.end_renderdoc_capture();
         if let Some(rays) = self.cluster_rays.as_mut() {
             rays.submitted(&self.queue);
@@ -22337,6 +22768,10 @@ impl RenderFrame {
             crate::low_latency::LatencyMarker::RenderSubmitEnd,
             self.latency_frame,
         );
+        let surface_texture = match late_present {
+            true => self.acquire_late()?,
+            false => surface_texture,
+        };
         let presented = match surface_texture {
             Some(texture) => {
                 let presented = self.present(texture, generated);
@@ -22978,6 +23413,75 @@ pub(crate) const CLASSIC_STORAGE_BINDING: u64 = 128 << 20;
 /// How long a blocking readback waits for the GPU before giving up on that copy.
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// A window's renderer with its device up and its surface configured, its pipelines not built
+/// yet: [`Renderer::start_with_surface_hdr`], then [`WindowStart::finish`].
+pub struct WindowStart {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: std::sync::Arc<wgpu::Surface<'static>>,
+    config: wgpu::SurfaceConfiguration,
+    present_modes: Vec<wgpu::PresentMode>,
+    vsync_mode: crate::VsyncMode,
+    low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
+    backend_outcome: crate::backend::BackendOutcome,
+    width: u32,
+    height: u32,
+}
+
+impl std::fmt::Debug for WindowStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowStart")
+            .field("adapter", &self.adapter.get_info().name)
+            .field("format", &self.config.format)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WindowStart {
+    /// Builds the pipelines and the rest of the renderer, with the startup splash on the
+    /// window meanwhile. Any thread will do; the splash presents from the one this runs on.
+    pub fn finish(self) -> Renderer {
+        let Self {
+            adapter,
+            device,
+            queue,
+            surface,
+            config,
+            present_modes,
+            vsync_mode,
+            low_latency,
+            backend_outcome,
+            width,
+            height,
+        } = self;
+        // Shown from now until the game's first frame: the build below is most of a cold start.
+        crate::splash::begin(&surface, &device, &queue, &config);
+        let color_format = config.format;
+        let health = crate::device_health::DeviceHealth::watch(&device);
+        let mut renderer = Renderer::build(
+            adapter,
+            device,
+            queue,
+            health,
+            Target::Surface { surface, config },
+            color_format,
+            width,
+            height,
+        );
+        renderer.frame.sync_mut().vsync_mode = vsync_mode;
+        renderer.assets.settings.vsync = vsync_mode;
+        renderer.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
+        renderer.assets.low_latency = low_latency;
+        renderer.frame.sync_mut().present_modes = present_modes;
+        renderer.assets.backend_outcome = backend_outcome;
+        crate::splash::end();
+        renderer
+    }
+}
+
 async fn request_adapter(
     instance: &wgpu::Instance,
     surface: Option<&wgpu::Surface<'_>>,
@@ -23004,6 +23508,8 @@ async fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
+        // A phone's cook (Phase 100A11).
+        | wgpu::Features::TEXTURE_COMPRESSION_ASTC
         // Texture streaming's feedback keeps the forward pass's early depth test with it
         // (`RenderCaps::early_depth_test`).
         | wgpu::Features::SHADER_EARLY_DEPTH_TEST
@@ -23528,11 +24034,19 @@ const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     3 => Uint16x4, 4 => Float32x4, 7 => Uint16x4, 8 => Float32x4, 10 => Uint16x4, 11 => Float32x4
 ];
 
-fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer {
+/// The forward pass's indirect draw arguments. A device without indirect draws (the iOS
+/// Simulator's GPU, Phase 100A7) refuses a buffer that says it holds them, and never draws from
+/// this one, so it gets a plain buffer.
+fn create_indirect_buffer(device: &wgpu::Device, batches: usize, indirect: bool) -> wgpu::Buffer {
+    let usage = if indirect {
+        wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST
+    } else {
+        wgpu::BufferUsages::COPY_DST
+    };
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ackee indirect draws"),
         size: batches as u64 * 20,
-        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+        usage,
         mapped_at_creation: false,
     })
 }
@@ -23544,8 +24058,9 @@ fn begin_forward_pass_over_depth<'e>(
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     clear: wgpu::Color,
+    depth_store: wgpu::StoreOp,
 ) -> wgpu::RenderPass<'e> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some("ackee forward pass over the pre-pass depth"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: color,
@@ -23560,7 +24075,7 @@ fn begin_forward_pass_over_depth<'e>(
             view: depth,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
+                store: depth_store,
             }),
             stencil_ops: None,
         }),
@@ -23578,8 +24093,9 @@ fn begin_forward_pass<'e>(
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     clear: Option<wgpu::Color>,
+    depth_store: wgpu::StoreOp,
 ) -> wgpu::RenderPass<'e> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: color,
@@ -23597,7 +24113,7 @@ fn begin_forward_pass<'e>(
                     Some(_) => wgpu::LoadOp::Clear(1.0),
                     None => wgpu::LoadOp::Load,
                 },
-                store: wgpu::StoreOp::Store,
+                store: depth_store,
             }),
             stencil_ops: None,
         }),
@@ -23607,7 +24123,8 @@ fn begin_forward_pass<'e>(
     })
 }
 
-/// Copies the opaque scene out of the scene target and carries on the forward pass over it:
+/// Copies the opaque scene out of the scene target and carries on the forward pass over it, to
+/// its end:
 /// the cut an upscaler's reactive mask is made at.
 fn keep_opaque<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
@@ -23615,6 +24132,7 @@ fn keep_opaque<'e>(
     opaque: &wgpu::Texture,
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
+    depth_store: wgpu::StoreOp,
 ) -> wgpu::RenderPass<'e> {
     // The scene's size: pooled (dynamic resolution), the copy is bigger and keeps the scene in
     // its corner.
@@ -23625,6 +24143,7 @@ fn keep_opaque<'e>(
         color,
         depth,
         None,
+        depth_store,
     )
 }
 
@@ -23723,6 +24242,10 @@ struct BuiltShaders {
     /// The GPU-driven meshlet shaders, built only where the device drives itself.
     meshlet_cull: Option<String>,
     meshlet_draw: Option<String>,
+    /// `forward.wgsl` and `meshlet_draw.wgsl` built with `LEAN` ([`LeanPipelines`]), and with
+    /// `BARE` besides.
+    forward_lean: [Option<String>; 2],
+    meshlet_draw_lean: [Option<String>; 2],
     meshlet_hzb: Option<String>,
     meshlet_mesh: Option<String>,
     meshlet_motion: Option<String>,
@@ -23829,13 +24352,27 @@ impl BuiltShaders {
         // from them indirectly; a tier without all three draws the CPU field instead, and its
         // shaders are never built.
         let precipitation = caps.compute_shaders && caps.storage_buffers && caps.indirect_draws;
+        // Lean, and bare where there are no ray queries, whose shading always reflects.
+        let bare = !define_list.contains(&"RAY_QUERY");
+        let lean = |built: bool, name: &str| -> Result<[Option<String>; 2], ShaderError> {
+            let build = |extra: &[&'static str]| sources.build(name, &with_defines(defines, extra));
+            Ok([
+                built.then(|| build(&["LEAN"])).transpose()?,
+                (built && bare)
+                    .then(|| build(&["LEAN", "BARE"]))
+                    .transpose()?,
+            ])
+        };
         Ok(Self {
             forward: sources.build("forward.wgsl", defines)?,
             shadow: sources.build("shadow.wgsl", defines)?,
             cluster_bounds: sources.build("clustered/bounds.wgsl", defines)?,
             cluster_cull: sources.build("clustered/cull.wgsl", defines)?,
             contact_shadows: sources.build("contact_shadows.wgsl", defines)?,
-            fog: sources.build("fog.wgsl", defines)?,
+            fog: match crate::fog::coarse() {
+                true => sources.build("fog.wgsl", &with_defines(defines, &["FOG_COARSE"]))?,
+                false => sources.build("fog.wgsl", defines)?,
+            },
             atmosphere_transmittance: sources.build("atmosphere.wgsl", defines)?,
             atmosphere_multiscatter: sources.build(
                 "atmosphere.wgsl",
@@ -23958,6 +24495,8 @@ impl BuiltShaders {
                 .gpu_driven
                 .then(|| sources.build("meshlet_draw.wgsl", defines))
                 .transpose()?,
+            forward_lean: lean(lean_forward(), "forward.wgsl")?,
+            meshlet_draw_lean: lean(lean_forward() && caps.gpu_driven, "meshlet_draw.wgsl")?,
             meshlet_hzb: caps
                 .gpu_driven
                 .then(|| sources.build("hzb.wgsl", defines))
@@ -24540,6 +25079,36 @@ struct SceneLayouts<'a> {
     coloured_shadows: bool,
 }
 
+/// The forward pipelines built with `LEAN`: the same shading for a plain material
+/// ([`Material::lean`]) in a frame with no toon shading, decals, surface weather, dynamic probes
+/// or debug view, without the code for any of them. The picture is the whole shader's. An Apple
+/// GPU pays for a fragment shader's size in registers whether the code runs or not, and draws
+/// such a surface in half the time with it gone (docs/perf.md, *The forward pass on the
+/// iPhone*); elsewhere the sets are empty and the whole shader draws everything.
+#[derive(Default)]
+struct LeanPipelines {
+    forward: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    forward_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    meshlet: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    meshlet_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+}
+
+/// Whether a window's image is taken once its frame is with the GPU
+/// ([`RenderFrame::presents_late`]).
+fn late_acquire() -> bool {
+    use ackee_core::cvar::Switch;
+    match ackee_core::cvar::switch("r.late_acquire") {
+        Switch::On => true,
+        Switch::Off => false,
+        Switch::Auto => cfg!(target_os = "ios"),
+    }
+}
+
+/// Whether the lean forward pipelines are built: on Apple's GPUs, unless `ACKEE_LEAN_FORWARD=off`.
+fn lean_forward() -> bool {
+    cfg!(target_vendor = "apple") && !ackee_core::cvar::forced_off("r.lean_forward")
+}
+
 struct ScenePipelines {
     /// Every combination of material template, skinning and double-sidedness.
     forward: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
@@ -24555,6 +25124,10 @@ struct ScenePipelines {
     forward_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     meshlet_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     meshlet_tasks_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    lean: LeanPipelines,
+    /// The same without the lamps, what reflects the scene, and the clouds' shadows (`BARE`),
+    /// for a frame that has none: a phone's, mostly. Empty where there are ray queries.
+    bare: LeanPipelines,
     /// The overdraw debug view: `[static, skinned]`, additive with no depth test.
     overdraw: [wgpu::RenderPipeline; 2],
     /// Shadow pipelines: `[opaque, masked, dithered]` × `[static, skinned]`, where dithered
@@ -24567,6 +25140,10 @@ struct ScenePipelines {
     /// skinned)` and `skinned`. The forward ones go into `forward` beside the rest.
     shadows_morphing: std::collections::HashMap<(u8, bool), wgpu::RenderPipeline>,
     overdraw_morphing: std::collections::HashMap<bool, wgpu::RenderPipeline>,
+    /// Pipelines frames had to build since the level loaded ([`Renderer::mark_loaded`]): each
+    /// one a hitch on a phone, which [`Renderer::warm_pipelines`] moves to the load (Phase
+    /// 100A13).
+    built_in_frames: u32,
     /// What a morphing pipeline is built from, kept because the first frame that needs one is
     /// not the frame the renderer started on.
     morph_parts: MorphPipelineParts,
@@ -24629,6 +25206,14 @@ impl MorphPipelineParts {
 }
 
 impl ScenePipelines {
+    /// The lean pipelines for a frame: the bare ones for a bare one, where they are built.
+    fn lean(&self, bare_frame: bool) -> &LeanPipelines {
+        match bare_frame && !self.bare.forward.is_empty() {
+            true => &self.bare,
+            false => &self.lean,
+        }
+    }
+
     fn shadow(&self, mode: u8, skinned: bool, morphing: bool) -> &wgpu::RenderPipeline {
         match morphing {
             true => self
@@ -24653,10 +25238,11 @@ impl ScenePipelines {
         }
     }
 
-    /// Builds the forward pipeline for a morphing key, if it is not there already.
-    fn ensure_forward(&mut self, device: &wgpu::Device, key: PipelineKey) {
+    /// Builds the forward pipeline for a morphing key, if it is not there already; whether it
+    /// built one.
+    fn ensure_forward(&mut self, device: &wgpu::Device, key: PipelineKey) -> bool {
         if !key.morphing || self.forward.contains_key(&key) {
-            return;
+            return false;
         }
         let parts = &self.morph_parts;
         let transparent = key.template == MaterialTemplate::Transparent;
@@ -24707,13 +25293,14 @@ impl ScenePipelines {
             cache: parts.cache.as_ref(),
         });
         self.forward.insert(key, pipeline);
+        true
     }
 
     /// The overdraw debug view's morphing pipeline: the same vertex stage, drawn additively
     /// with no depth test.
-    fn ensure_overdraw(&mut self, device: &wgpu::Device, skinned: bool) {
+    fn ensure_overdraw(&mut self, device: &wgpu::Device, skinned: bool) -> bool {
         if self.overdraw_morphing.contains_key(&skinned) {
-            return;
+            return false;
         }
         let parts = &self.morph_parts;
         let layout = parts.layout(device, skinned);
@@ -24761,12 +25348,13 @@ impl ScenePipelines {
             cache: parts.cache.as_ref(),
         });
         self.overdraw_morphing.insert(skinned, pipeline);
+        true
     }
 
     /// A cascade's morphing casters, in a shadow mode ([`Draw::shadow_mode`]).
-    fn ensure_shadow(&mut self, device: &wgpu::Device, mode: u8, skinned: bool) {
+    fn ensure_shadow(&mut self, device: &wgpu::Device, mode: u8, skinned: bool) -> bool {
         if self.shadows_morphing.contains_key(&(mode, skinned)) {
-            return;
+            return false;
         }
         // A dithered caster takes the masked vertex stage, which hands on the coverage.
         let masked = mode != 0;
@@ -24827,6 +25415,7 @@ impl ScenePipelines {
             cache: parts.cache.as_ref(),
         });
         self.shadows_morphing.insert((mode, skinned), pipeline);
+        true
     }
 }
 
@@ -24926,6 +25515,9 @@ enum SceneJob {
     /// A forward pipeline, and whether it is the depth-reuse permutation.
     Forward(PipelineKey, bool),
     Meshlet(PipelineKey, bool),
+    /// The same two, lean ([`LeanPipelines`]): 0, or 1 for bare.
+    LeanForward(PipelineKey, bool, usize),
+    LeanMeshlet(PipelineKey, bool, usize),
     /// The mesh-shader one.
     Task(PipelineKey, bool),
     /// Whether skinned.
@@ -25074,6 +25666,16 @@ fn create_scene_pipelines(
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
         })
     });
+    let lean_module = |source: &Option<String>| {
+        source.as_ref().map(|source| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("ackee lean forward shader"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            })
+        })
+    };
+    let lean_shaders = [0, 1].map(|bare| lean_module(&shaders.forward_lean[bare]));
+    let lean_meshlet_shaders = [0, 1].map(|bare| lean_module(&shaders.meshlet_draw_lean[bare]));
     let meshlet_layout = layouts.meshlet.map(|meshlet| {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee meshlet layout"),
@@ -25091,7 +25693,7 @@ fn create_scene_pipelines(
     // written, and both faces are drawn because the pre-pass drew both. A masked material still
     // cuts its texels out, which the pre-pass cut out the same way: a texel in front of the depth
     // it left there would otherwise pass.
-    let forward_pipeline = |key: PipelineKey, reuse: bool| {
+    let forward_pipeline = |shader: &wgpu::ShaderModule, key: PipelineKey, reuse: bool| {
         let transparent = key.template == MaterialTemplate::Transparent;
         // A face is not a pipeline: `PipelineKey::all` builds these four and nothing else,
         // and a skin or eye material reaches the renderer as `Lit` or `Transparent` with a
@@ -25117,7 +25719,7 @@ fn create_scene_pipelines(
             label: Some("ackee forward pipeline"),
             layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &shader,
+                module: shader,
                 entry_point: Some(vertex_entry),
                 compilation_options: Default::default(),
                 buffers,
@@ -25130,7 +25732,7 @@ fn create_scene_pipelines(
             depth_stencil: Some(forward_depth(!transparent, reuse)),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some(fragment_entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -25151,9 +25753,8 @@ fn create_scene_pipelines(
     // The meshlet path draws the keys it can take and leaves the rest to the vertex path: a
     // skinned mesh is posed rather than fetched, and a transparent one has to be drawn back to
     // front, which a GPU that appends in whatever order its lanes finish cannot promise.
-    let meshlet_pipeline = |key: PipelineKey, reuse: bool| {
-        let (Some(shader), Some(layout)) = (meshlet_shader.as_ref(), meshlet_layout.as_ref())
-        else {
+    let meshlet_pipeline = |shader: Option<&wgpu::ShaderModule>, key: PipelineKey, reuse: bool| {
+        let (Some(shader), Some(layout)) = (shader, meshlet_layout.as_ref()) else {
             unreachable!("only asked for where the meshlet path is");
         };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -25471,6 +26072,30 @@ fn create_scene_pipelines(
             jobs.extend(meshlet_keys(reuse).map(|key| SceneJob::Task(key, reuse)));
         }
     }
+    for bare in [0, 1] {
+        if lean_shaders[bare].is_some() {
+            jobs.extend(
+                PipelineKey::all()
+                    .filter(|key| key.takes_lean())
+                    .flat_map(|key| {
+                        let reuse = (key.reuse_key() == Some(key)).then_some(true);
+                        [Some(false), reuse]
+                            .into_iter()
+                            .flatten()
+                            .map(move |reuse| SceneJob::LeanForward(key, reuse, bare))
+                    }),
+            );
+        }
+        if meshlets && lean_meshlet_shaders[bare].is_some() {
+            for reuse in [false, true] {
+                jobs.extend(
+                    meshlet_keys(reuse)
+                        .filter(|key| key.takes_lean())
+                        .map(|key| SceneJob::LeanMeshlet(key, reuse, bare)),
+                );
+            }
+        }
+    }
     jobs.extend([false, true].map(SceneJob::Overdraw));
     for mode in 0..3 {
         jobs.extend([false, true].map(|skinned| SceneJob::Shadow(mode, skinned)));
@@ -25479,8 +26104,17 @@ fn create_scene_pipelines(
         jobs.extend([false, true].map(SceneJob::Tint));
     }
     let build = |job: SceneJob| match job {
-        SceneJob::Forward(key, reuse) => forward_pipeline(key, reuse),
-        SceneJob::Meshlet(key, reuse) => meshlet_pipeline(key, reuse),
+        SceneJob::Forward(key, reuse) => forward_pipeline(&shader, key, reuse),
+        SceneJob::Meshlet(key, reuse) => meshlet_pipeline(meshlet_shader.as_ref(), key, reuse),
+        SceneJob::LeanForward(key, reuse, bare) => {
+            let shader = lean_shaders[bare]
+                .as_ref()
+                .expect("asked for only where built");
+            forward_pipeline(shader, key, reuse)
+        }
+        SceneJob::LeanMeshlet(key, reuse, bare) => {
+            meshlet_pipeline(lean_meshlet_shaders[bare].as_ref(), key, reuse)
+        }
         SceneJob::Task(key, reuse) => task_pipeline(key, reuse),
         SceneJob::Overdraw(skinned) => overdraw(skinned),
         SceneJob::Shadow(mode, skinned) => shadow(mode, skinned),
@@ -25493,6 +26127,7 @@ fn create_scene_pipelines(
     let mut meshlet_reuse = std::collections::HashMap::new();
     let mut meshlet_tasks = std::collections::HashMap::new();
     let mut meshlet_tasks_reuse = std::collections::HashMap::new();
+    let mut lean = [LeanPipelines::default(), LeanPipelines::default()];
     let mut overdraw_pipelines = Vec::with_capacity(2);
     let mut shadow_pipelines = Vec::with_capacity(6);
     let mut tints = Vec::with_capacity(2);
@@ -25502,6 +26137,22 @@ fn create_scene_pipelines(
             SceneJob::Forward(key, true) => drop(forward_reuse.insert(key, pipeline)),
             SceneJob::Meshlet(key, false) => drop(meshlet.insert(key, pipeline)),
             SceneJob::Meshlet(key, true) => drop(meshlet_reuse.insert(key, pipeline)),
+            SceneJob::LeanForward(key, reuse, bare) => {
+                let set = &mut lean[bare];
+                let set = match reuse {
+                    true => &mut set.forward_reuse,
+                    false => &mut set.forward,
+                };
+                set.insert(key, pipeline);
+            }
+            SceneJob::LeanMeshlet(key, reuse, bare) => {
+                let set = &mut lean[bare];
+                let set = match reuse {
+                    true => &mut set.meshlet_reuse,
+                    false => &mut set.meshlet,
+                };
+                set.insert(key, pipeline);
+            }
             SceneJob::Task(key, false) => drop(meshlet_tasks.insert(key, pipeline)),
             SceneJob::Task(key, true) => drop(meshlet_tasks_reuse.insert(key, pipeline)),
             SceneJob::Overdraw(_) => overdraw_pipelines.push(pipeline),
@@ -25516,6 +26167,7 @@ fn create_scene_pipelines(
         ]
     };
     let mut shadow_pipelines = shadow_pipelines.into_iter();
+    let [lean, bare] = lean;
     ScenePipelines {
         forward,
         meshlet,
@@ -25523,6 +26175,8 @@ fn create_scene_pipelines(
         forward_reuse,
         meshlet_reuse,
         meshlet_tasks_reuse,
+        lean,
+        bare,
         overdraw: pair(&mut overdraw_pipelines.into_iter()),
         shadows: [
             pair(&mut shadow_pipelines),
@@ -25532,6 +26186,7 @@ fn create_scene_pipelines(
         tints,
         shadows_morphing: std::collections::HashMap::new(),
         overdraw_morphing: std::collections::HashMap::new(),
+        built_in_frames: 0,
         morph_parts: MorphPipelineParts {
             forward: shader,
             shadow: shadow_shader,
@@ -25550,6 +26205,20 @@ fn rgba8_format(color_space: ColorSpace) -> wgpu::TextureFormat {
         ColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
         ColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
     }
+}
+
+/// The ASTC format of an ASTC encoding (Phase 100A11), in sRGB for a colour slot.
+fn astc_format(encoding: TextureEncoding, srgb: bool) -> Option<wgpu::TextureFormat> {
+    let block = match encoding {
+        TextureEncoding::Astc4x4 => wgpu::AstcBlock::B4x4,
+        TextureEncoding::Astc8x8 => wgpu::AstcBlock::B8x8,
+        _ => return None,
+    };
+    let channel = match srgb {
+        true => wgpu::AstcChannel::UnormSrgb,
+        false => wgpu::AstcChannel::Unorm,
+    };
+    Some(wgpu::TextureFormat::Astc { block, channel })
 }
 
 /// The camera's view matrix, recovered from its projection and view-projection.
@@ -25837,7 +26506,7 @@ mod tests {
     fn a_device_with_micromaps_builds_its_ray_shaders_apart() {
         let mut caps = RenderCaps::from_parts(
             &wgpu::DownlevelCapabilities::default(),
-            &wgpu::Limits::default(),
+            &RenderCaps::full_test_limits(),
             RenderCaps::RAY_QUERY_FEATURES | RenderCaps::BINDLESS_FEATURES,
             wgpu::Backend::Vulkan,
             Some("full"),

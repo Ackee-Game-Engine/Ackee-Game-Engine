@@ -148,6 +148,7 @@ pub(crate) fn pad_set_deadzones(
 pub(crate) fn last_input_device(_: &mut HostState, world: &mut World) -> u32 {
     match world.resource::<Input>().map(Input::last_device) {
         Some(InputDevice::Gamepad) => ACKEE_INPUT_DEVICE_GAMEPAD,
+        Some(InputDevice::Touch) => ACKEE_INPUT_DEVICE_TOUCH,
         _ => ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE,
     }
 }
@@ -163,6 +164,7 @@ pub(crate) fn input_binding_name(
     let device = match device {
         ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE => InputDevice::KeyboardMouse,
         ACKEE_INPUT_DEVICE_GAMEPAD => InputDevice::Gamepad,
+        ACKEE_INPUT_DEVICE_TOUCH => InputDevice::Touch,
         _ => return 0,
     };
     let Some(map) = world.resource::<InputMap>() else {

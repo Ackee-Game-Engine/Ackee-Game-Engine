@@ -5,11 +5,9 @@
 //! the variant's name for an enum — and an entity reference as the scene id the hierarchy
 //! reports, never the runtime bits behind it.
 
-use ackee_engine::reflect::{FieldMeta, PropertyValue, TypeDesc};
-use ackee_engine::scene::format::PropertyLiteral;
+use ackee_reflect::{FieldMeta, PropertyValue, TypeDesc};
+use ackee_scene::format::PropertyLiteral;
 use serde_json::{Map, Value, json};
-
-use crate::toolset::ToolError;
 
 /// Translates between an entity's scene id (what clients use) and its runtime bits.
 pub trait Entities {
@@ -205,14 +203,14 @@ pub fn literal_json(literal: &PropertyLiteral) -> Value {
 
 /// The other way. An array of numbers becomes a vector, which is how a `Vec3` pin is
 /// written; anything else becomes a list.
-pub fn literal_from_json(value: &Value) -> Result<PropertyLiteral, ToolError> {
+pub fn literal_from_json(value: &Value) -> Result<PropertyLiteral, String> {
     Ok(match value {
         Value::Bool(value) => PropertyLiteral::Bool(*value),
-        Value::Number(number) => {
-            PropertyLiteral::Number(number.as_f64().ok_or_else(|| {
-                ToolError::new(format!("`{number}` is not a number a graph holds"))
-            })?)
-        }
+        Value::Number(number) => PropertyLiteral::Number(
+            number
+                .as_f64()
+                .ok_or_else(|| format!("`{number}` is not a number a graph holds"))?,
+        ),
         Value::String(text) => PropertyLiteral::Text(text.clone()),
         Value::Array(values) => {
             let numbers: Option<Vec<f64>> = values.iter().map(Value::as_f64).collect();
@@ -230,9 +228,9 @@ pub fn literal_from_json(value: &Value) -> Result<PropertyLiteral, ToolError> {
             entries
                 .iter()
                 .map(|(key, value)| Ok((key.clone(), literal_from_json(value)?)))
-                .collect::<Result<_, ToolError>>()?,
+                .collect::<Result<_, String>>()?,
         ),
-        Value::Null => return Err(ToolError::new("a value cannot be null")),
+        Value::Null => return Err(String::from("a value cannot be null")),
     })
 }
 
@@ -241,7 +239,7 @@ pub fn from_json(
     ty: &TypeDesc,
     value: &Value,
     entities: &dyn Entities,
-) -> Result<PropertyValue, ToolError> {
+) -> Result<PropertyValue, String> {
     from_json_at("value", ty, value, entities)
 }
 
@@ -250,35 +248,35 @@ fn from_json_at(
     ty: &TypeDesc,
     value: &Value,
     entities: &dyn Entities,
-) -> Result<PropertyValue, ToolError> {
+) -> Result<PropertyValue, String> {
     let wrong = |wanted: &str| {
-        Err(ToolError::new(format!(
+        Err(format!(
             "`{at}` must be {wanted} for a `{}`, not {value}",
             type_name(ty)
-        )))
+        ))
     };
     let float = |value: &Value| value.as_f64();
-    let numbers = |count: usize| -> Result<Vec<f32>, ToolError> {
+    let numbers = |count: usize| -> Result<Vec<f32>, String> {
         let Some(values) = value.as_array() else {
-            return Err(ToolError::new(format!(
+            return Err(format!(
                 "`{at}` must be an array of {count} numbers for a `{}`",
                 type_name(ty)
-            )));
+            ));
         };
         // A colour may leave out its alpha.
         let allowed = *ty == TypeDesc::Color && values.len() == 3;
         if values.len() != count && !allowed {
-            return Err(ToolError::new(format!(
+            return Err(format!(
                 "`{at}` needs {count} numbers, not {}",
                 values.len()
-            )));
+            ));
         }
         let mut out: Vec<f32> = Vec::with_capacity(count);
         for (index, value) in values.iter().enumerate() {
             match float(value) {
                 Some(number) => out.push(number as f32),
                 None => {
-                    return Err(ToolError::new(format!("`{at}[{index}]` is not a number")));
+                    return Err(format!("`{at}[{index}]` is not a number"));
                 }
             }
         }
@@ -287,7 +285,7 @@ fn from_json_at(
         }
         Ok(out)
     };
-    let fixed = |count: usize| -> Result<Vec<f32>, ToolError> { numbers(count) };
+    let fixed = |count: usize| -> Result<Vec<f32>, String> { numbers(count) };
 
     Ok(match ty {
         TypeDesc::Bool => match value.as_bool() {
@@ -339,9 +337,7 @@ fn from_json_at(
             match entities.bits_of(id) {
                 Some(bits) => PropertyValue::Entity(bits),
                 None => {
-                    return Err(ToolError::new(format!(
-                        "`{at}`: no entity in this scene has the id {id}"
-                    )));
+                    return Err(format!("`{at}`: no entity in this scene has the id {id}"));
                 }
             }
         }
@@ -350,11 +346,11 @@ fn from_json_at(
                 Value::String(name) => desc.value_of(name).ok_or_else(|| {
                     let names: Vec<&str> =
                         desc.values.iter().map(|(name, _)| name.as_str()).collect();
-                    ToolError::new(format!(
+                    format!(
                         "`{at}`: `{}` has no value `{name}`; it takes {}",
                         desc.name,
                         names.join(", ")
-                    ))
+                    )
                 })?,
                 other => match other.as_i64().and_then(|v| i32::try_from(v).ok()) {
                     Some(number) => number,
@@ -374,10 +370,10 @@ fn from_json_at(
                 return wrong("an array");
             };
             if values.len() != *count {
-                return Err(ToolError::new(format!(
+                return Err(format!(
                     "`{at}` needs exactly {count} elements, not {}",
                     values.len()
-                )));
+                ));
             }
             PropertyValue::Array(read_all(at, element, values, entities)?)
         }
@@ -387,19 +383,16 @@ fn from_json_at(
             };
             for name in object.keys() {
                 if !desc.fields.iter().any(|field| field.name == *name) {
-                    return Err(ToolError::new(format!(
-                        "`{}` has no field `{name}`",
-                        desc.name
-                    )));
+                    return Err(format!("`{}` has no field `{name}`", desc.name));
                 }
             }
             let mut fields = Vec::with_capacity(desc.fields.len());
             for field in &desc.fields {
                 let Some(value) = object.get(&field.name) else {
-                    return Err(ToolError::new(format!(
+                    return Err(format!(
                         "`{at}.{}` is missing; a struct is written whole",
                         field.name
-                    )));
+                    ));
                 };
                 fields.push((
                     field.name.clone(),
@@ -416,7 +409,7 @@ fn read_all(
     element: &TypeDesc,
     values: &[Value],
     entities: &dyn Entities,
-) -> Result<Vec<PropertyValue>, ToolError> {
+) -> Result<Vec<PropertyValue>, String> {
     values
         .iter()
         .enumerate()

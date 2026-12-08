@@ -22,6 +22,7 @@
 //! A frame with no flare on screen adds no pass, which is what keeps every other frame exactly
 //! as it was.
 
+use crate::graph::BeginPass as _;
 use std::sync::Arc;
 
 use ackee_core::math::{Mat4, Vec3};
@@ -426,7 +427,7 @@ impl FlareRenderer {
                 },
             ],
         });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee lens flares"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: color,

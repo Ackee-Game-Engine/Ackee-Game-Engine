@@ -12,4 +12,15 @@
         "AimForward": (negative: [Key(ArrowDown)], positive: [Key(ArrowUp)], analog: [(axis: RightStickY)]),
         "AimRight": (negative: [Key(ArrowLeft)], positive: [Key(ArrowRight)], analog: [(axis: RightStickX)]),
     },
+    // On a phone or a tablet: a stick to move and one to aim and fire, which centre where the
+    // thumbs land.
+    touch_controls: (
+        sticks: [
+            (stick: Left, place: (anchor: BottomLeft, offset: (20.0, 20.0), size: (460.0, 420.0)), radius: 90.0),
+            (stick: Right, place: (anchor: BottomRight, offset: (20.0, 20.0), size: (460.0, 420.0)), radius: 90.0),
+        ],
+        buttons: [
+            (button: Start, place: (anchor: TopRight, offset: (20.0, 90.0), size: (120.0, 120.0)), label: "RETRY"),
+        ],
+    ),
 )

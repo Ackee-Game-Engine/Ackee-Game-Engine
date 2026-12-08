@@ -52,10 +52,40 @@ dims everything but the scopes whose names match and **Next** frames each in tur
 loads a second trace and lists every scope's and pass's time a frame in both, the largest
 change first. **Record** and **Capture** trace the editor itself.
 
+**The device's counters** (Phase 100A22). On macOS and iOS a trace also follows the device,
+once a second, as counters: its thermal state (`device.thermal_state`, nominal to critical),
+Low Power Mode, the battery on a phone or tablet, the game's memory footprint and, on iOS, what
+the system still lets it take. The timeline draws each as a line under the tracks, and a
+Chrome export carries them as counters. The footprint is held to a budget: half of what the
+system lets the game have (the footprint and what is still available on iOS, the machine's
+memory on a Mac), which is `docs/perf.md`'s 1.5 GB on a 6 GB iPhone and 4 GB on an 8 GB Mac.
+The log says when the footprint first passes it, and the peak at the end of the run.
+
+A trace from a phone or tablet comes back with the run (see [macOS, iPhone and
+iPad](macos.md)):
+
+```bash
+ackee run games/blaster --device --frames 1800 --pull run.ackt -- --trace run.ackt
+ackee trace info games/blaster/dist/blaster-ios/pulled/run.ackt
+```
+
+**A GPU capture for Xcode** (Phase 100A22). Every render-graph pass is a debug group named
+as the graph names it, so a capture shows the frame pass by pass. Xcode's Metal debugger takes
+one from a game it started; one that `ackee run` started writes its own, for a few frames from
+the frame `ACKEE_GPU_CAPTURE_FRAME` names (60 by default), into the file `ACKEE_GPU_CAPTURE`
+names, wherever Metal capture is on (`MTL_CAPTURE_ENABLED=1`). On a device both switches reach
+the game and `--pull` brings the capture back:
+
+```bash
+MTL_CAPTURE_ENABLED=1 ACKEE_GPU_CAPTURE=demo.gputrace ACKEE_GPU_CAPTURE_FRAME=30 \
+  ackee run samples/demo_rust --device --pull demo.gputrace -- --frames 90 --screenshot shot.png
+open samples/demo_rust/dist/demo_rust-ios/pulled/demo.gputrace
+```
+
 From the command line:
 
 ```bash
-ackee trace info run.ackt            # frames, frame times as ms and fps, the longest scopes
+ackee trace info run.ackt            # frames, frame times as ms and fps, the counters, the longest scopes
 ackee trace compare a.ackt b.ackt    # every scope's change, the largest first
 ackee trace export run.ackt          # Chrome trace JSON, for chrome://tracing or Perfetto
 ```

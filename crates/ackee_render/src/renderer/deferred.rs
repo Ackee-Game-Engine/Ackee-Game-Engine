@@ -7,6 +7,7 @@
 //! points in `common/forward_shading.wgsl`) or `MATERIAL_TABLE` (the compute passes) defined,
 //! which the forward pipelines never see.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -650,7 +651,7 @@ impl DeferredGpu {
         };
         let [gb0, gb1, gb2, gb3, gb4] = targets.gbuffer;
         encoder
-            .begin_render_pass(&wgpu::RenderPassDescriptor {
+            .begin_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee g-buffer"),
                 color_attachments: &[
                     clear(gb0),
@@ -759,7 +760,7 @@ impl DeferredGpu {
                 },
             ],
         });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee deferred normals"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: targets.normals,

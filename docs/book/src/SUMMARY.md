@@ -98,6 +98,11 @@
 - [AI assistants](assistants.md)
 - [Pipeline scripting and source control](pipeline.md)
 
+# Apple and Android
+
+- [macOS, iPhone and iPad](macos.md)
+- [Phones and tablets](mobile.md)
+
 # Reference
 
 - [Limits](limits.md)

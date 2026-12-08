@@ -51,8 +51,8 @@ pub const CAPABILITY_FEATURES: &[&str] = &[
 
 /// The defines the renderer adds to the capability ones for a pass of its own, by shader: the
 /// atmosphere's four tables, the water's refraction, the wide software raster, the pre-pass's
-/// Ray Reconstruction guides and object ids, and the deferred G-buffer's forward and meshlet
-/// passes. A graph material's builds (`MATERIAL_GRAPH`) are not here: they bring generated
+/// Ray Reconstruction guides and object ids, and the forward and meshlet passes for the deferred
+/// G-buffer and for plain materials on Apple's GPUs (`LEAN`), and a phone's fog. A graph material's builds (`MATERIAL_GRAPH`) are not here: they bring generated
 /// files of their own and always compile at run time.
 pub const PASS_FEATURES: &[(&str, &[&str])] = &[
     (
@@ -63,8 +63,9 @@ pub const PASS_FEATURES: &[(&str, &[&str])] = &[
             "ATMOSPHERE_SKY_VIEW",
         ],
     ),
-    ("forward.wgsl", &["DEFERRED"]),
-    ("meshlet_draw.wgsl", &["DEFERRED"]),
+    ("fog.wgsl", &["FOG_COARSE"]),
+    ("forward.wgsl", &["DEFERRED", "LEAN", "BARE"]),
+    ("meshlet_draw.wgsl", &["DEFERRED", "LEAN", "BARE"]),
     ("meshlet_mesh.wgsl", &["DEFERRED"]),
     ("meshlet_motion.wgsl", &["RR_GUIDES"]),
     ("motion.wgsl", &["RR_GUIDES", "OBJECT_IDS"]),
@@ -94,6 +95,13 @@ pub fn can_ask_for(features: &[&str]) -> bool {
         return false;
     }
     if (has("MEGA_GEOMETRY") || has("OPACITY_MICROMAPS")) && !has("RAY_QUERY") {
+        return false;
+    }
+    if has("BARE") && (!has("LEAN") || has("RAY_QUERY")) {
+        return false;
+    }
+    // The lean forward shading is Metal's, which has neither of the two, nor is it the G-buffer's.
+    if has("LEAN") && (has("DEFERRED") || has("MEGA_GEOMETRY") || has("OPACITY_MICROMAPS")) {
         return false;
     }
     !(has("EARLY_FEEDBACK") && !has("TEXTURE_FEEDBACK"))

@@ -1,5 +1,6 @@
 // The third-person template's controls: WASD to run, the mouse (or the arrow keys, or the right
-// stick) to turn, the left button (or J) to swing, Shift to dodge, Space to jump.
+// stick) to turn, the left button (or J) to swing, Shift to dodge, Space to jump; and on a phone
+// or a tablet, on-screen sticks and buttons.
 (
     actions: {
         "Jump": [Key(Space), PadButton(South)],
@@ -11,4 +12,17 @@
         "MoveRight": (negative: [Key(KeyA)], positive: [Key(KeyD)], analog: [(axis: LeftStickX)]),
         "Turn": (negative: [Key(ArrowLeft)], positive: [Key(ArrowRight)], analog: [(axis: RightStickX)]),
     },
+    // On a phone or a tablet: a stick to run and one to turn, which centre where the thumbs land,
+    // and a button for each action.
+    touch_controls: (
+        sticks: [
+            (stick: Left, place: (anchor: BottomLeft, offset: (20.0, 20.0), size: (460.0, 420.0)), radius: 90.0),
+            (stick: Right, place: (anchor: BottomRight, offset: (200.0, 190.0), size: (380.0, 340.0)), radius: 90.0),
+        ],
+        buttons: [
+            (button: South, place: (anchor: BottomRight, offset: (40.0, 40.0), size: (130.0, 130.0)), label: "JUMP"),
+            (button: West, place: (anchor: BottomRight, offset: (190.0, 40.0), size: (130.0, 130.0)), label: "SWING"),
+            (button: East, place: (anchor: BottomRight, offset: (40.0, 190.0), size: (130.0, 130.0)), label: "DODGE"),
+        ],
+    ),
 )

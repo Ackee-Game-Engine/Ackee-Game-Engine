@@ -9,6 +9,7 @@
 //! images to depends on the aperture, the focal length and where the lens is focused, which
 //! is what makes a focus pull look like a focus pull.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
@@ -538,7 +539,7 @@ fn fullscreen(
     pipeline: &wgpu::RenderPipeline,
     group: &wgpu::BindGroup,
 ) {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
         label: Some("ackee camera effects pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,

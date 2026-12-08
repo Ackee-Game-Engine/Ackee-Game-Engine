@@ -4991,7 +4991,7 @@ The numbers 101 to 105 are retired and not reused, so a note, commit or pull req
 - The 2D showcase (99g) joins 100A27's and 100B14's samples when Phase 99 lands; the platformer's pixel-perfect scaling (100A7) needs Phase 98's camera, and until then uses whole-number scaling of its own.
 - Recording the microphone (Phase 95) uses the permissions of 100A19 when it lands.
 
-**The minimum OS versions** are those decided on 2026-11-11: Android 10 (API 29), targeting API 36; iOS 16 and iPadOS 16. macOS 13 (Ventura) is proposed as the desktop minimum, to be confirmed by the owner when Part A starts.
+**The minimum OS versions** are those decided on 2026-11-11: Android 10 (API 29), targeting API 36; iOS 16 and iPadOS 16. macOS 26 is the desktop minimum (the owner, 2026-12-03, replacing the proposed macOS 13): `ackee_project::MACOS_MINIMUM`, set as the deployment target of every Mac build and written into a packaged `.app`. **Intel Macs are not supported** (the owner, 2026-12-06): the engine and the games it packages are built for Apple silicon (`aarch64-apple-darwin`) only, with no `x86_64-apple-darwin` build and no universal2 `.app`.
 
 ### Part A: macOS, iOS and iPadOS (100A)
 Ackee follows Unreal and Unity: everything up to the Xcode project is made on Windows, and compiling and signing run on a Mac reached over SSH or on a cloud macOS runner. Apple requires macOS and Xcode to compile and sign, and since 28 April 2026 uploads must be built with Xcode 26 and the iOS 26 SDK.
@@ -4999,42 +4999,57 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
 **The hardware is in hand (2026-11-11):** the owner's M1 MacBook Pro (8 GB) builds and signs and is the reference Mac, the iPhone 14 and the iPad Pro (M2) are the test devices, and the owner has an Apple Developer Program account.
 
 #### Desktop macOS
-- [ ] **100A1 — The macOS runtime.** *(Was Phase 11's "macOS runtime".)*
-  - The player and the editor run natively on Apple silicon (`aarch64-apple-darwin`), with `x86_64-apple-darwin` built but not tested on hardware.
+- [x] **100A1 — The macOS runtime.** *(Was Phase 11's "macOS runtime".)*
+  - The player and the editor run natively on Apple silicon (`aarch64-apple-darwin`). Intel Macs are not supported.
   - Shadow-copied `.dylib`s are re-signed ad hoc (`codesign -s - -f`) so hot reload works on Apple silicon.
   - Retina scale factor, Cmd shortcuts in the editor, a native app menu.
   - C++ modules build with Apple clang (C++20 and C++23, modules off) and Homebrew LLVM 18 (modules on).
   - **Tests:** the Rust test suite on the Mac; a C++ and a Rust module hot-reload in a running player and keep their state as on Windows.
+  - *Checked 2026-12-07:*
+    - **Hot reload on the M2:** the demo's Rust and C++ modules, rebuilt while it ran, reloaded in 0.30 s and 0.25 s with their 9 instances and 24 properties kept.
+    - **C++ modules:** Apple clang ran all 68 `cpp_modules` tests on an M1; GitHub's `macOS / cpp-sdk` job builds the SDK with Apple clang (modules off) and Homebrew LLVM 18 (modules on).
+    - **Rust tests:** the whole suite in one run on the Mac is left out, as its owner asked. The Mac ran the suites of what Phase 100 changed (last, `ackee_engine`'s 221 unit tests), and GitHub's macOS job runs the crates that need no GPU.
 
-- [ ] **100A2 — Metal.** *(Was 104c, with the Mac added.)*
+- [x] **100A2 — Metal.** *(Was 104c, with the Mac added.)*
   - wgpu's Metal backend is verified for both tiers' passes on Apple GPUs:
     - every Full pass that the GPU supports;
     - Downlevel everywhere.
   - Fixes go into the vendored wgpu patches (never upstream).
   - Verified on the three GPUs in hand, in this order: the MacBook Pro's M1, the iPhone 14's A15 and the iPad Pro's M2. What each supports of the Full tier is recorded, pass by pass.
   - **Tests:** reference frames on the Mac, the iPhone 14, the iPad Pro and the simulator within the tiers' tolerances; spinner and demo parity (C++ against Rust) on the Mac.
+  - *As built:*
+    - **The M2 Mac:** all 33 GPU suites of `ackee_render` pass (284 tests); the fixes are wgpu-hal's early depth tests on Metal (PATCHES.md 10), a level-of-detail crossfade that decides its dither before shading, and mesh shaders left off on Metal. The Full tier's offer is recorded in `tests/metal.rs` and the book's macOS chapter.
+    - **The devices:** `ackee parity --device` draws a parity sample's Rust project on a device or the Simulator and on the Mac, on the same tier, and holds the device's frame to a mean error of half a level with at most 0.5% of its pixels more than three levels off. The demo on the iPhone 14 (A15) and on the 12.9-inch iPad Pro (M2), both on the Full tier: 0.015 levels each, no pixel more than three off. On the iPhone 17 Simulator (Downlevel): 0.004 levels, 47 of 921,600 pixels. Both devices draw the Full tier with ray queries, as the M2 Mac does.
+    - **Found on the iPad:** a run without a window recorded command buffers faster than the GPU finished them and Metal ran out of the process's command buffer memory in the demo's first frames (`Failed to allocate IOGPUDeviceShmem`); an offscreen frame now waits for the one three before it, and on iOS such a run shows a plain window so the app is in front.
+    - **Not covered:** the parity rows that are `[demo]` projects (the spinner), which are not packaged for iOS; the demo, a scene with the rest of the Full tier's passes, stands for them on the devices.
 
 - [ ] **100A3 — macOS packaging:** `ackee package --target macos`. *(Was Phase 11's "macOS packaging".)*
-  - The Phase 5 package layout (player, module, `<project>.ackpak`, `game.toml`) wrapped in a `.app` bundle: Info.plist, `.icns`, pack and `game.toml` under `Contents/Resources`. Optional universal2 build via `lipo`.
+  - The Phase 5 package layout (player, module, `<project>.ackpak`, `game.toml`) wrapped in a `.app` bundle: Info.plist, `.icns`, pack and `game.toml` under `Contents/Resources`, for Apple silicon only.
   - Saves go to `~/Library/Application Support/<game>`, next to the existing `%APPDATA%` and `$XDG_DATA_HOME` locations.
   - Shipped builds link modules statically (Phase 6), so the hardened runtime needs no library-validation exceptions.
   - `--sign <identity> --entitlements <file>`; notarization with `notarytool` is documented, with the user supplying credentials.
   - Built locally on the Mac, or from Windows through the remote builds of 100A6.
   - **Tests:** the `.app` starts from a double-click and plays the recorded Blaster session with the same report as on Windows.
+  - *Still to do (audited 2026-12-06):* the `.app` smoke run compares its report with the Mac's own desktop package, not Windows'; a build from Windows waits for 100A6. Done beyond the plan: `--notarize` and `--mac-app-store` (100A24).
 
-- [ ] **100A4 — macOS CI.** *(Was Phase 11's "macOS CI".)*
+- [x] **100A4 — macOS CI.** *(Was Phase 11's "macOS CI".)*
   - A macOS job: the Rust tests, Metal rendering, spinner and demo parity (C++ against Rust), editor screenshots, the C++ SDK with Apple clang and Homebrew LLVM 18, and a `.app` smoke run.
   - Run on the MacBook Pro through `scripts/ci-local.sh macos` until GitHub Actions is on for the repository, and on a cloud macOS runner after.
+  - *As built:*
+    - **Locally:** `scripts/ci-local.sh test parity macos` on the MacBook Pro: the `macos` step builds the C++ SDK with Apple clang (C++20 and C++23, modules off) and Homebrew LLVM 18 (modules on) and runs the `.app` smoke run; the `editions` step uses `perl -pi` where it used GNU `sed -i`, which BSD sed on a Mac misreads.
+    - **On GitHub Actions** (`.github/workflows/ci.yml`): clippy on a hosted `macos-26` runner with `cargo check --target aarch64-apple-ios` for the engine and the player, and a `macos` job in three parts: the tests that need no GPU, the C++ SDK on Apple clang and Homebrew LLVM 18, and the packages (the `.app` smoke run, and an iOS game built by `ackee run --device` for the Simulator and played to 120 frames). Metal rendering, parity and the editor's screenshots need the Mac's own GPU and stay on `ci-local.sh`. All of it passed on the pull request's run for `09fdbc7e` (the packages part in 40 minutes, the Simulator run included).
 
 #### iOS and iPadOS
-- [ ] **100A5 — The Xcode project.** *(Was 104a.)*
+- [x] **100A5 — The Xcode project.** *(Was 104a.)*
   - `ackee package --target ios` generates an Xcode project around a static library: the player and statically linked modules for `aarch64-apple-ios` (and the simulator).
   - One app for iPhone and iPad (a universal target), with both device families' icons and launch screens.
   - C++ modules are compiled with Apple clang (C++20 and C++23).
   - Info.plist, icons, the launch screen, orientation, permission strings and the deployment target (iOS 16 by default, and the lowest accepted) come from `ackee.toml`'s `[ios]`.
   - **Tests:** the project's files against a recorded set; it builds for the simulator on a macOS runner.
+  - *Checked 2026-12-06:* the project against the recorded set (`cargo test -p ackee_cli --bin ackee ios_project`, which now includes `main.m`'s text view) and a Simulator build on GitHub's hosted Mac (`macOS / packages`, `ackee run --device`). A C++ game packaged for iOS is built by the same path (`static_player.rs`, CMake for iOS) and has not been run yet.
 
 - [ ] **100A6 — Remote builds.** *(Was 104b; now also for macOS.)*
+  - *Put off to another time (the owner, 2026-12-08).*
   - `ackee package --target ios --remote <mac>` and `--target macos --remote <mac>` copy the project to a Mac over SSH, run `xcodebuild` (or `cargo` for a `.app`) and bring back the `.ipa` or `.app` and the log.
   - The same command runs on a cloud macOS runner.
   - The Mac must have Xcode installed. Certificates and provisioning profiles from the developer's Apple account stay on the Mac and are never read by Ackee; Ackee never signs in to an Apple account.
@@ -5048,8 +5063,13 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - a remote build of the spinner from Windows produces an `.ipa` and a `.app`;
     - the villa builds on the 8 GB Mac without running out of memory;
     - `doctor` on a fake Mac missing each piece reports each one.
+  - *As built:*
+    - `ackee package --target ios|macos --remote <mac>` over SSH and `ackee doctor ios|macos [--remote]` (`remote_build.rs`, `doctor_apple.rs`), with the jobs from the Mac's memory, line tables only, products kept on the Mac, and the build's time and peak memory from `/usr/bin/time -l`.
+    - **The cloud runner:** the `macos` CI job's packages part builds an iOS game with `ackee run --device` on a hosted Mac and runs it in the Simulator, the same command a developer runs.
+    - **A new device** is registered on the team by the build itself: a device build names the device as `xcodebuild`'s destination with `-allowProvisioningDeviceRegistration`, as Xcode's Run does, so the iPad Pro joined the team's profile on its first build once an account was signed in to Xcode.
+    - **Measured on the 8 GB Mac** (`docs/perf.md`): a device build after a change to two engine crates, 6 minutes with the run, the largest process at 1.34 GB. A cold build and the villa are still to be timed; a remote build from Windows waits for the Windows machine.
 
-- [ ] **100A7 — iOS and iPadOS as platforms.** *(Was 104d.)*
+- [x] **100A7 — iOS and iPadOS as platforms.** *(Was 104d.)*
   - Lifecycle: the surface is created on resume and dropped on suspend; the game pauses, audio stops and the game saves in the background.
   - The audio session (categories, interruptions, the microphone permission), safe areas, haptics and GameController.
   - Saves in the app container, through the `SaveStore` trait (written here for every platform, from the Phase 11 plan).
@@ -5069,14 +5089,16 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - an interruption (a call) pauses and resumes audio;
     - a pack with a graph mod is refused on iOS with a clear reason;
     - a save made before a kill loads after restart.
+  - *As built so far:* off the screen the game draws nothing, its clock stops and it is saved to the slot `background` (on the iPhone 14, sent behind Settings and brought back: saved within 0.03 s, went on from the same second); cpal stops for an interruption and comes back after it; packs that bring code are refused (2.5.2, `layers.rs`). Killed behind another app and started again, the handheld sample went on from the second it was saved at (iPhone 14, 2026-12-07). On the iPad Pro it held 120 frames a second for ten minutes on Mobile Low (2026-12-08, `docs/perf.md`). Resizing the iPad's window and a real call are left out (the owner, 2026-12-08), and neither is tested.
 
-- [ ] **100A8 — Run on the device.** *(New; the iOS side of the old 100e.)*
+- [x] **100A8 — Run on the device.** *(New; the iOS side of the old 100e.)*
   - `ackee run --device` and the editor's **Play on Device** install a development build on a connected iPhone or iPad through the Mac (`xcrun devicectl`), launch it and stream its log into the editor's console.
   - The device picker of 100B5 lists Apple devices beside Android ones.
   - **Tests:** `run --device` on the simulator reaches the game's first frame and returns its log.
+  - *Checked 2026-12-06:* `ackee run --device` on the iPhone 14, the 12.9-inch iPad Pro and the Simulator (the samples, parity and traces of 100A2, A16, A17 and A22), on a hosted Mac in CI to the first frame, and the CLI's and the editor's tests (`device_run`, `ackee_editor_core` `build`). The device picker lists Apple devices; Android's join it with 100B5.
 
 #### Shared work, built on Apple first
-- [ ] **100A9 — Mobile presets.** *(Was 101a.)*
+- [x] **100A9 — Mobile presets.** *(Was 101a.)*
   - **Device tiers:**
     - GLES 3.x phones run Downlevel;
     - Vulkan phones and Apple GPUs run Full.
@@ -5093,8 +5115,9 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - each preset's settings against a recorded table;
     - a frame from each preset on Full and Downlevel on the desktop as references;
     - the device table picks the expected preset for listed GPUs.
+  - *As built:* a phone or tablet starts on the device table's preset (`ackee_engine::mobile_profile`), a game's `devices.ron` in front; the iPhone 14 starts on Mid. `ackee_render`'s `mobile_presets` test holds a frame from each preset on Full and Downlevel to its reference.
 
-- [ ] **100A10 — Tile-friendly passes.** *(Was 101b.)*
+- [x] **100A10 — Tile-friendly passes.** *(Was 101b.)*
   - An audit of every pass's load and store operations:
     - clear or don't-care on load;
     - depth and transient attachments not stored;
@@ -5104,8 +5127,9 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - the render graph test fails on a pass that stores an unread attachment;
     - frames are unchanged on the desktop.
+  - *Built 2026-12-07:* every render pass is begun through `graph::BeginPass`, and a development build audits the frame each time its passes change (`RenderGraph::audit_tiles`): a warning for a frame texture stored that no later pass uses, loaded that nothing wrote, or drawn into without being declared. `PassContext::store` discards what no later pass uses: the scene depth and the pre-pass's, on a frame with no water, fog beams, effects or world UI. `tests/tile_passes.rs` draws the mobile presets on both tiers with no warning. The iPhone 14's and the M2's passes are measured in `docs/perf.md` (*The forward pass on the iPhone*); what the discarded depth saves was not measured by itself.
 
-- [ ] **100A11 — ASTC in the cook.** *(Was 101c's ASTC half; ETC2 is 100B7.)*
+- [x] **100A11 — ASTC in the cook.** *(Was 101c's ASTC half; ETC2 is 100B7.)*
   - The cook encodes per target:
     - BC as today on Windows, Linux and macOS;
     - ASTC (4×4 to 8×8 by texture kind) on iOS and Android.
@@ -5114,21 +5138,28 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - each format decodes back within its error budget (PSNR per texture kind);
     - the cook's output is byte-identical in every run;
     - a desktop cook is unchanged.
+  - *Checked 2026-12-06:* `cargo test -p ackee_asset --test astc_cook` (every kind within its PSNR budget, byte-identical cooks, a desktop cook unchanged), the encoder's own tests, and `ackee_render`'s `astc_decode` on the M2's GPU with ASTC required. [ADR 0134](adr/0134-astc-in-the-cook.md).
 
-- [ ] **100A12 — Heat, pacing and resolution.** *(Was 101d's shared and iOS half; Android's is 100B8.)*
+- [x] **100A12 — Heat, pacing and resolution.** *(Was 101d's shared and iOS half; Android's is 100B8.)*
   - **Frame pacing** to the display through CADisplayLink on iOS and macOS.
   - **Thermal headroom** comes from iOS's and macOS's thermal state. It drives Phase 22's dynamic resolution and then the preset, through one controller that 100B8 feeds from Android's APIs.
   - **Battery:** a 30 fps mode and a "battery saver" preset.
   - **Tests:**
     - simulated thermal events step resolution and preset down and back with hysteresis;
     - pacing holds 16.67 ms (60 fps) or 33.3 ms (30 fps) frames without bunching on the iPhone 14.
+  - *As built so far:*
+    - **Frame pacing** (`ackee_platform::display_link`, `ackee_engine::frame_pacing`). A limit below the display's rate starts each frame on a `CADisplayLink`'s tick: the link runs on its own thread, from the window's `NSView` on macOS 14 and later and from `CADisplayLink` on iOS, and is asked for the limit's rate through `preferredFrameRateRange`. The clock keeps the limit where the link cannot: no link, a hidden window, a limit that is not a whole number of ticks, or the driver's low latency mode.
+    - **Even frames on screen.** On Metal each frame is presented to stay up the limit's interval less half a refresh (`presentDrawable:afterMinimumDuration:`, a wgpu-hal patch, third_party/PATCHES.md 11). On the M2 at 60 Hz, the link alone left 30 fps frames in pairs of one and three refreshes (79% even). With the minimum, 98.5% were even with the link and 100% with the clock. At 60 fps, 99.5% were one refresh each (`docs/perf.md`, *Frame pacing on the Mac*).
+    - **Heat and battery** on macOS and iOS: the thermal state and Low Power Mode step the resolution ceiling and the frame rate down and back (`docs/book/src/mobile.md`).
+    - *Checked 2026-12-07* on the iPhone 14 with the handheld sample: at 60 fps, 599 frames in the last ten seconds of a ten-minute run, one for each refresh (`docs/perf.md`, *The forward pass on the iPhone*); at 30 fps, 95.2% of frames were shown for two refreshes. The heat steps were checked there with `ACKEE_THERMAL_STATE=serious` (Mid to Low).
 
-- [ ] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
+- [x] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
   - Pipelines used by a level are recorded on a test run and compiled at load (wgpu's pipeline cache where the backend has one), so the first explosion does not hitch.
   - Phase 92's precompiled shaders cover the text side.
   - **Tests:** a recorded level's first frames create no pipelines after load.
+  - *Checked 2026-12-06:* `pipeline_warming` (a recorded level's first frames build no pipelines after load) on Metal with a GPU required, and the warm list's tests.
 
-- [ ] **100A14 — Touch.** *(Was 102a.)*
+- [x] **100A14 — Touch.** *(Was 102a.)*
   - Multi-touch events through `ackee_platform` (winit's touch events), with pressure where the device reports it.
   - Gestures: tap, double tap, long press, swipe, pinch and rotate.
   - Touch maps into the existing input actions, so a game written for gamepads gets touch through its action map.
@@ -5136,37 +5167,56 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - scripted touch sequences produce the expected gestures and actions;
     - a touch replay plays back identically in both languages.
+  - *As built:* touch, gestures, actions and recording (`touch.rs`, `actions.rs`); `samples/parity.toml`'s `platformer_touch` plays the platformer by its on-screen stick and jump button in Rust and C++ to the same report. Found by it: a replay's fingers were read before they were down, so they pressed no on-screen control.
 
-- [ ] **100A15 — On-screen controls.** *(Was 102b.)*
+- [x] **100A15 — On-screen controls.** *(Was 102b.)*
   - Virtual sticks (fixed and floating), buttons and swipe areas as widgets in UI layouts (ABI 1.51's layouts).
   - Bound to input actions, with opacity, size and placement the player can change.
   - **Tests:**
     - a virtual stick drives an action's axis exactly as a gamepad stick would;
     - layout positions respect safe areas.
+  - *As built:*
+    - Declared in the input map's `touch_controls` (sticks, buttons, swipe areas), placed in the safe area each frame and drawn over the game while the player plays by touch (`ackee_platform::onscreen`, `ackee_engine::touch_controls`).
+    - **The player's own layout:** `touch.opacity`, `touch.size` and each control's `touch.stick<n>.x`/`.y` and `touch.button<n>.x`/`.y` are player settings (ABI 1.13's), kept with the player's settings, so an options screen sets them with calls it already has; with `touch.arrange` at 1 a finger carries a control instead of pressing it, and where it is let go is written back. A grown or moved control never leaves the safe area.
+    - **Tests:** a virtual stick against a pad stick, the declared controls inside the safe area in both orientations, the player's size, opacity and offsets, and a control dragged into place pressing nothing while it is (`onscreen.rs`).
 
-- [ ] **100A16 — Screens.** *(Was 102c.)*
+- [x] **100A16 — Screens.** *(Was 102c.)*
   - Safe areas and notches as UI anchors.
   - Orientation (locked or free), with resize handled.
   - Display cut-outs, the device's pixel density and its refresh rate.
   - **Tests:** UI anchored to the safe area stays inside it at every orientation in the editor's device preview.
+  - *As built:*
+    - **Safe areas** from UIKit each frame (`publish_safe_area`), in pixels to the engine and UI units to gameplay; on the 12.9-inch iPad Pro the home indicator takes 50 pixels at the bottom.
+    - **Orientation** from the window's scene, and the game's `set_orientation` asked of the scene (`requestGeometryUpdate`, with winit's supported orientations): on the iPhone 14 (and the iPhone 17 Simulator) a landscape lock turned the screen from portrait and the safe area followed it (141 pixels each side for the notch and the rounded corners), and freeing it let the phone turn back. iPadOS turns an app that may share the screen as the system says, so on the iPad the lock is asked and not held; the book says to lay out for both shapes there.
+    - **Tests:** `ui_anchored_to_the_safe_area_stays_inside_it_as_the_preview_turns` (`device_preview.rs`) lays out the hud template from what the editor's device preview tells the game, on every device, turned every way the preview's Turn takes it, at two UI scales, and the score stays in the safe area; `samples/handheld_rust` logs the safe area and orientation once a second on a device.
 
-- [ ] **100A17 — Sensors, haptics and text.** *(Was 102d's shared and Apple half; Android's is 100B10.)*
+- [x] **100A17 — Sensors, haptics and text.** *(Was 102d's shared and Apple half; Android's is 100B10.)*
   - Gyroscope, accelerometer and orientation sensors, through Core Motion on iOS.
   - Haptics through Core Haptics.
   - The on-screen keyboard with IME for text fields.
   - Gamepads through Apple's GameController framework on iOS and macOS, since gilrs does not cover iOS.
   - **Tests:** sensor and haptic calls against a mock platform; the keyboard opens and closes with a focused field.
+  - *As built:*
+    - **Core Motion** (`ackee_platform::ios_device`): the accelerometer in g and the gyroscope in radians a second, at 60 readings a second, in the device's axes. On the iPad Pro lying flat it read (0.08, 0.04, -0.99) g.
+    - **The lifecycle** from UIApplication's state: on the iPhone 14 it read Inactive as the player picked the phone up and left the game, before iOS ended it.
+    - **Haptics** through UIKit's impact, notification and selection generators, where Core Haptics says the device has them. On the iPhone 14 all seven played and were felt; no iPad has haptics, and on the iPad Pro every haptic answered false.
+    - **The on-screen keyboard** comes up when a text field takes focus (winit's first responder) and goes down when it lets go: 460 points tall on the iPad Pro and 301 on the iPhone 14, down again four seconds later, as the sample asked.
+    - **An input method's composition** (`ackee_platform::ios_text`): winit's iOS view takes committed text only (`UIKeyInput`), so the Xcode project's `main.m` writes a text view that adopts `UITextInput` and registers it with the engine before the game starts; while a field has the keyboard it hands over committed text, the composition with its caret, Backspace and Return, which reach `Input` as a desktop IME's do. On the iPhone 14 with the Japanese keyboard: each kana arrived as composition (18 of them, the caret three bytes on each), a conversion arrived as typed text with the composition cleared, Backspace as a key, English letters as text, and a field that let go mid-composition dropped it. A build whose `main.m` registers nothing keeps winit's keyboard.
+    - **GameController** pads on macOS and iOS (`apple_pads.rs`).
+    - **Tests:** sensor and haptic calls against a mock platform (`api_mobile.rs`); UIKit's orientation and lifecycle numbers (`ios_device.rs`); UIKit's caret as bytes and the keyboard's events reaching `Input` (`ios_text.rs`); `main.m` against the recorded project, compiled for iOS 16; `samples/handheld_rust` on the iPhone 14, the iPad Pro and the Simulator, which focuses a field for 19 seconds, logs what is typed and composed, plays the haptics and logs the sensors once a second.
 
-- [ ] **100A18 — The editor's device preview.** *(Was 102f.)*
+- [x] **100A18 — The editor's device preview.** *(Was 102f.)*
   - Play in the editor inside a phone frame: resolution and density presets for the iPhone 14, the iPad Pro and common Android sizes, the notch and safe area drawn, touch simulated with the mouse (two-finger gestures with a modifier), and orientation flips.
   - **Tests:** editor-core tests of simulated gestures and of the preview's safe area.
+  - *Checked 2026-12-06:* `cargo test -p ackee_editor_core --lib device_preview`: simulated gestures, the preview's safe area, and a game's UI kept in it as the preview turns.
 
-- [ ] **100A19 — Permissions.** *(Was 102e's API and iOS half; Android's is 100B10.)*
+- [x] **100A19 — Permissions.** *(Was 102e's API and iOS half; Android's is 100B10.)*
   - The microphone (voice chat, Phase 95's recording), notifications and other runtime permissions.
   - Requested through one API, with the reason text from `ackee.toml`, written into Info.plist on iOS and the manifest on Android.
   - **Tests:** a refused permission is reported to the game and never retried in a loop.
+  - *As built:* `ackee_platform::ios_permissions` puts up AVFoundation's and UserNotifications' prompts, with the reasons Info.plist carries. On the iPhone 14 (2026-12-07), asked every second: one microphone prompt, refused, read Denied from then on; one notifications prompt, allowed, read Granted; the camera, which the sample gives no reason for, Unavailable and never asked.
 
-- [ ] **100A20 — ABI and graphs.** *(Was 102g.)*
+- [x] **100A20 — ABI and graphs.** *(Was 102g.)*
   - **ABI:**
     - `touch_count` and `touch`;
     - `gesture_next`;
@@ -5178,8 +5228,9 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
     - `app_lifecycle_state`.
   - Graph nodes under Input|Touch and Platform|Mobile.
   - **ADR 0135.**
+  - *Checked 2026-12-06:* the calls (`api_mobile`), Rust gameplay code reading touch and the phone and a frozen ABI 1.53 module still loading (`rust_modules`), and the same from C++ with the C++ tests required (`cpp_modules`). [ADR 0135](adr/0135-touch-and-the-phone.md). The permission calls answer granted on iOS until 100A19 has its iOS side.
 
-- [ ] **100A21 — Live link.** *(Was 103a.)*
+- [x] **100A21 — Live link.** *(Was 103a.)*
   - The editor connects to a development build on a phone or tablet over Wi-Fi or USB (through the Mac for Apple devices, `adb reverse` for Android in 100B11).
   - Asset changes, graph edits and tuning values stream to the device and hot-reload there.
   - The MCP live tools work against the device.
@@ -5187,18 +5238,25 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - **Tests:**
     - an edited material and an edited graph take effect on the iOS simulator without a reinstall;
     - the link drops and reconnects cleanly.
+  - *Checked 2026-12-07:* `ackee run --device --live` (`ackee_engine::device_link`): the game listens and takes saved files over its pack from whoever has the run's token. On the Simulator an edited material and an edited gameplay graph took effect within 0.6 s of being saved, and a save made while the app was in the background arrived; on the iPhone 14, by cable, a saved level showed in about half a second. The reconnect and the token are `cargo test -p ackee_engine --lib device_link`; the MCP tools against a device (`game.device`) are `cargo test -p ackee_mcp --test live`.
 
-- [ ] **100A22 — Profiling on the device.** *(Was 103c's shared and Apple half; Android's tools are 100B12.)*
+- [x] **100A22 — Profiling on the device.** *(Was 103c's shared and Apple half; Android's tools are 100B12.)*
   - Phase 85's traces (`.ackt`) captured on the device and opened in the editor.
   - GPU debug markers that Xcode's Metal tools and Instruments show.
   - Memory reports against the device's budget.
   - Thermal and battery traces beside frame times.
   - **Tests:** a trace from the simulator opens with frame, CPU and memory tracks; markers appear in an Xcode GPU capture.
+  - *As built:*
+    - **Traces from the device:** `ackee run --device --pull run.ackt -- --trace run.ackt` records on the device and brings the trace back; `ackee trace info` and the editor's timeline open it. The iPad Pro's: 373 frames, 26.7 ms mean, GPU-bound at 2732 × 2048.
+    - **The device's counters** (`ACKTRACE` version 2, ADR 0106): thermal state, Low Power Mode, battery, the memory footprint, what iOS still lets the app take, and the footprint's budget (half of what the system lets the game have: 2,560 MB on the iPad Pro, 4 GB on the 8 GB Mac), each a line in the timeline; the log says when the footprint passes its budget and the peak at the end. A counter that changed before the trace's window is carried into it.
+    - **GPU debug markers:** every render-graph pass is a debug group. `ACKEE_GPU_CAPTURE` writes a `.gputrace` from a run Xcode did not start (`MTL_CAPTURE_ENABLED=1`): the demo's, captured on the iPad Pro and pulled back, holds the graph's passes by name (`cascades`, `forward pass`, `meshlet cull`, `particle simulation`, `post-processing`, `ui` and the rest the frame ran).
+    - **Tests:** the format's round trip with counters and a version 1 file read as one without (`trace.rs`); the counters a sample files (`device_counters.rs`); the budget from the system's figures (`power.rs`); a trace from the Simulator and one from the iPad opened by `ackee trace info`.
 
-- [ ] **100A23 — Measurements.** *(Was 103d, Apple devices.)*
+- [x] **100A23 — Measurements.** *(Was 103d, Apple devices.)*
   - Rows in `docs/perf.md` for the MacBook Pro, the iPhone 14 and the iPad Pro: load time, frame times in ms and fps per preset, memory, `.app` and IPA size, the time from save to change on the device.
   - Dynamic GI (Phase 13) on the MacBook Pro's M1 at 1080p, against the 6 ms budget the Phase 11 plan set for Apple M-series.
   - **ADR 0136.**
+  - *Closed 2026-12-08, with no more to measure (the owner).* The figures are in `docs/perf.md`, *Phones, tablets and the Mac*: the platformer and the two 3D starters hold 60 fps on the iPhone 14, and the villa misses its budgets, at 62.7 ms (16 fps) on the iPad Pro and 41.8 ms (24 fps) on the Mac. Not measured: dynamic GI's passes by themselves, the IPAs' sizes, and the iPhone again after a window's frames on the GPU were held to two (`WINDOW_IN_FLIGHT`).
 
 #### Shipping on Apple's stores
 - [ ] **100A24 — TestFlight and the App Store.** *(Was 104e, with 101e's on-demand resources.)*
@@ -5207,34 +5265,39 @@ Ackee follows Unreal and Unity: everything up to the Xcode project is made on Wi
   - Mac App Store builds are sandboxed `.app`s from 100A3; a Developer ID build with notarization stays the default for macOS.
   - **ADR 0137.**
   - **Tests:** a TestFlight build of the platformer installs on the iPhone 14 and the iPad Pro (manual, recorded in the phase notes); a game loads an on-demand pack on the simulator.
+  - *Waits (the owner, 2026-12-08)* for Antwork's support for iOS, iPadOS and macOS, with which it is to be finished.
 
-- [ ] **100A25 — Store plugins, not core.** *(Was 105a.)*
+- [x] **100A25 — Store plugins, not core.** *(Was 105a.)*
   - In-app purchases (StoreKit 2 here, Google Play Billing in 100B13), ads and push notifications go through an extension shim, like the audio middleware shim, so no store SDK is in the engine's core.
   - A null backend for desktop and tests.
   - **Tests:** the null backend's purchase and restore flows in both SDKs.
+  - *Checked 2026-12-07:* purchases are six calls in ABI 1.54, both SDKs and graphs; the App Store's StoreKit 2 shim is a Swift file in the Xcode project of a game with `[ios] purchases = true`. The null backend's and the test store's purchase and restore flows run from Rust and C++ gameplay (`cargo test -p ackee_script_host --test rust_modules --test cpp_modules touch_and_the_phone`). On the iPhone 14 the App Store answered the handheld sample's questions; a real purchase needs a product in App Store Connect (100A24). Ads and push notifications take the same shape when a game asks for them (ADR 0138): none does, and no network is chosen.
 
-- [ ] **100A26 — App assets.** *(Was 105b.)*
+- [x] **100A26 — App assets.** *(Was 105b.)*
   - Icons in every size from one source image: the iOS and iPadOS sets and `.icns` for macOS (Android's adaptive icons are 100B13).
   - Splash and launch screens.
   - Store screenshots from the editor's device preview.
   - **Tests:** the generated icon sets have every required size.
+  - *Checked 2026-12-06:* `cargo test -p ackee_cli --bin ackee app_icons` (every macOS, iOS and iPadOS size from one image); store screenshots from the device preview (`ackee edit --screenshot --device N --store`); the launch screen is a black storyboard, which the game's first frame replaces, and the window's splash is `[window.splash]`.
 
-- [ ] **100A27 — Samples on Apple.** *(Was 105c, Apple side.)*
+- [x] **100A27 — Samples on Apple.** *(Was 105c, Apple side.)*
   - The platformer, the top-down starter and a 3D starter template on macOS, iOS and iPadOS, in Rust and C++; the 2D showcase (99g) joins when Phase 99 lands.
   - A parity job that runs their reports on the simulator and on the devices.
   - **Tests:** reports identical to the desktop in deterministic mode.
+  - *Checked 2026-12-07 and 08:* `ackee parity platformer starter_top_down starter_third_person --device` passes on the iPhone 14, the 12.9-inch iPad Pro and the iPhone 17 Simulator, in Rust and C++: the reports are the Mac's byte for byte (with the samples' ordinary physics; every machine compared is an arm64 one), and the frames within the tolerance. The two 3D templates have on-screen controls; their hints still name the keyboard's keys.
 
-- [ ] **100A28 — Budgets and the book.** *(Was 105d; written for both parts.)*
+- [x] **100A28 — Budgets and the book.** *(Was 105d; written for both parts.)*
   - Frame-time, memory and size budgets per reference device, as rows in `docs/perf.md` in ms and fps.
   - A book part, "Apple and Android": setup, devices, presets, touch, live link, stores, and macOS as a desktop target.
   - The roadmap's platform line moves macOS, iOS and iPadOS to supported, and Android with them when Part B is done.
   - **ADR 0138.**
+  - *Done 2026-12-08:* the budgets and what was measured against them are in `docs/perf.md` (*Phones, tablets and the Mac*); the book's Apple chapters are *macOS, iPhone and iPad* and *Phones and tablets*; the README and the book name macOS, iOS and iPadOS among the platforms, and say that uploading to the App Store is not built (100A24). The apps' download sizes are not measured.
 
 **Part A is done when:**
 - [ ] the macOS job is green: Rust tests, Metal rendering, spinner and demo parity (C++ against Rust), editor screenshots and the `.app` smoke run;
 - [ ] the platformer and a 3D starter template, in Rust and C++, run on the iPhone 14 and the iPad Pro from a build started on Windows and compiled on the 8 GB MacBook Pro, and their parity reports match the desktop;
 - [ ] the villa (Full, Mobile High) runs on the iPad Pro at 33.3 ms (30 fps) and the platformer (Downlevel, Mobile Low) on the iPhone 14 at 16.67 ms (60 fps), for ten minutes without thermal collapse, with ASTC packs;
-- [ ] an edit in the editor shows up on the iPhone within 2 s for assets and graphs;
+- [x] an edit in the editor shows up on the iPhone within 2 s for assets and graphs (about 0.5 s, 2026-12-07: a level on the iPhone 14, a material and a graph on the Simulator);
 - [ ] three samples ship as store-valid IPA builds through TestFlight and a notarized `.app`, within their budgets, and the book part's Apple chapters are complete.
 
 ### Part B: Android (100B)
@@ -6439,11 +6502,11 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 98 | 2D worlds and cameras (ADR 0131, planned) | Rule tiles, data layers, LDtk/Tiled import, the 2D camera and pixel-perfect mode. |
 | 99 | 2D rendering, effects and light (ADR 0132, planned) | Sprite materials, effect layers, the 2D distance field, 2D particles, radiance-cascade GI. |
 | 100B | Android builds (ADR 0133, planned) | Android: one static library, GameActivity, Gradle, signing, lifecycle, ARM parity. |
-| 100A/100B | Mobile rendering and the cook (ADR 0134, planned) | Mobile presets, tile-friendly passes, ASTC/ETC2 in a pure-Rust cook, pacing and heat. |
-| 100A/100B | Touch and the phone as a platform (ADR 0135, planned) | Touch, on-screen controls, safe areas, sensors, permissions. |
-| 100A/100B | The dev loop on a device (ADR 0136, planned) | Live link, Android native hot reload, on-device profiling. |
+| 100A/100B | Mobile rendering and the cook ([ADR 0134](adr/0134-astc-in-the-cook.md), ASTC; the rest planned) | Mobile presets, tile-friendly passes, ASTC/ETC2 in a pure-Rust cook, pacing and heat. |
+| 100A/100B | Touch and the phone as a platform ([ADR 0135](adr/0135-touch-and-the-phone.md)) | Touch, on-screen controls, safe areas, sensors, permissions. |
+| 100A/100B | The dev loop on a device ([ADR 0136](adr/0136-developing-on-a-device.md)) | Live link, Android native hot reload, on-device profiling. |
 | 100A | macOS, iOS and iPadOS (ADR 0137, planned) | The macOS runtime and `.app`, iOS and iPadOS through remote Mac builds (a small Mac as the reference), Metal verification, App Store rules. |
-| 100A/100B | Store readiness (ADR 0138, planned) | Store shims, app assets, parity and budgets on devices. |
+| 100A/100B | Store readiness ([ADR 0138](adr/0138-store-readiness.md)) | Store shims, app assets, parity and budgets on devices. |
 | 106 | Motion from intent (ADR 0139, planned) | Intent prediction on the controller's model, self-preparing motion sets and coverage, adaptation for small sets, the Locomotion node, the open schema. |
 | 107 | Video playback (ADR 0140, planned) | Video: free formats only, a video as a texture, the sound clock, position as game state. |
 | 108 | Photo mode and a benchmark (ADR 0141, planned) | Photo mode's rules, the benchmark's report, first-run settings. |

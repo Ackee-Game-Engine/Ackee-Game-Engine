@@ -78,8 +78,10 @@ fn telemetry_is_collected_only_with_consent_and_sent_the_next_time() {
 
     // With it: the session's start, frames, a scene load and the session's end.
     ackee_report::set_telemetry_consent(Consent::Granted);
+    let mut drawn = Vec::new();
     for _ in 0..20 {
         ackee_report::telemetry_frame();
+        drawn.push(std::time::Instant::now());
         std::thread::sleep(Duration::from_millis(10));
     }
     ackee_report::telemetry_scene_loaded("levels/two.ron", Duration::from_millis(250));
@@ -99,7 +101,18 @@ fn telemetry_is_collected_only_with_consent_and_sent_the_next_time() {
     let end = &events[2];
     assert_eq!(end["frames"], 19, "twenty calls, nineteen frame times");
     let p50 = end["frame_time_ms"]["p50"].as_f64().unwrap();
-    assert!((9.0..60.0).contains(&p50), "{p50} ms");
+    // Against the frames as they were: a busy machine sleeps far past the 10 ms asked for.
+    let mut took: Vec<f64> = drawn
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1000.0)
+        .collect();
+    took.sort_by(f64::total_cmp);
+    let median = took[took.len() / 2];
+    assert!(p50 >= 9.0, "{p50} ms");
+    assert!(
+        (p50 / median - 1.0).abs() < 0.25,
+        "{p50} ms, where the median frame took {median} ms"
+    );
     assert!(end["fps"]["p50"].as_f64().unwrap() > 0.0);
     // This session's events are not sent by this session.
     assert!(batches.recv_timeout(Duration::from_millis(500)).is_err());

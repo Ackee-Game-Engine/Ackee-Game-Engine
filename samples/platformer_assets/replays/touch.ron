@@ -1,0 +1,20 @@
+// The platformer's run played by touch (Phase 100A14): one thumb holds the on-screen stick to
+// the right, another taps the jump button, at the frames run.ron presses the keys.
+(
+    version: 8,
+    touches: [
+        (frame: 30, id: 1, phase: Started, x: 200.0, y: 500.0),
+        (frame: 31, id: 1, phase: Moved, x: 300.0, y: 500.0),
+        (frame: 85, id: 2, phase: Started, x: 1120.0, y: 570.0),
+        (frame: 95, id: 2, phase: Ended, x: 1120.0, y: 570.0),
+        (frame: 145, id: 3, phase: Started, x: 1120.0, y: 570.0),
+        (frame: 155, id: 3, phase: Ended, x: 1120.0, y: 570.0),
+        (frame: 225, id: 4, phase: Started, x: 1120.0, y: 570.0),
+        (frame: 235, id: 4, phase: Ended, x: 1120.0, y: 570.0),
+        (frame: 375, id: 5, phase: Started, x: 1120.0, y: 570.0),
+        (frame: 385, id: 5, phase: Ended, x: 1120.0, y: 570.0),
+        (frame: 520, id: 1, phase: Moved, x: 200.0, y: 500.0),
+        (frame: 530, id: 1, phase: Moved, x: 100.0, y: 500.0),
+        (frame: 570, id: 1, phase: Ended, x: 100.0, y: 500.0),
+    ],
+)

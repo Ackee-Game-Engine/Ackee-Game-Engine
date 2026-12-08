@@ -291,6 +291,50 @@ moves to, and drops a change only when a release does the same thing. In either 
 - **Drop when:** a wgpu release opens D3D12 without the debug layer where the layer stops every
   device from opening.
 
+### 10. Early depth tests on Metal (the engine's own, 100A2)
+
+- **Files:** `src/metal/adapter.rs` (`SHADER_EARLY_DEPTH_TEST` among the features every Metal
+  adapter reports); `src/metal/device.rs` (`load_shader`: a fragment entry point whose
+  `early_depth_test` is `Force` has `[[early_fragment_tests]]` put in front of its definition in
+  naga's MSL, by `force_early_fragment_tests`).
+- **Reason:** the same as entry 4's on D3D12. Texture streaming's feedback writes a storage
+  buffer from the forward pass's fragment shaders, and Metal runs the depth test after such a
+  shader unless it carries `[[early_fragment_tests]]`, which every Metal fragment function may.
+  wgpu 30's Metal back end neither reports `SHADER_EARLY_DEPTH_TEST` nor carries
+  `@early_depth_test(force)` into MSL (naga's MSL writer drops it). On an Apple M2 the late
+  test lost the bottom row of every quad the forward pass drew over the pre-pass's depth.
+- **Test:** `crates/ackee_render/tests/texture_streaming.rs`
+  (`a_settled_scene_draws_the_fully_resident_frame`, over the pre-pass) on Metal;
+  `crates/ackee_render/tests/metal.rs` prints that the adapter reports the feature.
+- **Rebase notes:** the hook is after `msl::write_string` in `load_shader`'s naga path, keyed on
+  the naga module's entry point and the name the writer reported (`entry_point_names`); it
+  looks for the first top-level `fragment ` line naming the function. If naga's MSL writer
+  starts emitting `[[early_fragment_tests]]`, drop the device half; if wgpu's Metal adapter
+  reports the feature, the adapter half.
+- **Drop when:** a wgpu release supports `SHADER_EARLY_DEPTH_TEST` on Metal.
+
+### 11. Metal presents with a minimum duration (the engine's own, 100A12)
+
+- **Files:** `Cargo.toml` (objc2-metal's `objc2-core-foundation` feature, which the method
+  needs); `src/metal/mod.rs` (`Surface::min_present_duration`, an atomic; `SurfaceTexture`
+  carries it from the acquire; `Queue::present` calls
+  `presentDrawable:afterMinimumDuration:` where it is above 0, and `presentDrawable:` as before
+  otherwise); `src/metal/surface.rs` (`Surface::set_min_present_duration` and
+  `min_present_duration`, which the engine reaches through `wgpu::Surface::as_hal`).
+- **Reason:** a frame rate limit below the display's rate (30 on 60 Hz) started every frame on
+  the display link's tick, yet reached the screen in pairs one refresh and three apart: Metal
+  shows a drawable at the first refresh after its command buffer completes, and the GPU
+  finished either side of a refresh from one frame to the next. Asking each frame to stay on
+  screen at least the limit's interval less half a refresh keeps every frame on the refresh the
+  limit means it for. wgpu 30 has no way to ask for a minimum duration.
+- **Test:** `crates/ackee_engine/src/frame_pacing.rs`
+  (`a_frame_stays_on_screen_the_refreshes_the_limit_gives_it_less_half_of_one`) for the
+  duration the engine asks; the measured run on the Mac is in `docs/perf.md`, under *Frame
+  pacing on the Mac*.
+- **Rebase notes:** the field and the branch in `Queue::present` are all of it; a present with
+  a transaction (`presentsWithTransaction`) is untouched.
+- **Drop when:** wgpu lets a surface ask for a minimum present duration or a present time.
+
 ## naga 30.0.1
 
 - **Source:** the crates.io package `naga` 30.0.1 (upstream commit

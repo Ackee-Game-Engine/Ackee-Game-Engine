@@ -280,6 +280,7 @@ dependencies = [
  "ackee_mcp",
  "ackee_project",
  "exr",
+ "image",
  "pollster",
  "serde",
  "serde_json",
@@ -339,6 +340,7 @@ dependencies = [
  "ackee_import",
  "ackee_launcher_core",
  "ackee_mcp",
+ "ackee_platform",
  "ackee_project",
  "ackee_ui_kit",
  "ackee_upscale",
@@ -377,6 +379,7 @@ dependencies = [
  "ackee_geometry",
  "ackee_gpu_jobs",
  "ackee_import",
+ "ackee_platform",
  "ackee_project",
  "ackee_scene",
  "bytemuck",
@@ -691,7 +694,13 @@ dependencies = [
  "ackee_core",
  "ackee_vfs",
  "arboard",
+ "block2 0.6.2",
  "gilrs",
+ "libc",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "ron",
  "serde",
  "winit",
@@ -782,8 +791,13 @@ dependencies = [
  "icu_segmenter",
  "libloading",
  "naga",
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
  "pollster",
+ "ron",
  "rustybuzz",
+ "serde",
  "serde_json",
  "tracing",
  "unicode-bidi",
@@ -3104,6 +3118,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "handheld_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
 name = "harbour_rust"
 version = "0.1.0"
 dependencies = [
@@ -4597,6 +4618,7 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
 ]
 
 [[package]]
@@ -4821,6 +4843,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.4",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -5449,6 +5472,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_52"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_53"
 version = "0.1.0"
 
 [[package]]

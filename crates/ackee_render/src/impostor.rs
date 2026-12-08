@@ -31,6 +31,7 @@
 //! The baking and drawing take any mesh and any instance list, not foliage only: Phase 67's
 //! crowds are meant to reuse them for their farthest agents.
 
+use crate::graph::BeginPass as _;
 use ackee_core::Handle;
 use ackee_core::math::{Mat4, Vec3, Vec4};
 use bytemuck::{Pod, Zeroable};
@@ -947,7 +948,7 @@ impl ImpostorGpu {
                         },
                     })
                 };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ackee impostor bake"),
                     color_attachments: &[clear(&albedo_view), clear(&normal_view)],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1014,7 +1015,7 @@ impl ImpostorGpu {
                             resource: wgpu::BindingResource::TextureView(&source),
                         }],
                     });
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee impostor mip"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &target,

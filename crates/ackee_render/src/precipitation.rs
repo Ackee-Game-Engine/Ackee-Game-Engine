@@ -40,6 +40,7 @@
 //!   [`OCCLUSION_SIZE_DOWNLEVEL`]² and is read back so that the field is still kept out from
 //!   under a roof, which is the one part of the effect a player would notice missing.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -908,7 +909,7 @@ impl Precipitation {
 
     /// Draws the occlusion map over the finished scene (the `RainOcclusion` debug view).
     pub fn draw_debug(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee rain occlusion debug"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

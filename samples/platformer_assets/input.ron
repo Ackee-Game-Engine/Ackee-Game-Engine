@@ -1,9 +1,28 @@
-// The platformer's input map, shared by platformer_rust and platformer_cpp.
+// The platformer's input map, shared by platformer_rust and platformer_cpp: the keyboard, a
+// pad, and on a phone or tablet an on-screen stick and jump button (Phase 100A15), which stand
+// for the pad's left stick and bottom face button.
 (
     actions: {
-        "Jump": [Key(Space), Key(KeyW), Key(ArrowUp)],
+        "Jump": [Key(Space), Key(KeyW), Key(ArrowUp), PadButton(South)],
     },
     axes: {
-        "MoveRight": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)]),
+        "MoveRight": (
+            negative: [Key(KeyA), Key(ArrowLeft), PadButton(DPadLeft)],
+            positive: [Key(KeyD), Key(ArrowRight), PadButton(DPadRight)],
+            analog: [(axis: LeftStickX)],
+        ),
     },
+    touch_controls: (
+        // The stick centres where the thumb lands in the lower left of the screen.
+        sticks: [(
+            stick: Left,
+            place: (anchor: BottomLeft, offset: (20.0, 20.0), size: (520.0, 420.0)),
+            radius: 90.0,
+        )],
+        buttons: [(
+            button: South,
+            place: (anchor: BottomRight, offset: (70.0, 60.0), size: (180.0, 180.0)),
+            label: "JUMP",
+        )],
+    ),
 )

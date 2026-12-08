@@ -253,6 +253,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(reactivity());
     natives.extend(crowd_agents());
     natives.extend(follow_ups());
+    natives.extend(mobile());
     natives
 }
 
@@ -8334,5 +8335,319 @@ fn follow_ups() -> Vec<Native> {
             },
         )
         .at("Particles", &["particle_state_hash"]),
+    ]
+}
+
+/// ABI 1.54 (Phase 100A20): touch and the phone as a platform, through the rows' own modes as
+/// ABI 1.51's nodes call (no `unsafe`). On a desktop they answer as a desktop does.
+fn mobile() -> Vec<Native> {
+    use crate::natives_abi151::{host as host_mode, parallel};
+    use ackee_abi_core::OptOut;
+    use ackee_script_api::{
+        ACKEE_LIFECYCLE_ACTIVE, ACKEE_ORIENTATION_LANDSCAPE_LEFT, ACKEE_PERMISSION_UNAVAILABLE,
+        AckeeGesture, AckeeInsets, AckeeTouch, AckeeVec3,
+    };
+    vec![
+        context(
+            "touch_count",
+            PURE,
+            &[],
+            Some(TypeDesc::I32),
+            |host, _, _| {
+                let count = parallel(host, 0, crate::api_mobile::touch_count);
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Input|Touch", &["touch_count"]),
+        context(
+            "touch",
+            PURE,
+            &[("index", TypeDesc::I32)],
+            Some(crate::natives::outputs_struct(
+                "touch",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("id", TypeDesc::I64),
+                    ("position", TypeDesc::Vec2),
+                    ("start", TypeDesc::Vec2),
+                    ("pressure", TypeDesc::F32),
+                ],
+            )),
+            |host, _, args| {
+                let index = unsigned(&args[0]);
+                let mut touch = AckeeTouch {
+                    pressure: -1.0,
+                    ..Default::default()
+                };
+                let found = parallel(host, false, |state, world| {
+                    crate::api_mobile::touch(state, world, index, OptOut::to(Some(&mut touch)))
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("id", PropertyValue::I64(touch.id as i64)),
+                    ("position", out_v2(touch.position)),
+                    ("start", out_v2(touch.start)),
+                    ("pressure", PropertyValue::F32(touch.pressure)),
+                ])))
+            },
+        )
+        .at("Input|Touch", &["touch"]),
+        context(
+            "gesture",
+            PURE,
+            &[("index", TypeDesc::I32)],
+            Some(crate::natives::outputs_struct(
+                "gesture",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("kind", TypeDesc::I32),
+                    ("position", TypeDesc::Vec2),
+                    ("direction", TypeDesc::Vec2),
+                    ("value", TypeDesc::F32),
+                ],
+            )),
+            |host, _, args| {
+                let index = unsigned(&args[0]);
+                let mut gesture = AckeeGesture::default();
+                let found = parallel(host, false, |state, world| {
+                    crate::api_mobile::gesture_next(
+                        state,
+                        world,
+                        index,
+                        OptOut::to(Some(&mut gesture)),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    (
+                        "kind",
+                        PropertyValue::I32(if found { gesture.kind as i32 } else { -1 }),
+                    ),
+                    ("position", out_v2(gesture.position)),
+                    ("direction", out_v2(gesture.direction)),
+                    ("value", PropertyValue::F32(gesture.value)),
+                ])))
+            },
+        )
+        .at("Input|Touch", &["gesture_next"]),
+        context(
+            "safe_area",
+            PURE,
+            &[],
+            Some(crate::natives::outputs_struct(
+                "safe_area",
+                &[
+                    ("left", TypeDesc::F32),
+                    ("top", TypeDesc::F32),
+                    ("right", TypeDesc::F32),
+                    ("bottom", TypeDesc::F32),
+                ],
+            )),
+            |host, _, _| {
+                let mut insets = AckeeInsets::default();
+                parallel(host, false, |state, world| {
+                    crate::api_mobile::safe_area(state, world, OptOut::to(Some(&mut insets)))
+                });
+                Ok(Some(results(vec![
+                    ("left", PropertyValue::F32(insets.left)),
+                    ("top", PropertyValue::F32(insets.top)),
+                    ("right", PropertyValue::F32(insets.right)),
+                    ("bottom", PropertyValue::F32(insets.bottom)),
+                ])))
+            },
+        )
+        .at("Platform|Mobile", &["safe_area"]),
+        context(
+            "device_orientation",
+            PURE,
+            &[],
+            Some(TypeDesc::I32),
+            |host, _, _| {
+                let orientation = parallel(
+                    host,
+                    ACKEE_ORIENTATION_LANDSCAPE_LEFT,
+                    crate::api_mobile::orientation,
+                );
+                Ok(Some(PropertyValue::I32(orientation as i32)))
+            },
+        )
+        .at("Platform|Mobile", &["orientation"]),
+        context(
+            "set_orientation",
+            IMPURE,
+            &[("lock", TypeDesc::I32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let lock = unsigned(&args[0]);
+                let set = host_mode(host, false, |state, world| {
+                    crate::api_mobile::set_orientation(state, world, lock)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Platform|Mobile", &["set_orientation"]),
+        context(
+            "sensor",
+            PURE,
+            &[("sensor", TypeDesc::I32)],
+            Some(crate::natives::outputs_struct(
+                "sensor",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::Vec3)],
+            )),
+            |host, _, args| {
+                let sensor = unsigned(&args[0]);
+                let mut value = AckeeVec3::default();
+                let found = parallel(host, false, |state, world| {
+                    crate::api_mobile::sensor_read(
+                        state,
+                        world,
+                        sensor,
+                        OptOut::to(Some(&mut value)),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("value", out_v3(value)),
+                ])))
+            },
+        )
+        .at("Platform|Mobile", &["sensor_read"]),
+        context(
+            "haptic",
+            IMPURE,
+            &[("kind", TypeDesc::I32), ("intensity", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (kind, intensity) = (unsigned(&args[0]), number(&args[1]) as f32);
+                let played = host_mode(host, false, |state, world| {
+                    crate::api_mobile::haptic_play(state, world, kind, intensity)
+                });
+                Ok(Some(PropertyValue::Bool(played)))
+            },
+        )
+        .at("Platform|Mobile", &["haptic_play"]),
+        context(
+            "request_permission",
+            IMPURE,
+            &[("permission", TypeDesc::I32)],
+            Some(TypeDesc::I32),
+            |host, _, args| {
+                let permission = unsigned(&args[0]);
+                let state = host_mode(host, ACKEE_PERMISSION_UNAVAILABLE, |state, world| {
+                    crate::api_mobile::permission_request(state, world, permission)
+                });
+                Ok(Some(PropertyValue::I32(state as i32)))
+            },
+        )
+        .at("Platform|Mobile", &["permission_request"]),
+        context(
+            "permission_state",
+            PURE,
+            &[("permission", TypeDesc::I32)],
+            Some(TypeDesc::I32),
+            |host, _, args| {
+                let permission = unsigned(&args[0]);
+                let state = parallel(host, ACKEE_PERMISSION_UNAVAILABLE, |state, world| {
+                    crate::api_mobile::permission_state(state, world, permission)
+                });
+                Ok(Some(PropertyValue::I32(state as i32)))
+            },
+        )
+        .at("Platform|Mobile", &["permission_state"]),
+        context(
+            "app_lifecycle",
+            PURE,
+            &[],
+            Some(TypeDesc::I32),
+            |host, _, _| {
+                let lifecycle = parallel(
+                    host,
+                    ACKEE_LIFECYCLE_ACTIVE,
+                    crate::api_mobile::app_lifecycle_state,
+                );
+                Ok(Some(PropertyValue::I32(lifecycle as i32)))
+            },
+        )
+        .at("Platform|Mobile", &["app_lifecycle_state"]),
+        context(
+            "request_products",
+            IMPURE,
+            &[("ids", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let ids = text(&args[0]);
+                let asked = host_mode(host, false, |state, world| {
+                    crate::api_purchases::purchase_products(state, world, ids)
+                });
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_products"]),
+        context(
+            "buy_product",
+            IMPURE,
+            &[("product", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let product = text(&args[0]);
+                let asked = host_mode(host, false, |state, world| {
+                    crate::api_purchases::purchase_buy(state, world, product)
+                });
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_buy"]),
+        context(
+            "restore_purchases",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                let asked = host_mode(host, false, crate::api_purchases::purchase_restore);
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_restore"]),
+        context(
+            "finish_purchase",
+            IMPURE,
+            &[("transaction", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let transaction = text(&args[0]);
+                let asked = host_mode(host, false, |state, world| {
+                    crate::api_purchases::purchase_finish(state, world, transaction)
+                });
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_finish"]),
+        // What the store said next (`ACKEE_PURCHASE_*`), or -1 for nothing.
+        context(
+            "next_purchase_event",
+            IMPURE,
+            &[],
+            Some(TypeDesc::I32),
+            |host, _, _| {
+                let kind = host_mode(host, None, |_, world| crate::api_purchases::next(world));
+                let kind = kind.map_or(-1, |event| event.kind as i32);
+                Ok(Some(PropertyValue::I32(kind)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_next"]),
+        context(
+            "purchase_text",
+            PURE,
+            &[("field", TypeDesc::I32)],
+            Some(TypeDesc::String),
+            |host, _, args| {
+                let field = unsigned(&args[0]);
+                let text = parallel(host, String::new(), |_, world| {
+                    crate::api_purchases::text(world, field).to_owned()
+                });
+                Ok(Some(PropertyValue::String(text)))
+            },
+        )
+        .at("Platform|Purchases", &["purchase_text"]),
     ]
 }

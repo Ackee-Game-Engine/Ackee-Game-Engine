@@ -1,5 +1,10 @@
 //! Real gamepads, read through gilrs into [`Input`], and their rumble.
 //!
+//! On macOS and iOS, Apple's GameController framework reads the pads it supports first
+//! (`apple_pads`, Phase 100A17), with their haptics, adaptive triggers and motion; gilrs has
+//! no iOS backend, and on a Mac it keeps the pads GameController does not claim. The two share
+//! the slots: gilrs's pads take the slots GameController leaves.
+//!
 //! On Windows gilrs uses Windows.Gaming.Input, which sees Xbox pads (and everything XInput
 //! does, which includes Steam Input's virtual pads) and, through SDL's mapping database, most
 //! other HID pads. On Linux it reads evdev, on macOS IOKit. Wherever it has nothing, or cannot
@@ -48,6 +53,10 @@ fn bit(button: PadButton) -> u32 {
 /// Reads the machine's gamepads into [`Input`] and plays the rumble games ask for.
 pub struct GamepadBackend {
     gilrs: Option<Gilrs>,
+    /// The gilrs pad in each slot.
+    slots: [Option<GamepadId>; MAX_PADS],
+    #[cfg(target_vendor = "apple")]
+    apple: crate::apple_pads::ApplePads,
     focused: bool,
     /// The effect playing on each slot, kept alive while it plays (dropping stops it).
     effects: [Option<Effect>; MAX_PADS],
@@ -56,7 +65,7 @@ pub struct GamepadBackend {
 impl std::fmt::Debug for GamepadBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GamepadBackend")
-            .field("available", &self.gilrs.is_some())
+            .field("available", &self.available())
             .field("focused", &self.focused)
             .finish()
     }
@@ -77,7 +86,10 @@ impl GamepadBackend {
         let gilrs = match GilrsBuilder::new().with_default_filters(false).build() {
             Ok(gilrs) => Some(gilrs),
             Err(gilrs::Error::NotImplemented(_)) => {
-                ackee_core::log::info!("gamepads are not supported on this platform");
+                // iOS: GameController reads the pads there.
+                if !cfg!(target_vendor = "apple") {
+                    ackee_core::log::info!("gamepads are not supported on this platform");
+                }
                 None
             }
             Err(error) => {
@@ -98,6 +110,9 @@ impl GamepadBackend {
         }
         Self {
             gilrs,
+            slots: [None; MAX_PADS],
+            #[cfg(target_vendor = "apple")]
+            apple: crate::apple_pads::ApplePads::new(),
             focused: true,
             effects: Default::default(),
         }
@@ -107,13 +122,21 @@ impl GamepadBackend {
     pub fn disabled() -> Self {
         Self {
             gilrs: None,
+            slots: [None; MAX_PADS],
+            #[cfg(target_vendor = "apple")]
+            apple: crate::apple_pads::ApplePads::disabled(),
             focused: true,
             effects: Default::default(),
         }
     }
 
-    /// Whether gilrs started.
+    /// Whether anything reads pads: gilrs started, or (on Apple platforms) GameController is
+    /// there.
     pub fn available(&self) -> bool {
+        #[cfg(target_vendor = "apple")]
+        if self.apple.available() {
+            return true;
+        }
         self.gilrs.is_some()
     }
 
@@ -129,22 +152,67 @@ impl GamepadBackend {
     /// With `live` false (a recorded replay is playing) the events are drained and `input` is
     /// left alone, so that a pad on the desk cannot change a replay.
     pub fn poll(&mut self, input: &mut Input, live: bool) {
+        let reading = live && self.focused;
+        #[cfg(target_vendor = "apple")]
+        if live {
+            let gilrs_slots = self.slots;
+            self.apple
+                .poll(input, reading, |slot| gilrs_slots[slot].is_some());
+        }
         let Some(gilrs) = &mut self.gilrs else {
             return;
         };
-        let reading = live && self.focused;
+        let slots = &mut self.slots;
+        #[cfg(target_vendor = "apple")]
+        let apple = &self.apple;
+        // Whether GameController reads this pad, which gilrs then leaves alone.
+        let claimed = |_pad: &Gamepad<'_>| {
+            #[cfg(target_vendor = "apple")]
+            {
+                apple.claims(_pad.os_name(), _pad.vendor_id())
+            }
+            #[cfg(not(target_vendor = "apple"))]
+            {
+                false
+            }
+        };
+        let taken = |slot: usize| {
+            #[cfg(target_vendor = "apple")]
+            {
+                apple.holds(slot)
+            }
+            #[cfg(not(target_vendor = "apple"))]
+            {
+                let _ = slot;
+                false
+            }
+        };
         // Buttons an event set this frame, which the state below must not undo: a tap that
         // was pressed and released in the frame reads released in gilrs's state, correctly,
         // but the press must still be seen.
         let mut touched = [0u32; MAX_PADS];
         while let Some(event) = gilrs.next_event() {
-            let slot = usize::from(event.id);
-            if !live || slot >= MAX_PADS {
+            if !live {
                 continue;
             }
+            if let EventType::Disconnected = event.event {
+                if let Some(slot) = slot_of(slots, event.id) {
+                    ackee_core::log::info!(slot, "gamepad disconnected");
+                    input.disconnect_pad(slot);
+                    slots[slot] = None;
+                    self.effects[slot] = None;
+                }
+                continue;
+            }
+            let pad = gilrs.gamepad(event.id);
+            if claimed(&pad) {
+                continue;
+            }
+            let Some(slot) = assign(slots, event.id, taken) else {
+                continue;
+            };
             match event.event {
                 EventType::Connected => {
-                    let pad = gilrs.gamepad(event.id);
                     ackee_core::log::info!(
                         slot,
                         name = pad.name(),
@@ -159,11 +227,6 @@ impl GamepadBackend {
                         Some(identity(&pad)),
                     );
                 }
-                EventType::Disconnected => {
-                    ackee_core::log::info!(slot, "gamepad disconnected");
-                    input.disconnect_pad(slot);
-                    self.effects[slot] = None;
-                }
                 EventType::ButtonPressed(button, _) | EventType::ButtonReleased(button, _)
                     if reading =>
                 {
@@ -172,7 +235,6 @@ impl GamepadBackend {
                     };
                     let down = matches!(event.event, EventType::ButtonPressed(..));
                     if !input.pad(slot).is_some_and(|p| p.connected()) {
-                        let pad = gilrs.gamepad(event.id);
                         input.connect_pad_identified(
                             slot,
                             family(&pad),
@@ -191,10 +253,18 @@ impl GamepadBackend {
         }
         let mut present = [false; MAX_PADS];
         for (id, pad) in gilrs.gamepads() {
-            let slot = usize::from(id);
-            if slot >= MAX_PADS {
+            if claimed(&pad) {
+                // GameController took it after gilrs did (its list fills in the first frames).
+                if let Some(slot) = slot_of(slots, id) {
+                    input.disconnect_pad(slot);
+                    slots[slot] = None;
+                    self.effects[slot] = None;
+                }
                 continue;
             }
+            let Some(slot) = assign(slots, id, taken) else {
+                continue;
+            };
             present[slot] = true;
             let known = input.pad(slot).expect("slot is in range");
             if !known.connected() || known.family() != family(&pad) {
@@ -209,9 +279,10 @@ impl GamepadBackend {
                 sync(input, slot, &pad, touched[slot]);
             }
         }
-        for (slot, present) in present.into_iter().enumerate() {
-            if !present && input.pad(slot).is_some_and(|p| p.connected()) {
+        for slot in 0..MAX_PADS {
+            if slots[slot].is_some() && !present[slot] {
                 input.disconnect_pad(slot);
+                slots[slot] = None;
                 self.effects[slot] = None;
             }
         }
@@ -220,7 +291,14 @@ impl GamepadBackend {
     /// Plays the rumble games asked for this frame, at the end of it. A pad that cannot
     /// rumble, or a platform where gilrs has no force feedback, drops the request.
     pub fn play_rumble(&mut self, input: &mut Input) {
+        // GameController's pads play their own, triggers and haptics included.
+        #[cfg(target_vendor = "apple")]
+        self.apple.play(input);
         for slot in 0..MAX_PADS {
+            #[cfg(target_vendor = "apple")]
+            if self.apple.holds(slot) {
+                continue;
+            }
             // gilrs has no trigger effects or HD haptics, and says no pad has them; Steam Input
             // plays them where it runs (Phase 60c).
             input.take_trigger_effects(slot);
@@ -231,7 +309,10 @@ impl GamepadBackend {
             let Some(gilrs) = &mut self.gilrs else {
                 continue;
             };
-            let Some((id, pad)) = gilrs.gamepads().find(|(id, _)| usize::from(*id) == slot) else {
+            let Some(id) = self.slots[slot] else {
+                continue;
+            };
+            let Some(pad) = gilrs.connected_gamepad(id) else {
                 continue;
             };
             if !pad.is_ff_supported() {
@@ -253,6 +334,26 @@ impl GamepadBackend {
             }
         }
     }
+}
+
+/// The slot a gilrs pad holds.
+fn slot_of(slots: &[Option<GamepadId>; MAX_PADS], id: GamepadId) -> Option<usize> {
+    slots.iter().position(|s| *s == Some(id))
+}
+
+/// The slot a gilrs pad holds, or the first free one, which it then holds; none when every
+/// slot is full.
+fn assign(
+    slots: &mut [Option<GamepadId>; MAX_PADS],
+    id: GamepadId,
+    taken: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if let Some(slot) = slot_of(slots, id) {
+        return Some(slot);
+    }
+    let slot = (0..MAX_PADS).find(|&s| slots[s].is_none() && !taken(s))?;
+    slots[slot] = Some(id);
+    Some(slot)
 }
 
 fn family(pad: &Gamepad<'_>) -> PadFamily {

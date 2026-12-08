@@ -36,6 +36,7 @@
 //! textured albedo aren't voxelized yet — a material's base color factor stands for its
 //! surface.
 
+use crate::graph::BeginPass as _;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1126,7 +1127,7 @@ impl VoxelClipmap {
 
     /// Draws the Voxels debug view over `target`.
     pub fn draw_debug(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee voxel debug"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

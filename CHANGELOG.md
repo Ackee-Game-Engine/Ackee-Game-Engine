@@ -50,6 +50,12 @@ the Apple half of Phase 100 (100A) record it.
 - C++ games run on iPhone and iPad (Phase 100A27), from iOS 16.3, and C++ gameplay gives the
   Rust SDK's numbers to the last bit in debug and release builds on Apple's processors.
   `ackee parity --device` runs both languages there and compares their reports.
+- A scope's lens (ABI 1.55, [ADR 0154](docs/adr/0154-a-scope-view.md)): `set_scope_view`
+  shows the scene a second time from the active camera at a narrower field of view, in a circle
+  over the frame, for rifle scopes that magnify inside the lens and nowhere else; `None` takes it
+  away, and `has_scope_view` says whether the engine has the call. The Full tier only: elsewhere
+  the call answers false. In Rust, C++ (`ackee::ScopeView`, `std::nullopt` to take it away) and
+  graphs (Set Scope View, Clear Scope View).
 - In-app purchases (Phase 100A25): `request_products`, `buy_product`, `restore_purchases`,
   `finish_purchase` and `next_purchase_event` in Rust, C++ and graphs. `[ios] purchases = true`
   puts the App Store behind them; `ACKEE_TEST_STORE` puts a test store there on any platform.

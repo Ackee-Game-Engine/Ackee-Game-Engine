@@ -478,6 +478,25 @@ fn cpp_touch_and_the_phone_from_gameplay_code() {
     }
 }
 
+/// ABI 1.55: a scope's lens from C++ gameplay code, through the check the Rust probe runs:
+/// refused in a headless world, and shown and taken away where a Full-tier renderer draws it.
+#[test]
+fn cpp_a_scope_view_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let type_name = format!("{target}.CppScoper");
+        common::check_scoper(&mut host, &mut world, &type_name, false);
+        if common::scope_world(&mut world) {
+            common::check_scoper(&mut host, &mut world, &type_name, true);
+        }
+        host.unload_all(&mut world);
+    }
+}
+
 /// ABI 1.53: a navigation link's ends and the wall clock from C++ gameplay code, through the
 /// check the Rust probe runs, and every number the two report the same to the bit.
 #[test]

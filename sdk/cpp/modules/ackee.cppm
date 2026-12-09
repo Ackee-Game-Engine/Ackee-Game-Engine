@@ -90,6 +90,8 @@ using ackee::Permission;
 using ackee::PermissionState;
 using ackee::Sensor;
 using ackee::Touch;
+// A scope's lens (ABI 1.55).
+using ackee::ScopeView;
 
 // Positional sounds, fonts and debug lines (ABI 1.22), and easing.
 using ackee::Ease;

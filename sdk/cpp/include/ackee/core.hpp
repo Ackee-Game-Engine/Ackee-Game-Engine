@@ -393,6 +393,26 @@ struct Insets {
     friend constexpr bool operator==(const Insets&, const Insets&) noexcept = default;
 };
 
+/// A scope's lens (`set_scope_view`, ABI 1.55): a second view of the scene from the active
+/// camera, at a narrower field of view, shown in a circle over the frame.
+struct ScopeView {
+    /// Vertical field of view inside the lens, degrees (75.0f / 6.0f for a 6x scope on a 75
+    /// degree camera). Held to no wider than the camera's own.
+    float fov_degrees = 0.0f;
+    /// Centre of the lens on screen, 0 to 1 from the window's left and top.
+    Vec2 center{0.5f, 0.5f};
+    /// Radius of the lens, as a share of the window's height.
+    float radius = 0.0f;
+    /// Width of the soft edge, as a share of the radius (0 for a hard edge).
+    float feather = 0.0f;
+
+    // Written out rather than `= default` (MSVC module importers; see version.hpp).
+    friend constexpr bool operator==(const ScopeView& a, const ScopeView& b) noexcept {
+        return a.fov_degrees == b.fov_degrees && a.center == b.center && a.radius == b.radius &&
+               a.feather == b.feather;
+    }
+};
+
 /// The date and time (`clock`, ABI 1.53): for stamping a save and showing a clock, not for the
 /// simulation. Two machines in a network session read two clocks.
 struct Clock {
@@ -7239,6 +7259,32 @@ protected:
         event.price = read(ACKEE_PURCHASE_TEXT_PRICE);
         event.transaction = read(ACKEE_PURCHASE_TEXT_TRANSACTION);
         return event;
+    }
+
+    // ----- ABI 1.55: a scope's lens (ADR 0154) ---------------------------------------------
+    //
+    // The scene drawn a second time from the active camera, along its own forward but through
+    // a narrower field of view, and shown in a circle over the frame. The Full tier only.
+
+    /// Whether the engine has a scope's lens (ABI 1.55). Whether this machine draws it is
+    /// `set_scope_view`'s answer.
+    [[nodiscard]] bool has_scope_view() const { return api().abi_minor >= ACKEE_SCOPE_VIEW_MINOR; }
+    /// Shows a scope's lens, or with `std::nullopt` takes it away. It stays as set, across
+    /// frames and scene loads, until it is set again. True when the lens will be drawn (or, for
+    /// `std::nullopt`, is off); false for a view that is not one (a field of view not above 0 and
+    /// below 180, a radius not above 0, a number that is not finite), which leaves the lens as it
+    /// was, and false with no lens where nothing draws it: the Downlevel tier, a headless run, or
+    /// a host older than 1.55.
+    bool set_scope_view(std::optional<ScopeView> view) {
+        if (!has_scope_view()) {
+            return false;
+        }
+        if (!view) {
+            return api().scope_view_set(context().host, nullptr);
+        }
+        const AckeeScopeView raw{view->fov_degrees, AckeeVec2{view->center.x, view->center.y}, view->radius,
+                                 view->feather};
+        return api().scope_view_set(context().host, &raw);
     }
 
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }

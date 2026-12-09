@@ -1054,4 +1054,6 @@ ackee_abi_core::abi_table! {
         crate::api_purchases::purchase_next;
     purchase_text(field: u32, out: TextOut) -> usize = 0; parallel =>
         crate::api_purchases::purchase_text;
+    scope_view_set(view: OptIn<AckeeScopeView>) -> bool = false; host =>
+        crate::api_scope::scope_view_set;
 }

@@ -101,6 +101,10 @@ struct Frame {
     // frame), y: how far from the plane it still does, in metres, z: the roughness past which
     // it does not
     planar_params: vec4<f32>,
+    // Where the camera sees what this view draws at a pixel: the camera's pixel is this view's
+    // times xy plus zw. (1, 1, 0, 0) for the camera; a scope's lens (scope.rs) looks from the
+    // camera's eye, and finds the camera's clusters, fog and haze through it.
+    view_remap: vec4<f32>,
 };
 
 // A point, spot or area light.
@@ -310,7 +314,19 @@ struct ReflectionProbeBoxes {
 @group(0) @binding(23) var shadow_tint_maps: texture_2d_array<f32>;
 
 fn screen_occlusion(frag_coord: vec4<f32>) -> f32 {
+    // Off: what the white texture bound in its place would have answered, without reading
+    // it. A scope's lens (scope.rs) has it off, since the camera's picture of it is not the
+    // lens's.
+    if frame.screen.z <= 0.0 {
+        return 1.0;
+    }
     return textureSampleLevel(ambient_occlusion_texture, environment_sampler, frag_coord.xy * frame.screen.xy, 0.0).r;
+}
+
+// The camera's pixel under a fragment of this view: the fragment's own for the camera, and
+// where the camera sees the same point for a scope's lens, which shares its eye.
+fn camera_pixel(frag_coord: vec4<f32>) -> vec2<f32> {
+    return frag_coord.xy * frame.view_remap.xy + frame.view_remap.zw;
 }
 
 // The cluster a fragment falls in, from its pixel and its distance along the view direction.
@@ -318,8 +334,9 @@ fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
     let near = frame.cluster_params.x;
     let depth = max(dot(world_position - frame.camera_position.xyz, frame.camera_forward.xyz), near);
     let slice = u32(clamp(floor(log(depth / near) * frame.cluster_params.y), 0.0, f32(CLUSTER_SLICES - 1u)));
-    let x = min(u32(frag_coord.x * frame.cluster_params.z), CLUSTER_TILES_X - 1u);
-    let y = min(u32(frag_coord.y * frame.cluster_params.w), CLUSTER_TILES_Y - 1u);
+    let pixel = camera_pixel(frag_coord);
+    let x = min(u32(pixel.x * frame.cluster_params.z), CLUSTER_TILES_X - 1u);
+    let y = min(u32(pixel.y * frame.cluster_params.w), CLUSTER_TILES_Y - 1u);
     return x + y * CLUSTER_TILES_X + slice * CLUSTER_TILES_X * CLUSTER_TILES_Y;
 }
 

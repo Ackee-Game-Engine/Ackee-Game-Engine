@@ -59,6 +59,7 @@ mod api_cinematics;
 mod api_reflect;
 mod api_render_extras;
 mod api_scenes;
+mod api_scope;
 mod api_servers;
 mod api_spawn_with;
 mod api_splines;

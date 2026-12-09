@@ -65,6 +65,10 @@ struct AtmosphereParams {
     night_z: vec4<f32>,
     // xyz: the direction the moon is lit from, for the date's phase; w: how much of it is lit
     moon_phase: vec4<f32>,
+    // Where the camera sees what the background draws, 0 to 1 across the frame: the camera's
+    // is this view's times xy plus zw. (1, 1, 0, 0) for the camera; a scope's lens (scope.rs)
+    // reads the camera's cloud deck and fog through it.
+    remap: vec4<f32>,
 };
 
 
@@ -696,16 +700,17 @@ fn background(in: FullscreenOut, image: f32) -> vec4<f32> {
     // the disc. It goes on *before* the fog below, so a cloud a kilometre up takes the same
     // haze the sky behind it does.
     if air.cloud_view.y > 0.0 {
-        var deck = textureSampleLevel(cloud_layer_a, lut_sampler, in.uv, 0.0);
+        let deck_uv = in.uv * air.remap.xy + air.remap.zw;
+        var deck = textureSampleLevel(cloud_layer_a, lut_sampler, deck_uv, 0.0);
         if air.cloud_view.x > 0.5 {
-            deck = textureSampleLevel(cloud_layer_b, lut_sampler, in.uv, 0.0);
+            deck = textureSampleLevel(cloud_layer_b, lut_sampler, deck_uv, 0.0);
         }
         colour = colour * deck.a + deck.rgb;
         keep *= deck.a;
     }
     // And the fog in front of all of it, which is where a shaft of light is seen.
     if air.fog.z > 0.0 {
-        let screen = in.position.xy * air.fog.xy;
+        let screen = in.position.xy * air.fog.xy * air.remap.xy + air.remap.zw;
         let fog = textureSampleLevel(fog_volume, lut_sampler, vec3<f32>(screen, 1.0), 0.0);
         colour = colour * fog.a + fog.rgb;
         keep *= fog.a;

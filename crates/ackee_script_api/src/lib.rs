@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 54;
+pub const ACKEE_API_VERSION_MINOR: u32 = 55;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -443,6 +443,10 @@ pub const ACKEE_CLOCK_MINOR: u32 = 53;
 /// ([`ACKEE_BINDING_GESTURE`]) and [`ACKEE_INPUT_DEVICE_TOUCH`]. Modules check
 /// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 pub const ACKEE_MOBILE_MINOR: u32 = 54;
+/// The first minor version with a scope's lens ([`AckeeApi::scope_view_set`], ADR 0154): a
+/// second view of the scene from the active camera at a narrower field of view, in a circle
+/// over the frame. Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+pub const ACKEE_SCOPE_VIEW_MINOR: u32 = 55;
 /// [`AckeeApi::orientation`]: held upright.
 pub const ACKEE_ORIENTATION_PORTRAIT: u32 = 0;
 /// Upside down.
@@ -6108,6 +6112,37 @@ pub struct AckeeApi {
         out: *mut c_char,
         capacity: usize,
     ) -> usize,
+
+    // ----- ABI 1.55: a scope's lens (ADR 0154). `ACKEE_SCOPE_VIEW_MINOR`. ----------------
+    /// Shows a scope's lens: the scene drawn a second time from the active camera's own
+    /// position, along its own forward, through a narrower projection, and laid into the frame
+    /// as a circle under the game's interface. `fov_degrees` is the vertical field of view
+    /// inside the lens (held to no wider than the camera's own); `center` is the lens's centre
+    /// on screen, 0 to 1 from the window's left and top; `radius` its radius as a share of the
+    /// window's height; `feather` the width of its soft edge as a share of the radius (0 for a
+    /// hard edge). A null `view` takes the lens away. The lens stays as set, across frames and
+    /// scene loads, until it is set again. True when the lens will be drawn, or for a null
+    /// `view`, when it is off; false, leaving the lens as it was, for a view that is not one (a
+    /// field of view not above 0 and below 180, a radius not above 0, a number that is not
+    /// finite), and false, with no lens, where there is no renderer (a headless run) or on the
+    /// Downlevel tier, which draws none. Refused in a parallel tick.
+    pub scope_view_set:
+        unsafe extern "C" fn(host: *mut c_void, view: *const AckeeScopeView) -> bool,
+}
+
+/// A scope's lens ([`AckeeApi::scope_view_set`], ABI 1.55).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeScopeView {
+    /// The vertical field of view inside the lens, in degrees: 75 / 6 for a 6x scope on a camera
+    /// with a vertical field of view of 75. Held to no wider than the camera's own.
+    pub fov_degrees: f32,
+    /// The lens's centre on screen, 0 to 1 from the window's left and top.
+    pub center: AckeeVec2,
+    /// The lens's radius, as a share of the window's height.
+    pub radius: f32,
+    /// The width of the soft edge, as a share of the radius (0 for a hard edge).
+    pub feather: f32,
 }
 
 /// What the store said ([`AckeeApi::purchase_next`], ABI 1.54).
@@ -7425,7 +7460,14 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, app_lifecycle_state) == ACKEE_API_1_53_SIZE + 10 * 8);
     // And in-app purchases (Phase 100A25), `purchase_products` to `purchase_text`.
     assert!(std::mem::offset_of!(AckeeApi, purchase_products) == ACKEE_API_1_53_SIZE + 11 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_53_SIZE + 17 * 8);
+    assert!(ACKEE_API_1_54_SIZE == ACKEE_API_1_53_SIZE + 17 * 8);
+    // ABI 1.55: a scope's lens (ADR 0154), `scope_view_set`.
+    assert!(std::mem::offset_of!(AckeeApi, scope_view_set) == ACKEE_API_1_54_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_54_SIZE + 8);
+    assert!(size_of::<AckeeScopeView>() == 20);
+    assert!(std::mem::offset_of!(AckeeScopeView, center) == 4);
+    assert!(std::mem::offset_of!(AckeeScopeView, radius) == 12);
+    assert!(std::mem::offset_of!(AckeeScopeView, feather) == 16);
     assert!(size_of::<AckeePurchase>() == 8);
     assert!(size_of::<AckeeTouch>() == 32);
     assert!(size_of::<AckeeGesture>() == 24);
@@ -7648,6 +7690,10 @@ pub const ACKEE_API_1_52_SIZE: usize = 4688;
 /// The size of [`AckeeApi`] as ABI 1.53 laid it out, which is where the 1.54 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_53_SIZE: usize = 4712;
+
+/// The size of [`AckeeApi`] as ABI 1.54 laid it out, which is where the 1.55 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_54_SIZE: usize = 4848;
 
 #[cfg(test)]
 mod tests {

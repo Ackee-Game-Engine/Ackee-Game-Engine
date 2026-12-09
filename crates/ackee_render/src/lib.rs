@@ -82,6 +82,7 @@ pub mod reflection_probes;
 mod renderer;
 pub mod rooms;
 pub mod scalability;
+pub mod scope;
 mod screen_space;
 pub mod shader;
 pub mod shadows;
@@ -215,6 +216,7 @@ pub use renderer::{
 pub use renderer::{GRAPH_GLOBALS, GRAPH_PARAMETERS, GraphId, GraphMaterial, GraphShader};
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::{Scalability, TextureGroupLimits};
+pub use scope::ScopeView;
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use splash::{StartupSplash, set_startup_splash};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};

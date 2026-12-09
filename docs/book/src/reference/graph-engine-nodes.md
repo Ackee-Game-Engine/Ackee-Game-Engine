@@ -869,8 +869,10 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.clear_scope_view` |  | `Result`: bool | `scope_view_set` |
 | `native.set_camera_focus_distance` | `entity`: entity, `metres`: f32 |  | `camera_set_focus_distance` |
 | `native.set_exposure_compensation` | `entity`: entity, `stops`: f32 |  | `camera_set_exposure_compensation` |
+| `native.set_scope_view` | `fov_degrees`: f32, `center`: vec2, `radius`: f32, `feather`: f32 | `Result`: bool | `scope_view_set` |
 
 ## Rendering / Crowds
 

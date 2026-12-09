@@ -732,6 +732,32 @@ private:
 };
 ACKEE_REGISTER(CppShopper);
 
+// A scope's lens from gameplay code (ABI 1.55), like `Scoper` in the Rust probe. Must be
+// answered the same, in the same order.
+class CppScoper : public ackee::Component {
+    ACKEE_COMPONENT(CppScoper)
+public:
+    ACKEE_PROPERTY(bool, has_scope) = false;
+    ACKEE_PROPERTY(bool, raised) = false;
+    ACKEE_PROPERTY(bool, no_radius) = false;
+    ACKEE_PROPERTY(bool, switched) = false;
+    ACKEE_PROPERTY(bool, lowered) = false;
+
+    void raise() {
+        const ackee::ScopeView six{75.0f / 6.0f, ackee::Vec2{0.5f, 0.5f}, 0.3f, 0.05f};
+        has_scope = has_scope_view();
+        raised = set_scope_view(six);
+        ackee::ScopeView flat = six;
+        flat.radius = 0.0f;
+        no_radius = set_scope_view(flat);
+        switched = set_scope_view(ackee::ScopeView{75.0f / 4.0f, ackee::Vec2{0.7f, 0.4f}, 0.25f, 0.0f});
+    }
+    void lower() { lowered = set_scope_view(std::nullopt); }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(raise), ACKEE_FUNCTION(lower))
+};
+ACKEE_REGISTER(CppScoper);
+
 // Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
 // give the same report as it does on the same mesh, in the same order.
 class CppNavigator : public ackee::Component {

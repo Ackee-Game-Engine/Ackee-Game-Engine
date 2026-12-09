@@ -286,6 +286,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "reflection_probe.wesl",
         include_str!("shaders/reflection_probe.wesl"),
     ),
+    ("scope.wesl", include_str!("shaders/scope.wesl")),
     ("shadow.wesl", include_str!("shaders/shadow.wesl")),
     ("skin.wesl", include_str!("shaders/skin.wesl")),
     ("sky.wesl", include_str!("shaders/sky.wesl")),

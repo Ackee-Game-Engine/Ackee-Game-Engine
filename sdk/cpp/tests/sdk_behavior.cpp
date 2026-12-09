@@ -1691,6 +1691,10 @@ struct HandheldProbe : ackee::Component {
     using ackee::Component::set_orientation;
     using ackee::Component::touches;
 };
+struct ScopeProbe : ackee::Component {
+    using ackee::Component::has_scope_view;
+    using ackee::Component::set_scope_view;
+};
 struct NavProbe : ackee::Component {
     using ackee::Component::has_navigation;
     using ackee::Component::nav_agent;
@@ -4502,6 +4506,26 @@ std::size_t fake_purchase_text(void*, std::uint32_t field, char* out, std::size_
     return text.size();
 }
 
+// A host that draws a lens, as the Full tier does: it keeps the last valid view, and null
+// takes it away.
+struct FakeScope {
+    bool shown = false;
+    AckeeScopeView view{};
+};
+FakeScope g_scope;
+bool fake_scope_view_set(void*, const AckeeScopeView* view) {
+    if (view == nullptr) {
+        g_scope.shown = false;
+        return true;
+    }
+    if (!(view->fov_degrees > 0.0f && view->fov_degrees < 180.0f && view->radius > 0.0f)) {
+        return false;
+    }
+    g_scope.shown = true;
+    g_scope.view = *view;
+    return true;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -5113,6 +5137,7 @@ const AckeeApi g_api{
     fake_purchase_finish,
     fake_purchase_next,
     fake_purchase_text,
+    fake_scope_view_set,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -8255,6 +8280,35 @@ int main() {
                   !probe.buy_product("coins") && !probe.restore_purchases() && !probe.finish_purchase("t-1") &&
                   !probe.next_purchase_event().has_value(),
               "an older host answers as a desktop");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.55: a scope's lens.
+    {
+        ScopeProbe probe;
+        AckeeContext probe_ctx{&g_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &probe_ctx);
+        check(probe.has_scope_view(), "a 1.55 host has the lens");
+        const ackee::ScopeView six{75.0f / 6.0f, ackee::Vec2{0.5f, 0.4f}, 0.3f, 0.05f};
+        check(probe.set_scope_view(six) && g_scope.shown && g_scope.view.fov_degrees == 75.0f / 6.0f &&
+                  g_scope.view.center.x == 0.5f && g_scope.view.center.y == 0.4f && g_scope.view.radius == 0.3f &&
+                  g_scope.view.feather == 0.05f,
+              "a lens, every field where the host reads it");
+        check(!probe.set_scope_view(ackee::ScopeView{0.0f, ackee::Vec2{0.5f, 0.5f}, 0.3f, 0.0f}) && g_scope.shown &&
+                  g_scope.view.fov_degrees == 75.0f / 6.0f,
+              "a view that is not one, refused, the lens kept");
+        check(probe.set_scope_view(std::nullopt) && !g_scope.shown, "and taken away");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        // A host from before 1.55 has no lens, and the call never reaches it.
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SCOPE_VIEW_MINOR - 1;
+        old_api.scope_view_set = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_scope_view() && !probe.set_scope_view(six) && !probe.set_scope_view(std::nullopt) &&
+                  !g_scope.shown,
+              "an older host has no lens");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

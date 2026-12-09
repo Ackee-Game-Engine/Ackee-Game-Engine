@@ -254,6 +254,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(crowd_agents());
     natives.extend(follow_ups());
     natives.extend(mobile());
+    natives.extend(scope_view());
     natives
 }
 
@@ -8649,5 +8650,52 @@ fn mobile() -> Vec<Native> {
             },
         )
         .at("Platform|Purchases", &["purchase_text"]),
+    ]
+}
+
+// ----- A scope's lens (ABI 1.55, ADR 0154) ---------------------------------------------------
+
+fn scope_view() -> Vec<Native> {
+    use crate::natives_abi151::host as host_mode;
+    use ackee_render::ScopeView;
+    vec![
+        context(
+            "set_scope_view",
+            IMPURE,
+            &[
+                ("fov_degrees", TypeDesc::F32),
+                ("center", TypeDesc::Vec2),
+                ("radius", TypeDesc::F32),
+                ("feather", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let [x, y, _, _] = vec(&args[1]);
+                let view = ScopeView {
+                    fov_degrees: float(&args[0]),
+                    center: ackee_core::math::Vec2::new(x, y),
+                    radius: float(&args[2]),
+                    feather: float(&args[3]),
+                };
+                let shown = host_mode(host, false, |_, world| {
+                    crate::api_scope::set_scope_view(world, Some(view))
+                });
+                Ok(Some(PropertyValue::Bool(shown)))
+            },
+        )
+        .at("Rendering|Camera", &["scope_view_set"]),
+        context(
+            "clear_scope_view",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                let off = host_mode(host, false, |_, world| {
+                    crate::api_scope::set_scope_view(world, None)
+                });
+                Ok(Some(PropertyValue::Bool(off)))
+            },
+        )
+        .at("Rendering|Camera", &["scope_view_set"]),
     ]
 }

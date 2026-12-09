@@ -186,6 +186,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.52 | 26 (done) | ECS scripting: data component, system and resource extension tables, chunked query iteration, per-system commands, module resources, typed data access and run-time insert and remove for behaviours, `Transform` as a query term with a C layout ([ADR 0151](adr/0151-data-and-systems.md)) |
 | 1.53 | — (done) | Whether Steam Input reads a pad (`pad_steam_input`); a navigation link's two ends, and the wall clock (the engine work for Fogbound's upgrade, [ADR 0153](adr/0153-six-things-a-game-asked-for.md)) |
 | 1.54 | 100A (done) | Touch and the phone as a platform (100A20, [ADR 0135](adr/0135-touch-and-the-phone.md)): fingers and gestures, the safe area, orientation, sensors, haptics, permissions and the application's lifecycle, eleven calls; and in-app purchases (100A25, [ADR 0138](adr/0138-store-readiness.md)), six more |
+| 1.55 | — (done) | A scope's lens: the scene drawn again from the active camera at a narrower field of view, in a circle over the frame, the Full tier only (`scope_view_set`, [ADR 0154](adr/0154-a-scope-view.md)) |
 | later | 93–117 | One step per track (shared, 2D, motion; the mobile track's came as 1.54) and one for the additions that need calls; the calls are listed under *ABI for Phases 93–117* |
 | later | 100 (was 11) | Platform queries, save-store access (the `SaveStore` of 100A7); Phase 100's mobile calls came as 1.54 |
 

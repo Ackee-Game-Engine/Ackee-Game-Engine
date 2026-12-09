@@ -517,6 +517,21 @@ fn touch_and_the_phone_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.55 from gameplay code: a scope's lens, refused in a headless world (nothing draws it)
+/// and shown, switched and taken away where a Full-tier renderer draws it (ADR 0154).
+#[test]
+fn a_scope_view_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_scoper(&mut host, &mut world, "probe_rust.Scoper", false);
+    if common::scope_world(&mut world) {
+        common::check_scoper(&mut host, &mut world, "probe_rust.Scoper", true);
+    }
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn timekeeping_from_gameplay_code() {
     let path = common::probe_rust("a");
@@ -1712,6 +1727,49 @@ fn frozen_abi_1_50_module_still_loads() {
     assert_eq!(get("table_holds_1_50"), Some(PropertyValue::Bool(true)));
     assert_eq!(get("particles"), Some(PropertyValue::I32(0)), "no emitter");
     assert_eq!(get("dlc"), Some(PropertyValue::Bool(false)), "no store");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.54 loads on a host with ABI 1.55 (a scope's lens) and runs
+/// unmodified: it reads only the table 1.54 laid out, and finds `safe_area` and `purchase_text`
+/// where 1.54 put them.
+#[test]
+fn frozen_abi_1_54_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_54())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_54");
+    let ty = "probe_abi_1_54.Keeper";
+    assert_eq!(host.type_abi_minor(ty), Some(54));
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_54"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("transform_handle"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("clock_simulated"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("safe_area_whole"),
+        Some(PropertyValue::Bool(true)),
+        "no phone, so no insets"
+    );
+    assert_eq!(
+        get("purchase_text_length"),
+        Some(PropertyValue::I32(0)),
+        "no store has said anything"
+    );
     host.unload_all(&mut world);
 }
 

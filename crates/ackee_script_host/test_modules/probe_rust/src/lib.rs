@@ -1082,6 +1082,7 @@ ackee::module!(
         Chronicler,
         Handheld,
         Shopper,
+        Scoper,
         Mixer,
         Screener,
         Steward,
@@ -1171,6 +1172,7 @@ ackee::module!(
         Chronicler,
         Handheld,
         Shopper,
+        Scoper,
         Mixer,
         Screener,
         Steward,
@@ -2222,6 +2224,57 @@ impl Shopper {
 }
 
 impl Behaviour for Shopper {}
+
+/// A scope's lens from gameplay code (ABI 1.55, ADR 0154). `CppScoper` in the C++ probe does
+/// exactly the same, in the same order, and is answered the same.
+#[derive(Component, Debug, Default)]
+pub struct Scoper {
+    /// The engine has the call.
+    #[property]
+    has_scope: bool,
+    /// What raising a 6x scope answered.
+    #[property]
+    raised: bool,
+    /// What a lens with no radius answered.
+    #[property]
+    no_radius: bool,
+    /// What a 4x scope off centre, with a hard edge, answered.
+    #[property]
+    switched: bool,
+    /// What lowering it answered.
+    #[property]
+    lowered: bool,
+}
+
+#[ackee::functions]
+impl Scoper {
+    #[function]
+    fn raise(&mut self, ctx: &mut Context<'_>) {
+        use ackee::ScopeView;
+        let six = ScopeView {
+            fov_degrees: 75.0 / 6.0,
+            center: Vec2::new(0.5, 0.5),
+            radius: 0.3,
+            feather: 0.05,
+        };
+        self.has_scope = ctx.has_scope_view();
+        self.raised = ctx.set_scope_view(Some(six));
+        self.no_radius = ctx.set_scope_view(Some(ScopeView { radius: 0.0, ..six }));
+        self.switched = ctx.set_scope_view(Some(ScopeView {
+            fov_degrees: 75.0 / 4.0,
+            center: Vec2::new(0.7, 0.4),
+            radius: 0.25,
+            feather: 0.0,
+        }));
+    }
+
+    #[function]
+    fn lower(&mut self, ctx: &mut Context<'_>) {
+        self.lowered = ctx.set_scope_view(None);
+    }
+}
+
+impl Behaviour for Scoper {}
 
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.

@@ -437,6 +437,10 @@ struct SkyUniform {
     sizes: [f32; 4],
     a: SideUniform,
     b: SideUniform,
+    /// Where the camera sees what this view draws, in 0 to 1 across the frame: the camera's
+    /// is this view's times xy plus zw, for reading the fog. One and nothing for the camera;
+    /// a scope's lens ([`crate::scope`]) looks from the same eye.
+    remap: [f32; 4],
 }
 
 /// One compose pass's uniform (`Compose` in `sky_compose.wgsl`).
@@ -479,6 +483,9 @@ pub(crate) struct EnvironmentGpu {
     sky_uniform: wgpu::Buffer,
     sky_layout: wgpu::BindGroupLayout,
     sky_bind_group: wgpu::BindGroup,
+    /// A scope's lens's sky ([`crate::scope`], ADR 0154): its own uniform and group, made the
+    /// first frame a lens is drawn and again after the group above is.
+    scope_sky: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     /// The volumetric fog the sky is seen through. Held so the group can be rebuilt when the
     /// environment changes, which is the only time it is.
     fog_volume: wgpu::TextureView,
@@ -588,6 +595,7 @@ impl EnvironmentGpu {
             fog_volume,
             sky_layout,
             sky_bind_group,
+            scope_sky: None,
             sky_pipeline,
             sky_takes_frame: shaders.frame_layout.is_some(),
             compose,
@@ -649,6 +657,7 @@ impl EnvironmentGpu {
             &self.sampler,
             &self.fog_volume,
         );
+        self.scope_sky = None;
     }
 
     /// Draws with an uploaded environment from now on (or the placeholders for none), ending
@@ -808,9 +817,67 @@ impl EnvironmentGpu {
         fog: bool,
         atmosphere: bool,
     ) {
+        let uniform = self.sky_uniform(view_proj, camera, size, fog, atmosphere);
+        queue.write_buffer(&self.sky_uniform, 0, bytemuck::bytes_of(&uniform));
+        let (t, _) = self.mix(atmosphere);
+        if let (Some(target), Some(incoming)) = (&self.compose.target, &self.incoming) {
+            self.write_compose(queue, target, incoming, t);
+        }
+    }
+
+    /// Writes a scope's lens's sky uniform ([`crate::scope`], ADR 0154): the camera's, seen
+    /// through the lens's `view_proj` on a target `size` across, with the fog read where the
+    /// camera sees it (`remap`, in 0 to 1 across the frame). Makes the lens's group the first
+    /// time.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_scope_sky(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view_proj: &Mat4,
+        camera: Vec3,
+        size: u32,
+        fog: bool,
+        atmosphere: bool,
+        remap: [f32; 4],
+    ) {
+        let mut uniform = self.sky_uniform(view_proj, camera, (size, size), fog, atmosphere);
+        uniform.remap = remap;
+        if self.scope_sky.is_none() {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee scope sky"),
+                size: size_of::<SkyUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let b = self.incoming.as_ref().unwrap_or(&self.current);
+            let group = sky_bind_group(
+                device,
+                &self.sky_layout,
+                &buffer,
+                [&self.current.skybox, &b.skybox],
+                &self.sampler,
+                &self.fog_volume,
+            );
+            self.scope_sky = Some((buffer, group));
+        }
+        if let Some((buffer, _)) = &self.scope_sky {
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
+        }
+    }
+
+    /// The sky pass's uniform for a view.
+    fn sky_uniform(
+        &self,
+        view_proj: &Mat4,
+        camera: Vec3,
+        size: (u32, u32),
+        fog: bool,
+        atmosphere: bool,
+    ) -> SkyUniform {
         let (t, _) = self.mix(atmosphere);
         let b = self.incoming.as_ref().unwrap_or(&self.current);
-        let uniform = SkyUniform {
+        SkyUniform {
             inverse_view_proj: view_proj.inverse().to_cols_array_2d(),
             camera: camera.extend(self.intensity).to_array(),
             fog: [
@@ -829,37 +896,45 @@ impl EnvironmentGpu {
             sizes: [b.backdrop_size as f32, 0.0, 0.0, 0.0],
             a: SideUniform::of(&self.current),
             b: SideUniform::of(b),
-        };
-        queue.write_buffer(&self.sky_uniform, 0, bytemuck::bytes_of(&uniform));
-        if let (Some(target), Some(incoming)) = (&self.compose.target, &self.incoming) {
-            let mut bytes = vec![0u8; target.passes.len() * COMPOSE_STRIDE as usize];
-            let last = (target.mips - 1).max(1) as f32;
-            for mip in 0..target.mips {
-                // The roughness this mip stands for, read from each side at its own mip for it.
-                let roughness = mip as f32 / last;
-                for face in 0..6 {
-                    let uniform = ComposeUniform {
-                        face: [
-                            face as f32,
-                            (target.size >> mip).max(1) as f32,
-                            roughness * self.current.max_mip,
-                            roughness * incoming.max_mip,
-                        ],
-                        tint_a: [
-                            self.current.tint[0],
-                            self.current.tint[1],
-                            self.current.tint[2],
-                            t,
-                        ],
-                        tint_b: [incoming.tint[0], incoming.tint[1], incoming.tint[2], 0.0],
-                    };
-                    let at = (mip as usize * 6 + face) * COMPOSE_STRIDE as usize;
-                    bytes[at..at + size_of::<ComposeUniform>()]
-                        .copy_from_slice(bytemuck::bytes_of(&uniform));
-                }
-            }
-            queue.write_buffer(&self.compose.uniforms, 0, &bytes);
+            remap: [1.0, 1.0, 0.0, 0.0],
         }
+    }
+
+    /// The blend's compose uniforms, a face and a mip at a time.
+    fn write_compose(
+        &self,
+        queue: &wgpu::Queue,
+        target: &ComposeTarget,
+        incoming: &EnvironmentTextures,
+        t: f32,
+    ) {
+        let mut bytes = vec![0u8; target.passes.len() * COMPOSE_STRIDE as usize];
+        let last = (target.mips - 1).max(1) as f32;
+        for mip in 0..target.mips {
+            // The roughness this mip stands for, read from each side at its own mip for it.
+            let roughness = mip as f32 / last;
+            for face in 0..6 {
+                let uniform = ComposeUniform {
+                    face: [
+                        face as f32,
+                        (target.size >> mip).max(1) as f32,
+                        roughness * self.current.max_mip,
+                        roughness * incoming.max_mip,
+                    ],
+                    tint_a: [
+                        self.current.tint[0],
+                        self.current.tint[1],
+                        self.current.tint[2],
+                        t,
+                    ],
+                    tint_b: [incoming.tint[0], incoming.tint[1], incoming.tint[2], 0.0],
+                };
+                let at = (mip as usize * 6 + face) * COMPOSE_STRIDE as usize;
+                bytes[at..at + size_of::<ComposeUniform>()]
+                    .copy_from_slice(bytemuck::bytes_of(&uniform));
+            }
+        }
+        queue.write_buffer(&self.compose.uniforms, 0, &bytes);
     }
 
     /// Mixes a blend's two specular cubes into the target the frame binds: a fragment pass a
@@ -895,13 +970,34 @@ impl EnvironmentGpu {
     /// with the frame group the forward pass binds: the Full tier's sky reads the shadows
     /// through it.
     pub fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>, frame_group: &wgpu::BindGroup) {
+        self.draw_sky_with(pass, frame_group, &self.sky_bind_group);
+    }
+
+    /// The same in a scope's lens, with the group [`Self::prepare_scope_sky`] made: nothing
+    /// before it has made one.
+    pub(crate) fn draw_scope_sky(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame_group: &wgpu::BindGroup,
+    ) {
+        if let Some((_, group)) = &self.scope_sky {
+            self.draw_sky_with(pass, frame_group, group);
+        }
+    }
+
+    fn draw_sky_with(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame_group: &wgpu::BindGroup,
+        sky_group: &wgpu::BindGroup,
+    ) {
         pass.set_pipeline(&self.sky_pipeline);
         match self.sky_takes_frame {
             true => {
                 pass.set_bind_group(0, frame_group, &[]);
-                pass.set_bind_group(1, &self.sky_bind_group, &[]);
+                pass.set_bind_group(1, sky_group, &[]);
             }
-            false => pass.set_bind_group(0, &self.sky_bind_group, &[]),
+            false => pass.set_bind_group(0, sky_group, &[]),
         }
         pass.draw(0..3, 0..1);
     }

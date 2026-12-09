@@ -319,6 +319,55 @@ lens that does not exist cannot be focused. [`samples/villa_rust`](samples.md) h
 `Photographer` that dollies along a terrace and pulls focus from the colonnade to a robot,
 written both ways.
 
+### A scope's lens
+
+A rifle scope that magnifies inside its lens while the world round it stays at the player's
+own field of view needs two pictures a frame. A *scope view* is the second: the scene drawn again
+from the active camera's own position, along its own forward, through a narrower field of view,
+and laid into the frame as a circle, under everything the game's interface draws
+([ADR 0154](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0154-a-scope-view.md)):
+
+```rust
+let shown = ctx.set_scope_view(Some(ackee::ScopeView {
+    fov_degrees: 75.0 / 6.0,       // a 6x scope on a camera with a 75 degree field of view
+    center: Vec2::new(0.5, 0.5),   // 0 to 1 from the window's left and top
+    radius: 0.3,                   // a share of the window's height
+    feather: 0.05,                 // the soft edge, a share of the radius; 0 for a hard one
+}));
+// ...and when the rifle comes down:
+ctx.set_scope_view(None);
+```
+
+```cpp
+const bool shown = set_scope_view(ackee::ScopeView{75.0f / 6.0f, ackee::Vec2{0.5f, 0.5f}, 0.3f, 0.05f});
+set_scope_view(std::nullopt);
+```
+
+`fov_degrees` is the vertical field of view inside the lens, held to no wider than the
+camera's. The lens stays as it was set, across frames and scene loads, until the game sets it
+again or takes it away. It is drawn on the Full tier only: `set_scope_view` answers `false`, and
+shows nothing, on the Downlevel tier, in a headless run and on an engine older than ABI 1.55
+(`has_scope_view` says whether the engine has the call at all), and a game that wants a scope
+there zooms the camera itself. A view that is not one (a field of view not between 0 and 180,
+a radius not above 0) is refused and leaves the lens as it was. Graphs have **Set Scope View**
+and **Clear Scope View** under Rendering / Camera.
+
+The lens's whole diameter shows `fov_degrees`, so how much bigger a thing looks in it than
+round it depends on the lens's size too: `2 * radius * tan(camera_fov / 2) / tan(fov_degrees /
+2)` times. A lens 0.3 of the height in radius showing a sixth of a 75 degree camera's view
+magnifies about 4.2 times; for an exact `m` times, ask for
+`fov_degrees = 2 * atan(2 * radius * tan(camera_fov / 2) / m)`.
+
+The lens shows the terrain, the foliage, crowds and impostors, the opaque and masked meshes,
+skinned ones too, the sky with its clouds, the sun with its shadows, the lamps and the decals,
+and the fog and haze, all lit as the frame round it is and developed by the same exposure and
+tonemapping. It leaves out what blends (glass, particles, water), hair strands, virtual
+geometry, meshes shaded by a material graph or morphing in the vertex shader, the player's own
+view model, ambient occlusion and screen-space and traced reflections. A level of detail is the
+one the camera chose, so a far model can be coarser in the lens than it would be at that
+size. It costs a second scene pass over the lens's narrow view, at most 1024 pixels across;
+nothing while no lens is set.
+
 ## Materials
 
 Metallic-roughness PBR:

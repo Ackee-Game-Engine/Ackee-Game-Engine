@@ -107,6 +107,10 @@ struct Params {
     night_rows: [[f32; 4]; 3],
     /// xyz: the direction the moon is lit from, w: how much of it is lit.
     moon_phase: [f32; 4],
+    /// Where the camera sees what the background draws, 0 to 1 across the frame: the
+    /// camera's is the background's times xy plus zw, for reading the cloud deck and the fog.
+    /// One and nothing for the camera; a scope's lens ([`crate::scope`]) looks from its eye.
+    remap: [f32; 4],
 }
 
 /// The night sky a frame draws over the computed sky (Phase 50e). All of it is off by
@@ -198,6 +202,9 @@ pub(crate) struct AtmosphereGpu {
     sky_group: wgpu::BindGroup,
     slice_groups: Vec<wgpu::BindGroup>,
     background_group: wgpu::BindGroup,
+    /// A scope's lens's background ([`crate::scope`], ADR 0154): its own parameters and
+    /// group, made the first frame a lens is drawn and again whenever the group above is.
+    scope_background: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     downsample_groups: Vec<wgpu::BindGroup>,
     pipelines: Pipelines,
     /// The cloud targets the background reads, kept so the group can be made again when the
@@ -444,6 +451,7 @@ impl AtmosphereGpu {
             sky_group,
             slice_groups,
             background_group,
+            scope_background: None,
             downsample_groups,
             pipelines,
             clouds: clouds.clone(),
@@ -469,12 +477,19 @@ impl AtmosphereGpu {
     /// group only changes when the textures themselves do.
     pub fn set_cloud_targets(&mut self, device: &wgpu::Device, clouds: &[wgpu::TextureView; 2]) {
         self.clouds = clouds.clone();
+        self.background_group = self.background_group(device, &self.params);
+        self.scope_background = None;
+    }
+
+    /// The background's group over the parameters in `params`.
+    fn background_group(&self, device: &wgpu::Device, params: &wgpu::Buffer) -> wgpu::BindGroup {
         let layouts = Layouts::new(device);
-        self.background_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let clouds = &self.clouds;
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee sky background"),
             layout: &layouts.with_sky_view,
             entries: &[
-                uniform(&self.params),
+                uniform(params),
                 sampler_entry(&self.sampler),
                 texture_entry(2, &self.transmittance),
                 texture_entry(4, &self.sky_view),
@@ -483,7 +498,7 @@ impl AtmosphereGpu {
                 texture_entry(7, &clouds[1]),
                 texture_entry(8, &self.night_sky),
             ],
-        });
+        })
     }
 
     /// Rebuilds the pipelines from new shader source, for a shader reload.
@@ -519,10 +534,53 @@ impl AtmosphereGpu {
 
     /// Writes this frame's parameters, including one copy per aerial slice.
     pub fn prepare(&self, queue: &wgpu::Queue, frame: &AtmosphereFrame) {
+        let mut params = self.params(frame);
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        for (slice, buffer) in self.slice_params.iter().enumerate() {
+            params.camera[3] = slice as f32;
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
+        }
+    }
+
+    /// Writes a scope's lens's background parameters ([`crate::scope`], ADR 0154): the
+    /// frame's, seen through the lens's `view_proj` on a target `size` across, with the deck
+    /// and the fog read where the camera sees them (`remap`, 0 to 1 across the frame). Makes
+    /// the lens's group the first time.
+    pub(crate) fn prepare_scope(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &AtmosphereFrame,
+        view_proj: Mat4,
+        size: u32,
+        remap: [f32; 4],
+    ) {
+        let mut params = self.params(frame);
+        params.inverse_view_proj = view_proj.inverse().to_cols_array_2d();
+        params.fog[0] = 1.0 / size.max(1) as f32;
+        params.fog[1] = 1.0 / size.max(1) as f32;
+        params.remap = remap;
+        if self.scope_background.is_none() {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee scope sky background"),
+                size: std::mem::size_of::<Params>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = self.background_group(device, &buffer);
+            self.scope_background = Some((buffer, group));
+        }
+        if let Some((buffer, _)) = &self.scope_background {
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
+        }
+    }
+
+    /// The parameters for the camera's view of `frame`.
+    fn params(&self, frame: &AtmosphereFrame) -> Params {
         let air = &frame.settings.air;
         let moon = frame.moon.unwrap_or((Vec3::NEG_Y, [0.0; 3]));
         let clouds = frame.clouds.as_ref();
-        let mut params = Params {
+        Params {
             inverse_view_proj: frame.view_proj.inverse().to_cols_array_2d(),
             rayleigh: [
                 air.rayleigh_scattering[0],
@@ -616,11 +674,7 @@ impl AtmosphereGpu {
                 .map_or([0.0; 4], |(lit_from, fraction)| {
                     lit_from.normalize_or_zero().extend(fraction).to_array()
                 }),
-        };
-        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
-        for (slice, buffer) in self.slice_params.iter().enumerate() {
-            params.camera[3] = slice as f32;
-            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
+            remap: [1.0, 1.0, 0.0, 0.0],
         }
     }
 
@@ -687,6 +741,20 @@ impl AtmosphereGpu {
     pub fn draw_background_over(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipelines.background_over);
         pass.set_bind_group(0, &self.background_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// [`Self::draw_background`] (or, `over` an image sky, [`Self::draw_background_over`]) in
+    /// a scope's lens, with the group [`Self::prepare_scope`] made: nothing before it has.
+    pub(crate) fn draw_scope_background(&self, pass: &mut wgpu::RenderPass<'_>, over: bool) {
+        let Some((_, group)) = &self.scope_background else {
+            return;
+        };
+        pass.set_pipeline(match over {
+            true => &self.pipelines.background_over,
+            false => &self.pipelines.background,
+        });
+        pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

@@ -19,6 +19,7 @@ mod pads;
 mod players;
 mod reactivity;
 mod render_extras;
+mod scoper;
 mod shopper;
 mod synth;
 mod timekeeper;
@@ -64,6 +65,8 @@ pub use players::check_players;
 pub use reactivity::{check_reactivity, check_requirements_end_with_modules};
 #[allow(unused_imports)]
 pub use render_extras::check_render_extras;
+#[allow(unused_imports)]
+pub use scoper::{check_scoper, scope_world};
 #[allow(unused_imports)]
 pub use shopper::check_shopper;
 #[allow(unused_imports)]
@@ -2000,6 +2003,28 @@ pub fn probe_abi_1_50() -> PathBuf {
         target_dir
             .join("debug")
             .join(library_file_name("probe_abi_1_50"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.54 probe module and returns its path.
+pub fn probe_abi_1_54() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_54");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_54", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_54 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_54"))
     })
     .clone()
 }

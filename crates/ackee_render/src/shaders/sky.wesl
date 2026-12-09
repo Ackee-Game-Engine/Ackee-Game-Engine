@@ -41,6 +41,10 @@ struct Backdrop {
     sizes: vec4<f32>,
     a: BackdropSide,
     b: BackdropSide,
+    // Where the camera sees what this view draws, 0 to 1 across the frame: the camera's is
+    // this view's times xy plus zw. (1, 1, 0, 0) for the camera; a scope's lens (scope.rs)
+    // reads the camera's fog through it.
+    remap: vec4<f32>,
 };
 
 // The frame group (lights, shadows, the environment's harmonics) is group 0 here, for the
@@ -230,7 +234,7 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     }
     var colour = radiance * backdrop.camera.w;
     if backdrop.fog.z > 0.0 {
-        let uv = in.position.xy * backdrop.fog.xy;
+        let uv = in.position.xy * backdrop.fog.xy * backdrop.remap.xy + backdrop.remap.zw;
         let fog = textureSampleLevel(backdrop_fog, backdrop_sampler, vec3<f32>(uv, 1.0), 0.0);
         colour = colour * fog.a + fog.rgb;
     }

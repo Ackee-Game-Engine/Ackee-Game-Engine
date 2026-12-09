@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 54
+#define ACKEE_API_VERSION_MINOR 55
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -513,6 +513,11 @@
 // ([`ACKEE_BINDING_GESTURE`]) and [`ACKEE_INPUT_DEVICE_TOUCH`]. Modules check
 // [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 #define ACKEE_MOBILE_MINOR 54
+
+// The first minor version with a scope's lens ([`AckeeApi::scope_view_set`], ADR 0154): a
+// second view of the scene from the active camera at a narrower field of view, in a circle
+// over the frame. Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_SCOPE_VIEW_MINOR 55
 
 // [`AckeeApi::orientation`]: held upright.
 #define ACKEE_ORIENTATION_PORTRAIT 0
@@ -1807,6 +1812,9 @@
 // The size of [`AckeeApi`] as ABI 1.53 laid it out, which is where the 1.54 entries begin.
 #define ACKEE_API_1_53_SIZE 4712
 
+// The size of [`AckeeApi`] as ABI 1.54 laid it out, which is where the 1.55 entries begin.
+#define ACKEE_API_1_54_SIZE 4848
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -2735,6 +2743,19 @@ typedef struct {
     // `ACKEE_PRODUCT_*`, for `ACKEE_PURCHASE_PRODUCT`.
     uint32_t product_kind;
 } AckeePurchase;
+
+// A scope's lens ([`AckeeApi::scope_view_set`], ABI 1.55).
+typedef struct {
+    // The vertical field of view inside the lens, in degrees: 75 / 6 for a 6x scope on a camera
+    // with a vertical field of view of 75. Held to no wider than the camera's own.
+    float fov_degrees;
+    // The lens's centre on screen, 0 to 1 from the window's left and top.
+    AckeeVec2 center;
+    // The lens's radius, as a share of the window's height.
+    float radius;
+    // The width of the soft edge, as a share of the radius (0 for a hard edge).
+    float feather;
+} AckeeScopeView;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5759,6 +5780,19 @@ typedef struct {
     // A text of what `purchase_next` last took (`ACKEE_PURCHASE_TEXT_*`), written as `text_get`
     // writes, the full length returned.
     size_t (*purchase_text)(void *host, uint32_t field, char *out, size_t capacity);
+    // Shows a scope's lens: the scene drawn a second time from the active camera's own
+    // position, along its own forward, through a narrower projection, and laid into the frame
+    // as a circle under the game's interface. `fov_degrees` is the vertical field of view
+    // inside the lens (held to no wider than the camera's own); `center` is the lens's centre
+    // on screen, 0 to 1 from the window's left and top; `radius` its radius as a share of the
+    // window's height; `feather` the width of its soft edge as a share of the radius (0 for a
+    // hard edge). A null `view` takes the lens away. The lens stays as set, across frames and
+    // scene loads, until it is set again. True when the lens will be drawn, or for a null
+    // `view`, when it is off; false, leaving the lens as it was, for a view that is not one (a
+    // field of view not above 0 and below 180, a radius not above 0, a number that is not
+    // finite), and false, with no lens, where there is no renderer (a headless run) or on the
+    // Downlevel tier, which draws none. Refused in a parallel tick.
+    bool (*scope_view_set)(void *host, const AckeeScopeView *view);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

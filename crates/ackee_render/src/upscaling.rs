@@ -282,8 +282,13 @@ impl UpscaleGpu {
             "ackee upscaled",
             output_size,
             HDR_FORMAT,
-            // Copied into by a game's post effects before tonemapping (Phase 63c).
-            U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC | U::COPY_DST,
+            // Copied into by a game's post effects before tonemapping (Phase 63c), and drawn
+            // into by a scope's lens (scope.rs).
+            U::STORAGE_BINDING
+                | U::TEXTURE_BINDING
+                | U::COPY_SRC
+                | U::COPY_DST
+                | U::RENDER_ATTACHMENT,
         );
         let pool = pool.map(|depth_format| {
             let usage = U::COPY_DST | U::TEXTURE_BINDING;

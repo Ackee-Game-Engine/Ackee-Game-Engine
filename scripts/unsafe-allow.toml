@@ -52,6 +52,11 @@ extra = 2
 reason = "the frozen ABI 1.53 probe: a module written by hand against the raw table, as every frozen probe is, to prove a 1.53 module still loads under 1.54"
 
 [[allow]]
+crate = "crates/ackee_script_host/test_modules/probe_abi_1_54"
+extra = 2
+reason = "the frozen ABI 1.54 probe: a module written by hand against the raw table, as every frozen probe is, to prove a 1.54 module still loads under 1.55"
+
+[[allow]]
 crate = "crates/ackee_engine"
 extra = 3
 reason = "the wall clock's local offset from UTC (ADR 0153, src/wall_clock.rs): GetTimeZoneInformation on Windows (1) and localtime_r elsewhere (2), each a foreign call that fills one struct, with its safety comment"

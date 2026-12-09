@@ -5,9 +5,10 @@
 
 import package::common::frame::{
     DECALS_PER_CLUSTER, DECAL_BASE, DECAL_LISTS, LIGHT_RECT, LIGHT_SPOT, LocalLight,
-    MAX_REFLECTION_PROBES, brdf_lut, cluster_indices, cluster_light, cluster_of, cluster_range,
-    cluster_ranges, contact_shadow_mask, environment_sampler, environment_specular, frame,
-    light_kind, light_probes, local_light, local_lights, local_shadow_maps, local_shadow_views,
+    MAX_REFLECTION_PROBES, brdf_lut, camera_pixel, cluster_indices, cluster_light, cluster_of,
+    cluster_range, cluster_ranges, contact_shadow_mask, environment_sampler, environment_specular,
+    frame, light_kind, light_probes, local_light, local_lights, local_shadow_maps,
+    local_shadow_views,
     photometric_profiles, probe_distance_atlas, probe_frame, probe_irradiance_atlas,
     reflection_cubes, reflection_probes, reflections_texture, screen_occlusion, shadow_map,
     shadow_sampler, shadow_tint_maps, sky_sampler, sky_view_table, traced_reflections
@@ -261,7 +262,7 @@ fn aerial_haze(frag_coord: vec4<f32>, view_depth: f32) -> vec4<f32> {
     @if(TIER_FULL)
     let slice = sqrt(clamp(view_depth / max(frame.atmosphere.y, 1e-3), 0.0, 1.0));
     @if(TIER_FULL)
-    let uv = frag_coord.xy * frame.screen.xy;
+    let uv = camera_pixel(frag_coord) * frame.screen.xy;
     @if(TIER_FULL)
     return textureSampleLevel(aerial_perspective, sky_sampler, vec3<f32>(uv, slice), 0.0);
     // The Downlevel tier has no froxel table to read. Its sky is still the real one; what it
@@ -880,7 +881,7 @@ fn fog_at(frag_coord: vec4<f32>, world_position: vec3<f32>, view_depth: f32) -> 
     @if(TIER_FULL)
     let slice = sqrt(clamp(view_depth / frame.fog_albedo.w, 0.0, 1.0));
     @if(TIER_FULL)
-    let uv = frag_coord.xy * frame.screen.xy;
+    let uv = camera_pixel(frag_coord) * frame.screen.xy;
     @if(TIER_FULL)
     return textureSampleLevel(fog_volume, sky_sampler, vec3<f32>(uv, slice), 0.0);
     @if(!TIER_FULL)
@@ -1549,7 +1550,7 @@ fn planar_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, position: ve
     if weight <= 0.0 {
         return environment;
     }
-    var uv = frag_coord.xy * frame.screen.xy;
+    var uv = camera_pixel(frag_coord) * frame.screen.xy;
     // A normal leaning off the plane's moves what it reflects: by how far it leans, as the
     // screen sees the lean.
     let lean = n - plane.xyz * dot(n, plane.xyz);

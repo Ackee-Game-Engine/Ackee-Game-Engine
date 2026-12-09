@@ -923,6 +923,11 @@ struct FrameUniform {
     /// ...and x how much of the reflection a surface in the plane takes (0: no mirror this
     /// frame), y how far from the plane it still does, z the roughness past which it does not.
     planar_params: [f32; 4],
+    /// Where the camera sees what this view draws at a pixel: the camera's pixel is the view's
+    /// times xy plus zw. One and nothing for the camera itself; a scope's lens
+    /// ([`crate::scope`], ADR 0154) looks from the same eye, so its pixels find the camera's
+    /// light clusters, fog and haze through it.
+    view_remap: [f32; 4],
 }
 
 /// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
@@ -2129,6 +2134,8 @@ pub(crate) struct FrameContent {
     reflection_probes: Vec<PlacedProbe>,
     /// Planar reflections ([`crate::planar`], ADR 0153), where their entities put them.
     planar_mirrors: Vec<crate::planar::PlacedMirror>,
+    /// The scope's lens gameplay asked for ([`crate::scope`], ADR 0154), if it asked for one.
+    scope_view: Option<crate::ScopeView>,
     /// The reflection probes with a captured cube (Phase 50f), in entity order: what the
     /// Downlevel tier lights a camera inside one's box with.
     captured_probes: Vec<(Entity, Vec3, Vec3)>,
@@ -4513,6 +4520,12 @@ pub(crate) struct RenderFrame {
     /// uniform. `None` until a frame draws a mirror, and on the Downlevel tier, which has
     /// none.
     planar_frame_bind_group: Option<wgpu::BindGroup>,
+    /// A scope's lens (scope.rs, ADR 0154): its targets, its view's frame uniform and the
+    /// composite, made the first frame a lens is drawn...
+    scope: crate::scope::ScopeTargets,
+    /// ...and that view's frame bind group: the camera's resources under the lens's uniform.
+    /// `None` until a frame draws a lens, and on the Downlevel tier, which draws none.
+    scope_frame_bind_group: Option<wgpu::BindGroup>,
     /// The built-in white and soft-dot textures, by the assets half's handles: what a stale
     /// texture falls back on and what particles draw with.
     white_texture: Handle<GpuTexture>,
@@ -6224,6 +6237,8 @@ impl Renderer {
                 frame_bind_group,
                 planar,
                 planar_frame_bind_group: None,
+                scope: crate::scope::ScopeTargets::new(),
+                scope_frame_bind_group: None,
                 white_texture: Handle::from_raw_parts(u32::MAX, 0),
                 skin_layout,
                 skin_buffer,
@@ -6337,6 +6352,12 @@ impl Renderer {
     /// What the GPU can do, as the tier features render for.
     pub fn caps(&self) -> &RenderCaps {
         &self.frame.published().caps
+    }
+
+    /// Whether this renderer draws a [`crate::ScopeView`] (ADR 0154): the Full tier. The
+    /// Downlevel tier draws none, and the frame there is what it would be without one.
+    pub fn has_scope_view(&self) -> bool {
+        self.caps().tier == Tier::Full
     }
 
     /// The GPU features this renderer draws without, each with why (Phase 28k): what the
@@ -7230,8 +7251,19 @@ impl RenderFrame {
                 resources(&self.planar.frame_buffer, Some(self.planar.placeholder())),
             )
         });
+        // The lens's (scope.rs): the camera's resources, the mirror's reflection with them,
+        // under the lens's own uniform. Only once a lens has been drawn.
+        let scope_group = match (full, self.scope.frame_buffer()) {
+            (true, Some(buffer)) => Some(self.clusters.frame_bind_group(
+                &self.device,
+                frame_layout,
+                resources(buffer, Some(self.planar.view())),
+            )),
+            _ => None,
+        };
         self.frame_bind_group = camera_group;
         self.planar_frame_bind_group = mirror_group;
+        self.scope_frame_bind_group = scope_group;
         // The deck's own march reads the sky-view table for its ambient light, and this is
         // where the table can have been swapped out from under it: a scene that turns its
         // atmosphere off binds a 1x1 black in its place.
@@ -7868,6 +7900,7 @@ impl RenderFrame {
         // draws outlines.
         self.outline_gpu = None;
         self.highlight_gpu = None;
+        self.scope.shaders_changed();
         self.deferred_gpu = None;
         self.deferred_failed = false;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -8312,6 +8345,7 @@ impl RenderFrame {
             // The mirror's group was made of the old resources: the next frame with a mirror
             // makes it again.
             self.planar_frame_bind_group = None;
+            self.scope_frame_bind_group = None;
             self.clusters = clusters;
             self.shadow_maps = shadow_maps;
         }
@@ -15123,6 +15157,10 @@ impl Renderer {
             .map(|movers| movers.0.clone())
             .unwrap_or_default();
         let sky_events = world.resource::<crate::sky_events::SkyEvents>().copied();
+        let scope_view = world
+            .resource::<crate::ScopeView>()
+            .copied()
+            .filter(crate::ScopeView::is_valid);
         let flares = self.extract_flares(world, alpha);
         let mut content = FrameContent {
             appearances: self.assets.appearances.clone(),
@@ -15310,6 +15348,7 @@ impl Renderer {
                     kept
                 })
                 .collect(),
+            scope_view,
             planar_mirrors: world
                 .query_ref::<(
                     Entity,
@@ -16639,6 +16678,29 @@ impl RenderFrame {
             );
             self.planar.ensure(&self.device, width, height);
         }
+        // A scope's lens (scope.rs, ADR 0154): the view gameplay asked for, from the camera's
+        // own eye. The Full tier, under a perspective camera, and not in a debug view.
+        let scope_frame = content
+            .scope_view
+            .filter(|_| {
+                self.caps.tier == Tier::Full
+                    && camera.perspective
+                    && self.debug_view == DebugView::None
+            })
+            .and_then(|scope| {
+                crate::scope::ScopeFrame::new(
+                    &scope,
+                    camera.projection.inverse() * camera.view_proj,
+                    camera.projection,
+                    (camera.near, camera.far),
+                    (self.width, self.height),
+                    self.output_height,
+                )
+            });
+        let new_scope_uniform = scope_frame.as_ref().is_some_and(|scope| {
+            self.scope
+                .ensure(&self.device, scope.pixels, size_of::<FrameUniform>() as u64)
+        });
         let (planar_plane, planar_params) = crate::planar::frame_params(
             mirror_view
                 .as_ref()
@@ -16655,6 +16717,8 @@ impl RenderFrame {
         };
         if frame_textures != self.frame_textures
             || (mirror_view.is_some() && self.planar_frame_bind_group.is_none())
+            || new_scope_uniform
+            || (scope_frame.is_some() && self.scope_frame_bind_group.is_none())
         {
             self.frame_textures = frame_textures;
             self.rebuild_frame_bind_group();
@@ -16873,6 +16937,7 @@ impl RenderFrame {
             },
             planar_plane,
             planar_params,
+            view_remap: [1.0, 1.0, 0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -16922,6 +16987,24 @@ impl RenderFrame {
             self.queue
                 .write_buffer(&self.planar.frame_buffer, 0, bytemuck::bytes_of(&reflected));
         }
+        // The lens's view of the frame (scope.rs): the camera's uniform with the lens's
+        // projection, and its pixels sent to the camera's for the clusters, the fog, the haze
+        // and the mirror, which all belong to the same eye. What is the camera's own picture
+        // and not the eye's -- ambient occlusion, the screen-space and traced reflections, the
+        // contact march -- is off.
+        if let (Some(scope), Some(buffer)) = (&scope_frame, self.scope.frame_buffer()) {
+            let mut lens = frame;
+            lens.view_proj = scope.view_proj.to_cols_array_2d();
+            lens.view_remap = scope.pixel_remap;
+            lens.screen[2] = 0.0;
+            lens.screen[3] = 0.0;
+            lens.reflections[0] = 0.0;
+            lens.soft_shadows[2] = 0.0;
+            // No debug view and no texture feedback from a view the streamer does not know.
+            lens.debug = [0, frame.debug[1], 0, frame.debug[3]];
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::bytes_of(&lens));
+        }
         // The outline pass's uniform and bind group, over the pre-pass this frame draws, and its
         // pipeline the first time a frame asks for one.
         if let Some(settings) = outline_frame {
@@ -16936,6 +17019,18 @@ impl RenderFrame {
                 fog_on,
                 atmosphere.is_some(),
             );
+            if let Some(scope) = &scope_frame {
+                self.environment.prepare_scope_sky(
+                    &self.device,
+                    &self.queue,
+                    &scope.view_proj,
+                    camera_position,
+                    scope.pixels,
+                    fog_on,
+                    atmosphere.is_some(),
+                    scope.uv_remap,
+                );
+            }
         }
         if fog_on && let Some(fog) = self.fog.as_mut() {
             fog.prepare(
@@ -16987,35 +17082,45 @@ impl RenderFrame {
                 let colour = tinted(light.color, light.temperature);
                 (-transform.forward(), colour.map(|c| c * light.intensity))
             });
-            self.atmosphere.prepare(
-                &self.queue,
-                &crate::atmosphere::AtmosphereFrame {
-                    settings,
-                    view_proj: draw_view_proj,
-                    camera: camera_position,
-                    sun: to_sun,
-                    sun_colour,
-                    moon,
-                    size: (self.width, self.height),
-                    fog: fog_on,
-                    clouds: self
-                        .clouds
-                        .active()
-                        .then(|| crate::atmosphere::CloudBackground {
-                            params: cloud_params,
-                            target: self.clouds.composited(),
-                        }),
-                    // The stars come out as the sun goes down and are gone by the time it is
-                    // properly up: a smooth step over the last few degrees of it, which is
-                    // twilight said in one number.
-                    stars: (STAR_INTENSITY * night(to_sun), self.wind.seconds),
-                    image_weight: match image_over_atmosphere {
-                        true => self.environment.image_weight_for(true),
-                        false => 0.0,
-                    },
-                    night: self.night_sky,
+            let air_frame = crate::atmosphere::AtmosphereFrame {
+                settings,
+                view_proj: draw_view_proj,
+                camera: camera_position,
+                sun: to_sun,
+                sun_colour,
+                moon,
+                size: (self.width, self.height),
+                fog: fog_on,
+                clouds: self
+                    .clouds
+                    .active()
+                    .then(|| crate::atmosphere::CloudBackground {
+                        params: cloud_params,
+                        target: self.clouds.composited(),
+                    }),
+                // The stars come out as the sun goes down and are gone by the time it is
+                // properly up: a smooth step over the last few degrees of it, which is
+                // twilight said in one number.
+                stars: (STAR_INTENSITY * night(to_sun), self.wind.seconds),
+                image_weight: match image_over_atmosphere {
+                    true => self.environment.image_weight_for(true),
+                    false => 0.0,
                 },
-            );
+                night: self.night_sky,
+            };
+            self.atmosphere.prepare(&self.queue, &air_frame);
+            // The lens's sky (scope.rs), the camera's deck and fog read where the camera sees
+            // them.
+            if let Some(scope) = &scope_frame {
+                self.atmosphere.prepare_scope(
+                    &self.device,
+                    &self.queue,
+                    &air_frame,
+                    scope.view_proj,
+                    scope.pixels,
+                    scope.uv_remap,
+                );
+            }
         }
         self.queue.write_buffer(
             &self.overlay.view_buffer,
@@ -17240,6 +17345,13 @@ impl RenderFrame {
             .as_ref()
             .map(|(_, mirror)| Frustum::new(&mirror.cull_view_proj));
         let mut reflection_draws: Vec<Draw> = Vec::new();
+        // What a scope's lens shows (scope.rs, ADR 0154): the opaque and masked draws in its
+        // view, through the vertex path. Its frustum is inside the camera's and its eye is the
+        // camera's, so what the camera's rooms left out is out of it too.
+        let scope_frustum = scope_frame
+            .as_ref()
+            .map(|scope| Frustum::new(&scope.view_proj));
+        let mut scope_draws: Vec<Draw> = Vec::new();
         // Transparent casters, for the coloured shadow layer. They are gathered here rather
         // than taken from the forward list because a stained window can be off screen and
         // still colour the floor it lights: the camera's frustum has nothing to say about it.
@@ -17719,6 +17831,24 @@ impl RenderFrame {
                     ..draw
                 });
             }
+            // In the lens: the same draws, from the camera's eye. Not a view model, which is
+            // the player's own hands and the scope itself.
+            if let Some(frustum) = &scope_frustum
+                && !behind
+                && !transparent_template
+                && !desc.view_model
+                && !draw.key.morphing
+                && draw.key.graph == 0
+                && frustum.intersects(model, &bounds)
+            {
+                if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
+                    pass.request(key);
+                }
+                scope_draws.push(Draw {
+                    driven: false,
+                    ..draw
+                });
+            }
             if !behind && camera_frustum.intersects(model, &bounds) {
                 receiver_floor = receiver_floor.min(world_lowest(model, &bounds));
             }
@@ -17766,6 +17896,7 @@ impl RenderFrame {
         };
         opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         reflection_draws.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
+        scope_draws.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
         drop(cpu_scope);
         cpu_scope = ackee_core::profile::scope("render shadow lists");
@@ -18309,8 +18440,15 @@ impl RenderFrame {
                         ObjectUniform::drawn(&d.model, d.fade, sway(d), false, &d.appearance)
                     }),
                 )
+                // The lens's (scope.rs), after the mirror's.
+                .chain(
+                    scope_draws.iter().map(|d| {
+                        ObjectUniform::drawn(&d.model, d.fade, sway(d), false, &d.appearance)
+                    }),
+                )
                 .collect();
-        let reflection_base = (objects.len() - reflection_draws.len()) as u32;
+        let scope_base = (objects.len() - scope_draws.len()) as u32;
+        let reflection_base = scope_base - reflection_draws.len() as u32;
         let object_layout = match (&self.object_storage_layout, self.caps.tier) {
             (Some(storage), Tier::Full) => storage,
             _ => &self.object_chunk_layout,
@@ -18470,6 +18608,9 @@ impl RenderFrame {
             reflection_draws.iter().map(item).collect();
         let reflection_batches: Vec<Batch<ForwardBatchKey>> =
             batch(&reflection_items, reflection_base, chunk);
+        // The lens's batches (scope.rs), over the objects appended for them.
+        let scope_items: Vec<DrawItem<ForwardBatchKey>> = scope_draws.iter().map(item).collect();
+        let scope_batches: Vec<Batch<ForwardBatchKey>> = batch(&scope_items, scope_base, chunk);
         // The highlighted draws (ADR 0153): each one's batch, its place in the batch and its
         // look, in the order the mask draws them. A later draw is written over an earlier
         // one, so they go by look, and where two highlighted things overlap on screen it is
@@ -19105,6 +19246,30 @@ impl RenderFrame {
                 None
             }
         };
+        // The picture a scope's lens is laid into (scope.rs): the upscaler's output where one
+        // runs, else the scene target; and the composite, built the first frame a lens is
+        // drawn, placed on it.
+        let lens_picture = match &upscale_frame {
+            Some(frame) => (frame.output_size[0], frame.output_size[1]),
+            None => (self.width, self.height),
+        };
+        if let Some(scope) = &scope_frame {
+            let sources = &self.shader_sources;
+            let caps = &self.caps;
+            self.scope.prepare_lens(
+                &self.device,
+                &self.queue,
+                || match sources.build("scope.wgsl", &shader_defines(caps)) {
+                    Ok(source) => Some(source),
+                    Err(error) => {
+                        tracing::error!(%error, "the scope lens shader does not build");
+                        None
+                    }
+                },
+                self.pipeline_cache.as_ref().map(|file| &file.cache),
+                scope.placement(lens_picture),
+            );
+        }
         // A generating frame's numbers: the upscaler's sizes and jitter, the camera without the
         // jitter, and whether the generator starts over (see `frame_generation.rs`).
         let generation_frame = generating.then(|| {
@@ -19681,6 +19846,8 @@ impl RenderFrame {
             ref frame_bind_group,
             ref planar,
             ref planar_frame_bind_group,
+            scope: ref scope_targets,
+            ref scope_frame_bind_group,
             ref clusters,
             ref objects,
             ref virtual_culler,
@@ -21849,6 +22016,109 @@ impl RenderFrame {
                 },
             );
         }
+        // A scope's lens (scope.rs, ADR 0154): the scene again from the camera's eye through
+        // the lens's narrower projection, into the lens's own square target, under the lens's
+        // frame group. The terrain and the foliage as the camera chose them, the opaque and
+        // masked meshes in the lens's frustum through the vertex path, and the sky. It reads
+        // what the forward pass read, and is laid into the frame after the upscale. Not in the
+        // graph without a lens.
+        let mut scope_lens = None;
+        if let (Some(_), Some((lens_colour, lens_depth)), Some(lens_group)) = (
+            scope_frame.as_ref(),
+            scope_targets.attachments(),
+            scope_frame_bind_group.as_ref(),
+        ) {
+            let lens = graph.import("scope lens", lens_colour);
+            scope_lens = Some(lens);
+            let (terrain_draws, foliage_frame) = (&terrain_draws, &foliage_frame);
+            let (vat_frame, impostor_frame) = (&vat_frame, &impostor_frame);
+            let scope_batches = &scope_batches;
+            let meshes = &meshes;
+            graph.add_pass("scope lens", &forward_reads, &[lens], move |ctx| {
+                let mut pass = begin_forward_pass(
+                    ctx.encoder,
+                    "ackee scope lens",
+                    lens_colour,
+                    lens_depth,
+                    Some(wgpu::Color {
+                        r: clear_color[0],
+                        g: clear_color[1],
+                        b: clear_color[2],
+                        a: clear_color[3],
+                    }),
+                    wgpu::StoreOp::Discard,
+                );
+                terrain.draw_forward(&mut pass, lens_group, terrains, terrain_draws, false);
+                foliage.draw_forward(
+                    &mut pass,
+                    lens_group,
+                    (foliage_sets, foliage_layers),
+                    foliage_frame,
+                    (asset_meshes, arena),
+                    materials,
+                    false,
+                    (impostor, impostors),
+                );
+                vat.draw_forward(
+                    &mut pass,
+                    lens_group,
+                    vat_sets,
+                    vat_frame,
+                    (asset_meshes, arena),
+                    materials,
+                    false,
+                );
+                impostor.draw_batches_forward(
+                    &mut pass,
+                    lens_group,
+                    impostors,
+                    impostor_frame,
+                    false,
+                );
+                let mut current = None;
+                for b in scope_batches {
+                    let (key, material, handle, skin, posed, _) = b.key;
+                    let (Some(pipeline), Some(mesh), Some(material)) = (
+                        scene.forward.get(&key),
+                        meshes.get(handle),
+                        materials.get(material),
+                    ) else {
+                        continue;
+                    };
+                    if current != Some(key) {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, lens_group, &[]);
+                        current = Some(key);
+                    }
+                    pass.set_bind_group(1, &material.bind_group, &[]);
+                    let (offset, instance) = objects.locate(b.first);
+                    pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                    if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                        continue;
+                    }
+                    if let Some(skin) = skin {
+                        let Some(skin_buffer) = mesh.skin_buffer.as_ref() else {
+                            continue;
+                        };
+                        pass.set_bind_group(3, skin_bind_group, &[skin]);
+                        pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                    }
+                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                }
+                // The sky behind it, the camera's own seen through the lens.
+                match (atmosphere_sky, image_over_atmosphere) {
+                    (true, true) => {
+                        environment.draw_scope_sky(&mut pass, lens_group);
+                        atmosphere_gpu.draw_scope_background(&mut pass, true);
+                    }
+                    (true, false) => atmosphere_gpu.draw_scope_background(&mut pass, false),
+                    (false, _) if environment.present() => {
+                        environment.draw_scope_sky(&mut pass, lens_group)
+                    }
+                    (false, _) => {}
+                }
+            });
+        }
         // Water over the lit frame (water.rs, Phase 52c): after the opaque scene, the ink and
         // what blends, which it refracts from a copy, and before the fog's beams, the rain and
         // the temporal filter, which take it as the surface it is.
@@ -22416,6 +22686,27 @@ impl RenderFrame {
                     let _ = active.upscaler().record_into(device, queue, ctx, &inputs);
                 }
             });
+        }
+        // The lens laid into the picture the exposure, the bloom and the tonemapping read
+        // (scope.rs): after the temporal filter and the upscaler, whose histories it would
+        // smear, and before everything that develops the picture, so the lens is developed as
+        // the frame round it is. Under the interface, which is drawn later still.
+        let lens_size = match post_source == hdr {
+            true => (self.width, self.height),
+            false => (self.output_width, self.output_height),
+        };
+        if let (Some(scope), Some(lens)) = (scope_frame.as_ref(), scope_lens)
+            && lens_size == lens_picture
+            && let Some(scissor) = scope.scissor(lens_size)
+        {
+            graph.add_pass(
+                "scope lens composite",
+                &[post_source, lens],
+                &[post_source],
+                move |ctx| {
+                    scope_targets.composite(ctx.encoder, ctx.view(post_source), scissor);
+                },
+            );
         }
         // A game's post effects (post_effects.rs, Phase 63c): what it supplies to run before
         // tonemapping, on the picture the chain is about to read, each one's result copied

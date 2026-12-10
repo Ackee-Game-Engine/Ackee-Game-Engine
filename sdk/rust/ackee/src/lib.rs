@@ -127,6 +127,7 @@ mod vehicles;
 mod water;
 mod weather;
 mod weather_map;
+mod web;
 pub mod widgets;
 mod world_origin;
 
@@ -209,6 +210,7 @@ pub use ui_designer::LayoutHandle;
 pub use vehicles::{VehicleInput, VehicleState, VehicleWheel};
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 pub use weather_map::{PrecipitationKind, Season, SeasonInfo, Storm, StormCell, WeatherSample};
+pub use web::{HttpPoll, HttpResponse, RequestId, WebTicket};
 pub use world_origin::WorldOrigin;
 
 /// Raw C ABI types, for advanced use.

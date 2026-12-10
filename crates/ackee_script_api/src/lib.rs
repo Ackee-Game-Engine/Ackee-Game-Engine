@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 55;
+pub const ACKEE_API_VERSION_MINOR: u32 = 56;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -447,6 +447,21 @@ pub const ACKEE_MOBILE_MINOR: u32 = 54;
 /// second view of the scene from the active camera at a narrower field of view, in a circle
 /// over the frame. Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 pub const ACKEE_SCOPE_VIEW_MINOR: u32 = 55;
+/// The first minor version with a game's own web server (ADR 0155): a store's web ticket
+/// ([`AckeeApi::steam_web_ticket_request`]), HTTPS requests ([`AckeeApi::http_request`]), both
+/// polled by id ([`AckeeApi::web_poll`] to [`AckeeApi::web_release`]), and a connected client's
+/// Steam id ([`AckeeApi::net_client_steam_id`]). Modules check [`AckeeApi::abi_minor`] against
+/// it; the SDKs do it for you.
+pub const ACKEE_WEB_MINOR: u32 = 56;
+/// [`AckeeApi::web_poll`]: still being asked for.
+pub const ACKEE_WEB_PENDING: u32 = 0;
+/// Finished: a web ticket, or a server's answer (whatever its status).
+pub const ACKEE_WEB_DONE: u32 = 1;
+/// Failed: [`AckeeApi::web_text`] says why.
+pub const ACKEE_WEB_FAILED: u32 = 2;
+/// No request has the id: never made, released, or dropped as one of the oldest of more than
+/// 256 finished and unreleased, and every id on an engine without the calls.
+pub const ACKEE_WEB_UNKNOWN: u32 = 3;
 /// [`AckeeApi::orientation`]: held upright.
 pub const ACKEE_ORIENTATION_PORTRAIT: u32 = 0;
 /// Upside down.
@@ -6128,6 +6143,72 @@ pub struct AckeeApi {
     /// Downlevel tier, which draws none. Refused in a parallel tick.
     pub scope_view_set:
         unsafe extern "C" fn(host: *mut c_void, view: *const AckeeScopeView) -> bool,
+
+    // ----- ABI 1.56: a game's own web server (ADR 0155). `ACKEE_WEB_MINOR`. ----------------
+    // Asked for now and answered later: each request is an id from 1, polled with `web_poll`
+    // (`ACKEE_WEB_*`) once a frame or so, read with `web_status`, `web_text` and
+    // `web_headers` once it has finished, and forgotten with `web_release`. A finished request
+    // keeps its answer until then, so a buffer too short can be grown and the text read again.
+    // Nothing here waits on the network: tickets come in the store's callbacks, which the
+    // engine runs once a frame, and HTTP requests go on threads of their own. The calls that
+    // ask are refused in a parallel tick (0).
+    /// Asks the store for a ticket proving who the player is to the game's own web server,
+    /// which checks it under `identity` (1 to 255 bytes): Steam's `GetAuthTicketForWebApi`,
+    /// checked by the server with the Steam Web API's `ISteamUserAuth/AuthenticateUserTicket`.
+    /// The request's id; once done, `web_text` is the ticket in lowercase hex. Without Steam
+    /// the request fails at once, `web_text` saying why. 0 only when refused outright (a
+    /// parallel tick).
+    pub steam_web_ticket_request: unsafe extern "C" fn(
+        host: *mut c_void,
+        identity: *const c_char,
+        identity_length: usize,
+    ) -> u64,
+    /// Sends an HTTP request off the main thread. `method` is `GET`, `POST`, `PUT`, `PATCH`,
+    /// `DELETE`, `HEAD` or `OPTIONS`; `url` is `https://`, or `http://` only to `localhost`,
+    /// `127.0.0.1` or `[::1]`; `headers` (null for none) are `Name: value` lines; `body` (null
+    /// for none) is at most 1 MiB. Redirects are not followed; the answer's body may be at most
+    /// 1 MiB, and it must all arrive within 15 seconds of asking. The request's id; a request
+    /// that may not be sent fails at once, `web_text` saying why. 0 only when refused outright
+    /// (a parallel tick, text that is not UTF-8).
+    pub http_request: unsafe extern "C" fn(
+        host: *mut c_void,
+        method: *const c_char,
+        method_length: usize,
+        url: *const c_char,
+        url_length: usize,
+        headers: *const c_char,
+        headers_length: usize,
+        body: *const c_char,
+        body_length: usize,
+    ) -> u64,
+    /// Where request `id` stands (`ACKEE_WEB_*`).
+    pub web_poll: unsafe extern "C" fn(host: *mut c_void, id: u64) -> u32,
+    /// A finished HTTP request's status (200, 404, ...); 0 for anything else.
+    pub web_status: unsafe extern "C" fn(host: *mut c_void, id: u64) -> u32,
+    /// A finished request's text, written as [`AckeeApi::input_text`] writes, the full length
+    /// returned: a web ticket's hex, an HTTP answer's body (bytes, not always text), or why it
+    /// failed. 0 while it is pending and for an unknown id.
+    pub web_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        id: u64,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// A finished HTTP request's answer's headers, as `Name: value` lines each ended by `\n`,
+    /// written as [`AckeeApi::input_text`] writes, the full length returned.
+    pub web_headers: unsafe extern "C" fn(
+        host: *mut c_void,
+        id: u64,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Forgets request `id`, finished or not. Whether there was one.
+    pub web_release: unsafe extern "C" fn(host: *mut c_void, id: u64) -> bool,
+    /// The Steam id of connected client `client`, on the server, as the Steam relay knows the
+    /// connection (Steam authenticates the peer; the client's own claims are not read). 0 for
+    /// a client not joined, on a client, and over any transport but the Steam relay: the
+    /// loopback, UDP, a stand-in store's relay.
+    pub net_client_steam_id: unsafe extern "C" fn(host: *mut c_void, client: u32) -> u64,
 }
 
 /// A scope's lens ([`AckeeApi::scope_view_set`], ABI 1.55).
@@ -7463,7 +7544,12 @@ const _: () = {
     assert!(ACKEE_API_1_54_SIZE == ACKEE_API_1_53_SIZE + 17 * 8);
     // ABI 1.55: a scope's lens (ADR 0154), `scope_view_set`.
     assert!(std::mem::offset_of!(AckeeApi, scope_view_set) == ACKEE_API_1_54_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_54_SIZE + 8);
+    assert!(ACKEE_API_1_55_SIZE == ACKEE_API_1_54_SIZE + 8);
+    // ABI 1.56: a game's own web server (ADR 0155), `steam_web_ticket_request` to
+    // `net_client_steam_id`.
+    assert!(std::mem::offset_of!(AckeeApi, steam_web_ticket_request) == ACKEE_API_1_55_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, net_client_steam_id) == ACKEE_API_1_55_SIZE + 7 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_55_SIZE + 8 * 8);
     assert!(size_of::<AckeeScopeView>() == 20);
     assert!(std::mem::offset_of!(AckeeScopeView, center) == 4);
     assert!(std::mem::offset_of!(AckeeScopeView, radius) == 12);
@@ -7694,6 +7780,10 @@ pub const ACKEE_API_1_53_SIZE: usize = 4712;
 /// The size of [`AckeeApi`] as ABI 1.54 laid it out, which is where the 1.55 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_54_SIZE: usize = 4848;
+
+/// The size of [`AckeeApi`] as ABI 1.55 laid it out, which is where the 1.56 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_55_SIZE: usize = 4856;
 
 #[cfg(test)]
 mod tests {

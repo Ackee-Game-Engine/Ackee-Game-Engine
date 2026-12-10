@@ -1056,4 +1056,14 @@ ackee_abi_core::abi_table! {
         crate::api_purchases::purchase_text;
     scope_view_set(view: OptIn<AckeeScopeView>) -> bool = false; host =>
         crate::api_scope::scope_view_set;
+    steam_web_ticket_request(identity: Str) -> u64 = 0; host =>
+        crate::api_web::steam_web_ticket_request;
+    http_request(method: Str, url: Str, headers: OptStr, body: OptBytes) -> u64 = 0; host =>
+        crate::api_web::http_request;
+    web_poll(id: u64) -> u32 = ACKEE_WEB_UNKNOWN; host => crate::api_web::web_poll;
+    web_status(id: u64) -> u32 = 0; host => crate::api_web::web_status;
+    web_text(id: u64, out: TextOut) -> usize = 0; host => crate::api_web::web_text;
+    web_headers(id: u64, out: TextOut) -> usize = 0; host => crate::api_web::web_headers;
+    web_release(id: u64) -> bool = false; host => crate::api_web::web_release;
+    net_client_steam_id(client: u32) -> u64 = 0; host => crate::api_web::net_client_steam_id;
 }

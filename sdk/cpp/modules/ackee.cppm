@@ -92,6 +92,12 @@ using ackee::Sensor;
 using ackee::Touch;
 // A scope's lens (ABI 1.55).
 using ackee::ScopeView;
+// A game's own web server (ABI 1.56).
+using ackee::HttpPoll;
+using ackee::HttpResponse;
+using ackee::RequestId;
+using ackee::WebState;
+using ackee::WebTicket;
 
 // Positional sounds, fonts and debug lines (ABI 1.22), and easing.
 using ackee::Ease;

@@ -1,4 +1,4 @@
-/* ackee_steam: a C shim over Valve's Steamworks (Phase 44b, ADR 0082), interface 4, built against
+/* ackee_steam: a C shim over Valve's Steamworks (Phase 44b, ADR 0082), interface 5, built against
  * Steamworks SDK 1.65.
  *
  * Loaded at run time by ackee_platform_services. Every function is called from the game's main
@@ -19,7 +19,9 @@
  * is not there.
  *
  * Interface 4 (Phase 69, ADR 0082's third amendment) added restarting through Steam, leaderboard
- * downloads, lobby search and auth tickets. */
+ * downloads, lobby search and auth tickets.
+ *
+ * Interface 5 (ADR 0155) added tickets for the game's own web server (web_ticket_*). */
 #ifndef ACKEE_STEAM_H
 #define ACKEE_STEAM_H
 
@@ -30,7 +32,7 @@
 extern "C" {
 #endif
 
-/* The interface this shim speaks: 4, or 0 for a stub built without the SDK. */
+/* The interface this shim speaks: 5, or 0 for a stub built without the SDK. */
 uint32_t ackee_steam_interface(void);
 /* Interface 4: before init, in a release build: SteamAPI_RestartAppIfNecessary. 1 when the game was
  * started outside Steam and Steam is starting it again, so this copy must quit; 0 to carry on
@@ -139,6 +141,17 @@ size_t ackee_steam_auth_ticket(uint8_t* out, size_t len);
 int32_t ackee_steam_auth_begin(uint64_t user, const uint8_t* ticket, size_t len);
 int32_t ackee_steam_auth_poll(uint64_t user);
 void ackee_steam_auth_end(uint64_t user);
+
+/* Tickets for a web server (interface 5, ADR 0155): ISteamUser::GetAuthTicketForWebApi, which a
+ * game's own server checks with the Steam Web API's ISteamUserAuth/AuthenticateUserTicket under
+ * the same `identity`. `web_ticket_request` asks Steam for one and returns its handle at once,
+ * 0 when Steam would not; the ticket arrives in GetTicketForWebApiResponse_t while the engine runs
+ * the callbacks. `web_ticket_poll` is -1 until it has, 0 once the ticket is there (its length in
+ * `size`, as much of it as fits in `out`), else Steam's EResult for the failure. `web_ticket_forget`
+ * drops what the shim kept of it; tickets are cancelled at shutdown. */
+uint32_t ackee_steam_web_ticket_request(const char* identity);
+int32_t ackee_steam_web_ticket_poll(uint32_t ticket, uint8_t* out, size_t len, size_t* size);
+void ackee_steam_web_ticket_forget(uint32_t ticket);
 
 /* Steam Input (Phase 60b and 60c). Optional: a shim built before them lacks them, and the engine
  * reads pads through gilrs. `input_init` starts Steam Input and returns 0 where it is off for the

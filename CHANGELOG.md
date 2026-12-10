@@ -50,6 +50,13 @@ the Apple half of Phase 100 (100A) record it.
 - C++ games run on iPhone and iPad (Phase 100A27), from iOS 16.3, and C++ gameplay gives the
   Rust SDK's numbers to the last bit in debug and release builds on Apple's processors.
   `ackee parity --device` runs both languages there and compares their reports.
+- A game's own web server (ABI 1.56, [ADR 0155](docs/adr/0155-a-games-own-web-server.md)):
+  `steam_web_ticket_request` and `steam_web_ticket_poll` give Steam's ticket for the Web API
+  (`GetAuthTicketForWebApi`) as hex, for a server to check with `AuthenticateUserTicket`;
+  `http_request` and `http_poll` send HTTPS off the game's thread (`http://` only to this
+  machine, no redirects, 1 MiB each way, 15 seconds); and `net_client_steam_id` gives a host a
+  connected client's Steam id as Steam's relay authenticated it. In Rust and C++. The Steam
+  shim speaks interface 5: rebuild `ackee_steam` with the Steamworks SDK.
 - A scope's lens (ABI 1.55, [ADR 0154](docs/adr/0154-a-scope-view.md)): `set_scope_view`
   shows the scene a second time from the active camera at a narrower field of view, in a circle
   over the frame, for rifle scopes that magnify inside the lens and nowhere else; `None` takes it

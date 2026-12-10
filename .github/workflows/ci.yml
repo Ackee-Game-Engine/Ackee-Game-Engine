@@ -131,6 +131,11 @@ jobs:
       - name: test
         shell: bash
         run: cargo nextest run --profile flaky $LIGHT_PACKAGES
+      # ackee_script_host renders in most of its tests, so it is not in LIGHT_PACKAGES; the host
+      # side of the ABI 1.56 web calls (ADR 0155) needs no GPU, so its unit tests run here.
+      - name: The web calls' host side (ABI 1.56)
+        shell: bash
+        run: cargo nextest run --profile flaky -p ackee_script_host --lib api_web
       - name: doc tests
         shell: bash
         run: cargo test --doc $LIGHT_PACKAGES

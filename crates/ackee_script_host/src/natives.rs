@@ -367,7 +367,26 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("command_insert", COMMANDS),
     ("command_remove", COMMANDS),
     ("command_despawn", COMMANDS),
+    ("steam_web_ticket_request", WEB),
+    ("http_request", WEB),
+    ("web_poll", WEB),
+    ("web_status", WEB),
+    ("web_text", WEB),
+    ("web_headers", WEB),
+    ("web_release", WEB),
+    (
+        "net_client_steam_id",
+        "a host that trusts a client by its Steam id checks something that client claimed \
+         against it, such as a signed pass from the game's own server (ADR 0155), which is Rust \
+         and C++ work; a graph has no such check to make",
+    ),
 ];
+
+/// Why the ABI 1.56 web calls have no node.
+const WEB: &str = "signing in to the game's own web server and talking to it (ADR 0155) is \
+     Rust and C++ work: a request's id lives across frames until it is released, an answer's \
+     body is bytes, and what is sent carries the player's credentials, which a graph is no \
+     place to build";
 
 /// Why the ABI 1.52 system calls have no node.
 const SYSTEMS: &str = "systems are written in Rust and C++ (Phase 26); a graph attaches to an      entity and has no queries to walk";

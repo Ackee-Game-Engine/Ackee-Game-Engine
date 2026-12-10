@@ -37,6 +37,12 @@
 //! `auth`). A release build started outside Steam restarts through it
 //! ([`steam::restart_if_necessary`]).
 //!
+//! # A game's own web server (ADR 0155)
+//!
+//! [`PlatformServices::request_web_ticket`] is the store's ticket for a web server the game runs
+//! (Steam's `GetAuthTicketForWebApi`), and [`web`] sends HTTPS requests off the main thread;
+//! [`Services::web`] keeps both by id, asked for now and polled later.
+//!
 //! # Capturing a session (Phase 69a)
 //!
 //! [`capture::CapturingServices`] wraps a backend -- Steam, on a developer's machine -- and
@@ -51,6 +57,7 @@ pub mod eos;
 pub mod purchases;
 pub mod steam;
 pub mod storekit;
+pub mod web;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -399,6 +406,24 @@ pub trait PlatformServices: Send + Sync + Debug {
         None
     }
 
+    // ----- A game's own web server (ADR 0155) -----------------------------------------------
+    /// Asks the store for a ticket proving who the player is to a web server that checks it
+    /// under `identity` (Steam's `GetAuthTicketForWebApi`). The store's handle for it, to
+    /// [poll](Self::poll_web_ticket); why not, for a store that gives none.
+    fn request_web_ticket(&mut self, _identity: &str) -> Result<u64, String> {
+        Err(format!(
+            "the `{}` store gives no web tickets",
+            self.backend()
+        ))
+    }
+    /// Where the ticket asked for under `handle` stands; it arrives while
+    /// [`update`](Self::update) hears back from the store.
+    fn poll_web_ticket(&mut self, _handle: u64) -> web::WebTicketState {
+        web::WebTicketState::Failed("no such web ticket".into())
+    }
+    /// The ticket asked for under `handle` has been taken or is no longer wanted.
+    fn forget_web_ticket(&mut self, _handle: u64) {}
+
     /// The platform's controller layer (Phase 60b), when it has one and it is on: Steam Input.
     fn controller_input(&mut self) -> Option<&mut dyn ControllerInput> {
         None
@@ -423,6 +448,12 @@ pub struct NullServices {
 impl PlatformServices for NullServices {
     fn backend(&self) -> &str {
         "null"
+    }
+    fn request_web_ticket(&mut self, _identity: &str) -> Result<u64, String> {
+        Err(format!(
+            "steam unavailable: {}",
+            self.reason.as_deref().unwrap_or("no store")
+        ))
     }
     fn unavailable_reason(&self) -> Option<&str> {
         Some(self.reason.as_deref().unwrap_or("no store"))
@@ -505,6 +536,9 @@ pub struct RecordingServices {
     pub tickets: bool,
     /// The store's id for the player; 0 takes one from the name.
     pub user_id: u64,
+    /// The identities web tickets were asked for under, in order; a ticket's handle is its
+    /// place in this list, from 1 (ADR 0155).
+    pub web_tickets: Vec<String>,
 }
 
 /// The stand-in store's ticket for player `user`.
@@ -813,6 +847,26 @@ impl PlatformServices for RecordingServices {
         self.tickets
             .then(|| Box::new(RecordingTickets::default()) as Box<dyn AuthTickets>)
     }
+    fn request_web_ticket(&mut self, identity: &str) -> Result<u64, String> {
+        if !self.tickets {
+            return Err("the recording store gives no tickets (`tickets` is off)".into());
+        }
+        self.calls.push(format!("web ticket {identity}"));
+        self.web_tickets.push(identity.to_owned());
+        Ok(self.web_tickets.len() as u64)
+    }
+    fn poll_web_ticket(&mut self, handle: u64) -> web::WebTicketState {
+        // Ready at once: `recording web ticket <identity> <player id>`.
+        let identity = usize::try_from(handle)
+            .ok()
+            .and_then(|handle| self.web_tickets.get(handle.wrapping_sub(1)));
+        match identity {
+            Some(identity) => web::WebTicketState::Ready(
+                format!("recording web ticket {identity} {}", self.player_id()).into_bytes(),
+            ),
+            None => web::WebTicketState::Failed("no such web ticket".into()),
+        }
+    }
     fn dlc_owned(&self, app_id: u32) -> bool {
         self.dlc.contains(&app_id)
     }
@@ -858,6 +912,8 @@ pub struct Services {
     pub fake_dlc: Option<BTreeSet<u32>>,
     /// Achievements or stats changed since the last [`Services::take_dirty`].
     dirty: bool,
+    /// The game's web tickets and HTTP requests (ADR 0155).
+    pub web: web::WebRequests,
 }
 
 /// The environment variable that fakes owning DLC: app ids, separated by commas.
@@ -898,6 +954,7 @@ impl Services {
             store_opens: Vec::new(),
             fake_dlc: fake_dlc_from_env(),
             dirty: false,
+            web: web::WebRequests::default(),
         }
     }
 
@@ -988,6 +1045,26 @@ impl Services {
         let app_id = self.backend.take_dlc_installed()?;
         self.dlc.insert(app_id, true);
         Some(app_id)
+    }
+
+    /// Asks the store for a web ticket under `identity` ([`web::WebRequests`]); the id to poll.
+    pub fn request_web_ticket(&mut self, identity: &str) -> u64 {
+        self.web.request_web_ticket(self.backend.as_mut(), identity)
+    }
+
+    /// Sends an HTTP request off the main thread ([`web::WebRequests`]); the id to poll.
+    pub fn request_http(&mut self, request: web::HttpRequest) -> u64 {
+        self.web.request_http(request)
+    }
+
+    /// Where web request `id` stands.
+    pub fn poll_web(&mut self, id: u64) -> web::WebState {
+        self.web.poll(self.backend.as_mut(), id)
+    }
+
+    /// Forgets web request `id`; whether there was one.
+    pub fn release_web(&mut self, id: u64) -> bool {
+        self.web.release(self.backend.as_mut(), id)
     }
 
     /// Whether anything was unlocked or set since the last call.

@@ -413,6 +413,66 @@ struct ScopeView {
     }
 };
 
+/// A web ticket or HTTP request asked for (ABI 1.56, ADR 0155): what to poll. 0 is a request
+/// refused outright (a parallel tick, a host older than 1.56), which polls as failed.
+struct RequestId {
+    std::uint64_t value = 0;
+
+    friend constexpr bool operator==(const RequestId& a, const RequestId& b) noexcept {
+        return a.value == b.value;
+    }
+};
+
+/// Where a web ticket or HTTP request stands.
+enum class WebState : std::uint8_t {
+    Pending,
+    /// A ticket (`WebTicket::text` its hex) or a server's answer, whatever its status.
+    Done,
+    /// No ticket or answer: the text says why.
+    Failed,
+};
+
+/// A web ticket (`steam_web_ticket_poll`, ABI 1.56).
+struct WebTicket {
+    WebState state = WebState::Pending;
+    /// Done: the ticket in lowercase hex, what the Steam Web API's
+    /// `ISteamUserAuth/AuthenticateUserTicket` takes. Failed: why.
+    std::string text;
+};
+
+/// A server's answer (`http_poll`, ABI 1.56).
+struct HttpResponse {
+    std::uint16_t status = 0;
+    /// In the order the server sent them.
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::vector<std::uint8_t> body;
+
+    /// The first header named `name`, whatever its case.
+    [[nodiscard]] std::optional<std::string_view> header(std::string_view name) const {
+        for (const auto& [key, value] : headers) {
+            if (key.size() == name.size() &&
+                std::equal(key.begin(), key.end(), name.begin(), [](char a, char b) {
+                    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; };
+                    return lower(a) == lower(b);
+                })) {
+                return std::string_view(value);
+            }
+        }
+        return std::nullopt;
+    }
+    /// The body as text.
+    [[nodiscard]] std::string text() const { return std::string(body.begin(), body.end()); }
+};
+
+/// Where an HTTP request stands (`http_poll`, ABI 1.56).
+struct HttpPoll {
+    WebState state = WebState::Pending;
+    /// Done: the answer.
+    HttpResponse response;
+    /// Failed: why (the URL refused, no connection, a timeout, a body over 1 MiB, an unknown id).
+    std::string error;
+};
+
 /// The date and time (`clock`, ABI 1.53): for stamping a save and showing a clock, not for the
 /// simulation. Two machines in a network session read two clocks.
 struct Clock {
@@ -7286,6 +7346,155 @@ protected:
                                  view->feather};
         return api().scope_view_set(context().host, &raw);
     }
+
+    // ----- ABI 1.56: a game's own web server (ADR 0155) ------------------------------------
+    //
+    // Signing in to it with Steam, talking to it over HTTPS, and a host trusting its clients by
+    // their Steam ids. Nothing waits: a request is asked for once and polled each frame until it
+    // is not pending. A poll that answers Done or Failed hands the request back to the engine,
+    // so its id is unknown after that; `web_release` drops one still pending. A request may
+    // reach `https://` anywhere and `http://` only on this machine (`localhost`, `127.0.0.1`,
+    // `[::1]`), follows no redirects, sends and receives at most 1 MiB, and fails without the
+    // whole answer within 15 seconds.
+
+    /// Whether the host has web tickets, HTTP requests and clients' Steam ids (ABI 1.56).
+    [[nodiscard]] bool has_web() const { return api().abi_minor >= ACKEE_WEB_MINOR; }
+    /// Asks Steam for a ticket for the game's own web server, which checks it under `identity`
+    /// (Steam's `GetAuthTicketForWebApi`). Without Steam it fails with the reason.
+    RequestId steam_web_ticket_request(std::string_view identity) {
+        if (!has_web()) {
+            return RequestId{};
+        }
+        return RequestId{api().steam_web_ticket_request(context().host, identity.data(), identity.size())};
+    }
+    /// Where a web ticket stands.
+    WebTicket steam_web_ticket_poll(RequestId id) {
+        WebTicket ticket;
+        ticket.state = web_state(id, ticket.text);
+        if (ticket.state != WebState::Pending && ticket.text.empty()) {
+            const std::vector<std::uint8_t> bytes = web_bytes(id);
+            ticket.text.assign(bytes.begin(), bytes.end());
+            web_release(id);
+        }
+        return ticket;
+    }
+    /// Sends an HTTP request off the game's thread: `method` (`GET`, `POST`, `PUT`, `PATCH`,
+    /// `DELETE`, `HEAD`, `OPTIONS`) to `url`, with `headers` and `body` (empty for none). One
+    /// that may not be sent fails with the reason.
+    RequestId http_request(std::string_view method, std::string_view url,
+                           std::span<const std::pair<std::string_view, std::string_view>> headers = {},
+                           std::span<const std::uint8_t> body = {}) {
+        if (!has_web()) {
+            return RequestId{};
+        }
+        std::string lines;
+        for (const auto& [name, value] : headers) {
+            lines.append(name).append(": ").append(value).push_back('\n');
+        }
+        return RequestId{api().http_request(context().host, method.data(), method.size(), url.data(), url.size(),
+                                            lines.data(), lines.size(),
+                                            reinterpret_cast<const char*>(body.data()), body.size())};
+    }
+    /// `http_request` with a text body.
+    RequestId http_request(std::string_view method, std::string_view url,
+                           std::initializer_list<std::pair<std::string_view, std::string_view>> headers,
+                           std::string_view body) {
+        return http_request(method, url, std::span(headers.begin(), headers.size()),
+                            std::span(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+    }
+    /// Where an HTTP request stands.
+    HttpPoll http_poll(RequestId id) {
+        HttpPoll poll;
+        poll.state = web_state(id, poll.error);
+        if (poll.state == WebState::Pending || !poll.error.empty()) {
+            return poll;
+        }
+        if (poll.state == WebState::Done) {
+            poll.response.status = static_cast<std::uint16_t>(api().web_status(context().host, id.value));
+            std::string lines(api().web_headers(context().host, id.value, nullptr, 0), '\0');
+            lines.resize(std::min(lines.size(), api().web_headers(context().host, id.value, lines.data(), lines.size())));
+            std::size_t start = 0;
+            while (start < lines.size()) {
+                std::size_t end = lines.find('\n', start);
+                if (end == std::string::npos) {
+                    end = lines.size();
+                }
+                const std::string_view line(lines.data() + start, end - start);
+                if (const std::size_t colon = line.find(':'); colon != std::string_view::npos) {
+                    const auto trim = [](std::string_view text) {
+                        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+                            text.remove_prefix(1);
+                        }
+                        while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r')) {
+                            text.remove_suffix(1);
+                        }
+                        return text;
+                    };
+                    poll.response.headers.emplace_back(std::string(trim(line.substr(0, colon))),
+                                                       std::string(trim(line.substr(colon + 1))));
+                }
+                start = end + 1;
+            }
+            poll.response.body = web_bytes(id);
+        } else {
+            const std::vector<std::uint8_t> bytes = web_bytes(id);
+            poll.error.assign(bytes.begin(), bytes.end());
+        }
+        web_release(id);
+        return poll;
+    }
+    /// Forgets a request still pending (its answer is dropped when it comes). Whether the host
+    /// had it.
+    bool web_release(RequestId id) {
+        return has_web() && id.value != 0 && api().web_release(context().host, id.value);
+    }
+    /// The Steam id of connected client `client`, on the host: from the Steam relay's
+    /// connection, which Steam authenticated, never from anything the client sent. Empty for a
+    /// client not joined, on a client, over the loopback or UDP, and on an older host.
+    [[nodiscard]] std::optional<std::uint64_t> net_client_steam_id(std::uint32_t client) const {
+        if (!has_web()) {
+            return std::nullopt;
+        }
+        const std::uint64_t id = api().net_client_steam_id(context().host, client);
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return id;
+    }
+
+private:
+    /// The state of request `id`; for one the host does not know, Failed with `why` set.
+    WebState web_state(RequestId id, std::string& why) {
+        if (!has_web()) {
+            why = "the host is older than ABI 1.56 and has no web requests";
+            return WebState::Failed;
+        }
+        if (id.value == 0) {
+            why = "the request was refused when it was asked for";
+            return WebState::Failed;
+        }
+        switch (api().web_poll(context().host, id.value)) {
+        case ACKEE_WEB_PENDING:
+            return WebState::Pending;
+        case ACKEE_WEB_DONE:
+            return WebState::Done;
+        case ACKEE_WEB_FAILED:
+            return WebState::Failed;
+        default:
+            why = std::format("no request {} (already taken, released, or never made)", id.value);
+            return WebState::Failed;
+        }
+    }
+    /// A finished request's text, as bytes.
+    std::vector<std::uint8_t> web_bytes(RequestId id) {
+        std::vector<std::uint8_t> bytes(api().web_text(context().host, id.value, nullptr, 0));
+        const std::size_t written =
+            api().web_text(context().host, id.value, reinterpret_cast<char*>(bytes.data()), bytes.size());
+        bytes.resize(std::min(written, bytes.size()));
+        return bytes;
+    }
+
+protected:
 
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }
     /// Asks the engine to preload each of `paths` (relative to the asset directory) on its I/O

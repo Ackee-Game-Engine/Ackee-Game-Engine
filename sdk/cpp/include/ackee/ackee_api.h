@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 55
+#define ACKEE_API_VERSION_MINOR 56
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -518,6 +518,26 @@
 // second view of the scene from the active camera at a narrower field of view, in a circle
 // over the frame. Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 #define ACKEE_SCOPE_VIEW_MINOR 55
+
+// The first minor version with a game's own web server (ADR 0155): a store's web ticket
+// ([`AckeeApi::steam_web_ticket_request`]), HTTPS requests ([`AckeeApi::http_request`]), both
+// polled by id ([`AckeeApi::web_poll`] to [`AckeeApi::web_release`]), and a connected client's
+// Steam id ([`AckeeApi::net_client_steam_id`]). Modules check [`AckeeApi::abi_minor`] against
+// it; the SDKs do it for you.
+#define ACKEE_WEB_MINOR 56
+
+// [`AckeeApi::web_poll`]: still being asked for.
+#define ACKEE_WEB_PENDING 0
+
+// Finished: a web ticket, or a server's answer (whatever its status).
+#define ACKEE_WEB_DONE 1
+
+// Failed: [`AckeeApi::web_text`] says why.
+#define ACKEE_WEB_FAILED 2
+
+// No request has the id: never made, released, or dropped as one of the oldest of more than
+// 256 finished and unreleased, and every id on an engine without the calls.
+#define ACKEE_WEB_UNKNOWN 3
 
 // [`AckeeApi::orientation`]: held upright.
 #define ACKEE_ORIENTATION_PORTRAIT 0
@@ -1814,6 +1834,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.54 laid it out, which is where the 1.55 entries begin.
 #define ACKEE_API_1_54_SIZE 4848
+
+// The size of [`AckeeApi`] as ABI 1.55 laid it out, which is where the 1.56 entries begin.
+#define ACKEE_API_1_55_SIZE 4856
 
 typedef int32_t AckeeStatus;
 
@@ -5793,6 +5816,47 @@ typedef struct {
     // finite), and false, with no lens, where there is no renderer (a headless run) or on the
     // Downlevel tier, which draws none. Refused in a parallel tick.
     bool (*scope_view_set)(void *host, const AckeeScopeView *view);
+    // Asks the store for a ticket proving who the player is to the game's own web server,
+    // which checks it under `identity` (1 to 255 bytes): Steam's `GetAuthTicketForWebApi`,
+    // checked by the server with the Steam Web API's `ISteamUserAuth/AuthenticateUserTicket`.
+    // The request's id; once done, `web_text` is the ticket in lowercase hex. Without Steam
+    // the request fails at once, `web_text` saying why. 0 only when refused outright (a
+    // parallel tick).
+    uint64_t (*steam_web_ticket_request)(void *host, const char *identity, size_t identity_length);
+    // Sends an HTTP request off the main thread. `method` is `GET`, `POST`, `PUT`, `PATCH`,
+    // `DELETE`, `HEAD` or `OPTIONS`; `url` is `https://`, or `http://` only to `localhost`,
+    // `127.0.0.1` or `[::1]`; `headers` (null for none) are `Name: value` lines; `body` (null
+    // for none) is at most 1 MiB. Redirects are not followed; the answer's body may be at most
+    // 1 MiB, and it must all arrive within 15 seconds of asking. The request's id; a request
+    // that may not be sent fails at once, `web_text` saying why. 0 only when refused outright
+    // (a parallel tick, text that is not UTF-8).
+    uint64_t (*http_request)(void *host,
+                             const char *method,
+                             size_t method_length,
+                             const char *url,
+                             size_t url_length,
+                             const char *headers,
+                             size_t headers_length,
+                             const char *body,
+                             size_t body_length);
+    // Where request `id` stands (`ACKEE_WEB_*`).
+    uint32_t (*web_poll)(void *host, uint64_t id);
+    // A finished HTTP request's status (200, 404, ...); 0 for anything else.
+    uint32_t (*web_status)(void *host, uint64_t id);
+    // A finished request's text, written as [`AckeeApi::input_text`] writes, the full length
+    // returned: a web ticket's hex, an HTTP answer's body (bytes, not always text), or why it
+    // failed. 0 while it is pending and for an unknown id.
+    size_t (*web_text)(void *host, uint64_t id, char *out, size_t capacity);
+    // A finished HTTP request's answer's headers, as `Name: value` lines each ended by `\n`,
+    // written as [`AckeeApi::input_text`] writes, the full length returned.
+    size_t (*web_headers)(void *host, uint64_t id, char *out, size_t capacity);
+    // Forgets request `id`, finished or not. Whether there was one.
+    bool (*web_release)(void *host, uint64_t id);
+    // The Steam id of connected client `client`, on the server, as the Steam relay knows the
+    // connection (Steam authenticates the peer; the client's own claims are not read). 0 for
+    // a client not joined, on a client, and over any transport but the Steam relay: the
+    // loopback, UDP, a stand-in store's relay.
+    uint64_t (*net_client_steam_id)(void *host, uint32_t client);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

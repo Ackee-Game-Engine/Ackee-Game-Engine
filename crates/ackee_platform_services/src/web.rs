@@ -494,7 +494,9 @@ fn send_now(request: &HttpRequest, limits: HttpLimits) -> Result<HttpResponse, S
     let body = response
         .body_mut()
         .with_config()
-        .limit(limits.max_body as u64)
+        // One byte over the cap: ureq's limit fails a read once it has reached the limit, even
+        // at the end of the body, so a body exactly at the cap is read whole and then checked.
+        .limit(limits.max_body as u64 + 1)
         .read_to_vec()
         .map_err(|error| match error {
             ureq::Error::BodyExceedsLimit(_) => format!(
@@ -506,6 +508,12 @@ fn send_now(request: &HttpRequest, limits: HttpLimits) -> Result<HttpResponse, S
             }
             other => other.to_string(),
         })?;
+    if body.len() > limits.max_body {
+        return Err(format!(
+            "the answer's body is over the {} bytes a request may receive",
+            limits.max_body
+        ));
+    }
     Ok(HttpResponse {
         status,
         headers,

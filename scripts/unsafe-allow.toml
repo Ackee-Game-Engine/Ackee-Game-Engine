@@ -133,8 +133,8 @@ reason = "iCloud's key-value storage on iOS: four Objective-C messages, each wit
 
 [[allow]]
 crate = "crates/ackee_platform_services"
-extra = 1
-reason = "in-app purchases on iOS (Phase 100A25): the app's StoreKit shim hands texts over as C strings, read once, in src/storekit.rs"
+extra = 4
+reason = "in-app purchases on iOS (Phase 100A25): the app's StoreKit shim hands texts over as C strings, read once, in src/storekit.rs (1); and the Steam shim's web tickets (ADR 0155): request, poll and forget, three foreign calls with their safety comments in src/steam.rs (3)"
 
 [[allow]]
 crate = "crates/ackee_upscale"

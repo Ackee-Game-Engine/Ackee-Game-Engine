@@ -564,6 +564,17 @@ impl PlatformServices for CapturingServices {
         );
         answer
     }
+    // A web ticket is a live credential for the game's own server, and nothing a replay could
+    // answer: passed through, and left out of the transcript (ADR 0155).
+    fn request_web_ticket(&mut self, identity: &str) -> Result<u64, String> {
+        self.inner.request_web_ticket(identity)
+    }
+    fn poll_web_ticket(&mut self, handle: u64) -> crate::web::WebTicketState {
+        self.inner.poll_web_ticket(handle)
+    }
+    fn forget_web_ticket(&mut self, handle: u64) {
+        self.inner.forget_web_ticket(handle);
+    }
     fn ticket_checker(&self) -> Option<Box<dyn AuthTickets>> {
         let checker = self.inner.ticket_checker();
         self.note("ticket_checker", vec![], json!(checker.is_some()));

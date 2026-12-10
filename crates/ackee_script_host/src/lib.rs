@@ -63,6 +63,7 @@ mod api_scope;
 mod api_servers;
 mod api_spawn_with;
 mod api_splines;
+mod api_web;
 pub use api_spawn_with::{FieldOverride, PrefabOverrides};
 mod api_storefront;
 mod api_synth;
@@ -818,6 +819,13 @@ pub trait ConnectionApi: Send + Sync + std::fmt::Debug {
     }
     /// What the anti-cheat service last found wrong with this machine.
     fn anti_cheat_violation(&self, _world: &World) -> Option<String> {
+        None
+    }
+
+    // ----- ABI 1.56 (ADR 0155) ---------------------------------------------------------------
+    /// The Steam id of joined client `client` on this server, as the Steam relay knows its
+    /// connection; `None` on a client, for a client not joined, and over any other transport.
+    fn client_steam_id(&self, _world: &World, _client: u32) -> Option<u64> {
         None
     }
 }

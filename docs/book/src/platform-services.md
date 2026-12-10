@@ -262,6 +262,57 @@ Graphs have **Request Scores**, **Score Count**, **Score At**, **Search Lobbies*
 and **Lobby Result** under Game|Platform. Steam's search waits for its answer, so a search holds
 the frame it is made in, as the engine's own does.
 
+## A game's own web server (ABI 1.56)
+
+A game that keeps what its players own on a server of its own signs in to it with Steam, talks to
+it over HTTPS, and lets a co-op host tie each client to its Steam account
+([ADR 0155](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0155-a-games-own-web-server.md)).
+Nothing waits: each request is asked for once and polled each frame.
+
+```rust,ignore
+use ackee::{HttpPoll, WebTicket};
+// Steam's ticket for the Web API, checked by the server under the same identity with
+// ISteamUserAuth/AuthenticateUserTicket.
+self.ticket = ctx.steam_web_ticket_request("my-game-server");
+// ...each frame:
+if let WebTicket::Ready(hex) = ctx.steam_web_ticket_poll(self.ticket) {
+    let body = format!(r#"{{"ticket":"{hex}"}}"#);
+    self.login = ctx.http_request(
+        "POST",
+        "https://api.example.com/v1/login",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+}
+// ...and later:
+if let HttpPoll::Done(response) = ctx.http_poll(self.login) {
+    // response.status, response.header("content-type"), response.body
+}
+```
+
+- **The ticket** comes in Steam's `GetTicketForWebApiResponse_t` callback, which the engine runs
+  once a frame, as lowercase hex. It needs the game's own Steam app id (`[platform]
+  steam_app_id`) and the Steam client running: without them the game is on the null backend
+  and the request fails at once with `steam unavailable: <why>`, never waiting. HTTPS needs
+  no Steam at all. The recording
+  backend gives `recording web ticket <identity> <player id>` when its `tickets` are on.
+- **Requests** go on threads of their own, through rustls (no OpenSSL). `https://` goes
+  anywhere; `http://` only to `localhost`, `127.0.0.1` and `[::1]`, for a server on your own
+  machine. Redirects are not followed (a 3xx is an answer), each body may be at most 1 MiB, and
+  the whole answer must come within 15 seconds; at most 16 are in flight. A request that may not
+  be sent fails with the reason. A 401 is an answer, not a failure.
+- **A poll** that answers ready, done or failed hands the request back, so its id is unknown
+  after that; `web_release` drops one still pending.
+- **`net_client_steam_id(client)`** is, on a host over Steam's relay, the Steam id Steam
+  authenticated the client's connection as: compare what a client claims (a pass the server
+  signed for its Steam id) against it. `None` on a client, for a client not joined, and over
+  the loopback, UDP or a stand-in store.
+
+C++ has the same: `steam_web_ticket_request`, `steam_web_ticket_poll` (an `ackee::WebTicket`
+with a `state` and its `text`), `http_request(method, url, headers, body)`, `http_poll` (an
+`ackee::HttpPoll`), `web_release` and `net_client_steam_id` (a `std::optional<std::uint64_t>`),
+checked by `has_web()`. Graphs have none of these.
+
 ## Restarting through Steam
 
 A release build of a game with a `steam_app_id`, started with a window and not by Steam,

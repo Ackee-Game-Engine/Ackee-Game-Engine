@@ -250,6 +250,35 @@ impl ConnectionApi for EngineConnection {
             .last()
             .cloned()
     }
+
+    fn client_steam_id(&self, world: &World, client: u32) -> Option<u64> {
+        client_steam_id(world, client)
+    }
+}
+
+/// The Steam id of joined client `client` (ABI 1.56, ADR 0155): its relay id, which over Steam's
+/// relay is the Steam id Steam authenticated the connection as (SteamNetworkingMessages), never
+/// anything the client sent. Only on a server hosting over the relay of the Steam backend: the
+/// loopback, UDP and a stand-in store's relay have no Steam ids.
+pub(crate) fn client_steam_id(world: &World, client: u32) -> Option<u64> {
+    let steam = world
+        .resource::<ackee_platform_services::Services>()
+        .is_some_and(|services| services.backend.backend() == "steam");
+    let relay = world.resource::<crate::platform_services::RelaySession>()?;
+    // This machine hosts the relay session (a client's relay session is its host's).
+    if !steam || relay.host() != ackee_net::Relay::self_id(&relay.relay) {
+        return None;
+    }
+    let peer = ackee_net::PeerId(u64::from(client));
+    let session = world.resource::<crate::netplay::ServerSession>()?;
+    if !session.session.is_joined(peer) {
+        return None;
+    }
+    session
+        .session
+        .transport()
+        .peer_address(peer)
+        .filter(|&id| id != 0)
 }
 
 /// The server's session and the peer `client` names, when it has joined.

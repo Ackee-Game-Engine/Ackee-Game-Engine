@@ -1,5 +1,5 @@
 //! A C shim over Valve's Steamworks (Phase 44b and 44c, DLC in interface 3, Phase 69 in
-//! interface 4), loaded at run time by `ackee_platform_services::steam` (ADR 0082, ADR 0103).
+//! interface 4, web API tickets in interface 5), loaded at run time by `ackee_platform_services::steam` (ADR 0082, ADR 0103).
 //!
 //! The work is in `src/shim.cpp`, which `build.rs` compiles against the Steamworks SDK when
 //! `STEAMWORKS_SDK` names it. Its functions are called `ackee_steam_impl_*`; this file re-exports
@@ -132,6 +132,9 @@ shim! {
     fn ackee_steam_auth_begin => ackee_steam_impl_auth_begin(user: u64, ticket: *const u8, len: usize) -> i32 = 5;
     fn ackee_steam_auth_poll => ackee_steam_impl_auth_poll(user: u64) -> i32 = 5;
     fn ackee_steam_auth_end => ackee_steam_impl_auth_end(user: u64) = ();
+    fn ackee_steam_web_ticket_request => ackee_steam_impl_web_ticket_request(identity: *const c_char) -> u32 = 0;
+    fn ackee_steam_web_ticket_poll => ackee_steam_impl_web_ticket_poll(ticket: u32, out: *mut u8, len: usize, size: *mut usize) -> i32 = 2;
+    fn ackee_steam_web_ticket_forget => ackee_steam_impl_web_ticket_forget(ticket: u32) = ();
     fn ackee_steam_input_init => ackee_steam_impl_input_init() -> i32 = 0;
     fn ackee_steam_input_run_frame => ackee_steam_impl_input_run_frame() = ();
     fn ackee_steam_input_controllers => ackee_steam_impl_input_controllers(out: *mut u64, capacity: u32) -> u32 = 0;
@@ -179,6 +182,15 @@ mod tests {
                 0
             );
             assert_ne!(ackee_steam_auth_begin(1, ticket.as_ptr(), 0), 0);
+            // Interface 5: no web tickets, and a poll of one says Steam failed (k_EResultFail).
+            assert_eq!(ackee_steam_web_ticket_request(c"tzs-stash".as_ptr()), 0);
+            let mut size = 0usize;
+            assert_eq!(
+                ackee_steam_web_ticket_poll(1, ticket.as_mut_ptr(), ticket.len(), &mut size),
+                2
+            );
+            assert_eq!(size, 0);
+            ackee_steam_web_ticket_forget(1);
         }
     }
 }

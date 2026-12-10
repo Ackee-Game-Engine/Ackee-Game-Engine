@@ -22,14 +22,15 @@ use libloading::Library;
 use crate::{
     AuthState, AuthTickets, Controller, ControllerInput, ControllerKind, LeaderboardEntry, Lobby,
     LobbyDistance, LobbyListing, LobbyQuery, LobbyValue, OverlayPage, PlatformServices, ScoreRange,
-    TriggerFeel,
+    TriggerFeel, web::WebTicketState,
 };
 
 /// The shim interface this engine speaks; a shim reporting another is not used. 2 since
 /// 2026-10-10 (Phase 61): `cloud_delete`, `lobby_set_owner`, and Steamworks SDK 1.65; 3 since
 /// Phase 44f: the DLC functions (ADR 0103); 4 since Phase 69: restarting through Steam,
-/// leaderboard downloads, lobby search and auth tickets.
-pub const INTERFACE: u32 = 4;
+/// leaderboard downloads, lobby search and auth tickets; 5 since ADR 0155: tickets for the game's
+/// own web server (`web_ticket_request`, `web_ticket_poll`, `web_ticket_forget`).
+pub const INTERFACE: u32 = 5;
 
 /// The shim's file name on this platform.
 pub fn library_name() -> String {
@@ -127,6 +128,10 @@ struct Api {
     auth_begin: unsafe extern "C" fn(u64, *const u8, usize) -> i32,
     auth_poll: unsafe extern "C" fn(u64) -> i32,
     auth_end: unsafe extern "C" fn(u64),
+    // Interface 5 (ADR 0155).
+    web_ticket_request: unsafe extern "C" fn(Text) -> u32,
+    web_ticket_poll: unsafe extern "C" fn(u32, *mut u8, usize, *mut usize) -> i32,
+    web_ticket_forget: unsafe extern "C" fn(u32),
 }
 
 /// Steam Input's entry points (Phase 60b): optional, since a shim built before them lacks them.
@@ -329,6 +334,9 @@ impl SteamServices {
             auth_begin: symbol!("auth_begin"),
             auth_poll: symbol!("auth_poll"),
             auth_end: symbol!("auth_end"),
+            web_ticket_request: symbol!("web_ticket_request"),
+            web_ticket_poll: symbol!("web_ticket_poll"),
+            web_ticket_forget: symbol!("web_ticket_forget"),
         };
         let mut error = vec![0u8; 512];
         // SAFETY: the buffer is writable for its length.
@@ -879,6 +887,43 @@ impl PlatformServices for SteamServices {
         Some(Box::new(SteamTickets {
             shim: std::sync::Arc::clone(&self.shim),
         }))
+    }
+    fn request_web_ticket(&mut self, identity: &str) -> Result<u64, String> {
+        let identity = c(identity);
+        // SAFETY: a NUL-terminated string; the shim returns at once with a handle.
+        match unsafe { (self.shim.api.web_ticket_request)(identity.as_ptr()) } {
+            0 => Err("Steam would not make a web ticket (GetAuthTicketForWebApi)".into()),
+            handle => Ok(u64::from(handle)),
+        }
+    }
+    fn poll_web_ticket(&mut self, handle: u64) -> WebTicketState {
+        let Ok(handle) = u32::try_from(handle) else {
+            return WebTicketState::Failed("no such web ticket".into());
+        };
+        // Steam's tickets for the Web API are at most 2,560 bytes.
+        let mut ticket = vec![0u8; 2560];
+        let mut size = 0usize;
+        // SAFETY: the buffer is writable for its length and `size` is a live `usize`.
+        let code = unsafe {
+            (self.shim.api.web_ticket_poll)(handle, ticket.as_mut_ptr(), ticket.len(), &mut size)
+        };
+        match code {
+            -1 => WebTicketState::Pending,
+            0 if size > 0 && size <= ticket.len() => {
+                ticket.truncate(size);
+                WebTicketState::Ready(ticket)
+            }
+            0 => WebTicketState::Failed(format!("Steam's web ticket is {size} bytes long")),
+            code => WebTicketState::Failed(format!(
+                "Steam would not give a web ticket (EResult {code})"
+            )),
+        }
+    }
+    fn forget_web_ticket(&mut self, handle: u64) {
+        if let Ok(handle) = u32::try_from(handle) {
+            // SAFETY: a plain call.
+            unsafe { (self.shim.api.web_ticket_forget)(handle) };
+        }
     }
 }
 

@@ -1695,6 +1695,15 @@ struct ScopeProbe : ackee::Component {
     using ackee::Component::has_scope_view;
     using ackee::Component::set_scope_view;
 };
+struct WebProbe : ackee::Component {
+    using ackee::Component::has_web;
+    using ackee::Component::http_poll;
+    using ackee::Component::http_request;
+    using ackee::Component::net_client_steam_id;
+    using ackee::Component::steam_web_ticket_poll;
+    using ackee::Component::steam_web_ticket_request;
+    using ackee::Component::web_release;
+};
 struct NavProbe : ackee::Component {
     using ackee::Component::has_navigation;
     using ackee::Component::nav_agent;
@@ -4526,6 +4535,74 @@ bool fake_scope_view_set(void*, const AckeeScopeView* view) {
     return true;
 }
 
+// A host's web requests (ABI 1.56): request 1 is a ticket, done at once; request 2 an HTTP
+// request, pending on its first poll and then answered with its own body; request 3 a ticket
+// that failed. A released request is unknown.
+struct FakeWeb {
+    std::string identity;
+    std::string method;
+    std::string url;
+    std::string headers;
+    std::string body;
+    int polls = 0;
+    bool released[4] = {};
+};
+FakeWeb g_web;
+std::uint64_t fake_steam_web_ticket_request(void*, const char* identity, std::size_t length) {
+    g_web.identity.assign(identity, length);
+    return g_web.identity == "tzs-stash" ? 1 : 3;
+}
+std::uint64_t fake_http_request(void*, const char* method, std::size_t method_length, const char* url,
+                                std::size_t url_length, const char* headers, std::size_t headers_length,
+                                const char* body, std::size_t body_length) {
+    g_web.method.assign(method, method_length);
+    g_web.url.assign(url, url_length);
+    g_web.headers.assign(headers == nullptr ? "" : std::string(headers, headers_length));
+    g_web.body.assign(body == nullptr ? "" : std::string(body, body_length));
+    return 2;
+}
+std::uint32_t fake_web_poll(void*, std::uint64_t id) {
+    if (id == 0 || id > 3 || g_web.released[id]) {
+        return ACKEE_WEB_UNKNOWN;
+    }
+    if (id == 2 && g_web.polls++ == 0) {
+        return ACKEE_WEB_PENDING;
+    }
+    return id == 3 ? ACKEE_WEB_FAILED : ACKEE_WEB_DONE;
+}
+std::uint32_t fake_web_status(void*, std::uint64_t id) { return id == 2 ? 201 : 0; }
+std::size_t fake_web_out(std::string_view text, char* out, std::size_t capacity) {
+    if (out != nullptr) {
+        std::copy_n(text.data(), std::min(capacity, text.size()), out);
+    }
+    return text.size();
+}
+std::size_t fake_web_text(void*, std::uint64_t id, char* out, std::size_t capacity) {
+    switch (id) {
+    case 1:
+        return fake_web_out("14ab00", out, capacity);
+    case 2:
+        return fake_web_out(g_web.body, out, capacity);
+    case 3:
+        return fake_web_out("steam unavailable: no Steam", out, capacity);
+    default:
+        return 0;
+    }
+}
+std::size_t fake_web_headers(void*, std::uint64_t id, char* out, std::size_t capacity) {
+    return id == 2 ? fake_web_out("Content-Type: application/json\nX-Stash:  yes \n", out, capacity) : 0;
+}
+bool fake_web_release(void*, std::uint64_t id) {
+    if (id == 0 || id > 3 || g_web.released[id]) {
+        return false;
+    }
+    g_web.released[id] = true;
+    return true;
+}
+std::uint64_t fake_net_client_steam_id(void*, std::uint32_t client) {
+    return client == 2 ? 76'561'198'000'000'042ull : 0;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -5138,6 +5215,14 @@ const AckeeApi g_api{
     fake_purchase_next,
     fake_purchase_text,
     fake_scope_view_set,
+    fake_steam_web_ticket_request,
+    fake_http_request,
+    fake_web_poll,
+    fake_web_status,
+    fake_web_text,
+    fake_web_headers,
+    fake_web_release,
+    fake_net_client_steam_id,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -8309,6 +8394,62 @@ int main() {
         check(!probe.has_scope_view() && !probe.set_scope_view(six) && !probe.set_scope_view(std::nullopt) &&
                   !g_scope.shown,
               "an older host has no lens");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.56: a game's own web server.
+    {
+        WebProbe probe;
+        AckeeContext probe_ctx{&g_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &probe_ctx);
+        check(probe.has_web(), "a 1.56 host has web requests");
+        const ackee::RequestId ticket = probe.steam_web_ticket_request("tzs-stash");
+        check(ticket.value == 1 && g_web.identity == "tzs-stash", "a ticket asked for under its identity");
+        const ackee::WebTicket got = probe.steam_web_ticket_poll(ticket);
+        check(got.state == ackee::WebState::Done && got.text == "14ab00" && g_web.released[1],
+              "the ticket's hex, and the request handed back");
+        const ackee::WebTicket again = probe.steam_web_ticket_poll(ticket);
+        check(again.state == ackee::WebState::Failed && again.text.find("no request 1") != std::string::npos,
+              "a ticket taken is unknown");
+        const ackee::WebTicket failed = probe.steam_web_ticket_poll(probe.steam_web_ticket_request("other"));
+        check(failed.state == ackee::WebState::Failed && failed.text == "steam unavailable: no Steam",
+              "a failed ticket says why");
+
+        const ackee::RequestId login = probe.http_request(
+            "POST", "https://stash.example/v1/login", {{"Content-Type", "application/json"}}, R"({"t":1})");
+        check(login.value == 2 && g_web.method == "POST" && g_web.url == "https://stash.example/v1/login" &&
+                  g_web.headers == "Content-Type: application/json\n" && g_web.body == R"({"t":1})",
+              "a request's method, url, header lines and body");
+        check(probe.http_poll(login).state == ackee::WebState::Pending, "pending at first");
+        const ackee::HttpPoll answer = probe.http_poll(login);
+        check(answer.state == ackee::WebState::Done && answer.response.status == 201 &&
+                  answer.response.text() == R"({"t":1})" && answer.response.headers.size() == 2 &&
+                  answer.response.header("x-stash") == std::optional<std::string_view>("yes") &&
+                  answer.response.header("content-type") == std::optional<std::string_view>("application/json") &&
+                  g_web.released[2],
+              "the answer's status, headers and body, and the request handed back");
+        check(probe.net_client_steam_id(2) == std::optional<std::uint64_t>(76'561'198'000'000'042ull) &&
+                  !probe.net_client_steam_id(5).has_value(),
+              "a client's Steam id, none for another");
+        check(!probe.web_release(ackee::RequestId{}), "request 0 is nothing to release");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        // A host from before 1.56 has none of it, and no call reaches it.
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_WEB_MINOR - 1;
+        old_api.steam_web_ticket_request = nullptr;
+        old_api.http_request = nullptr;
+        old_api.web_poll = nullptr;
+        old_api.web_release = nullptr;
+        old_api.net_client_steam_id = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        const ackee::RequestId none = probe.steam_web_ticket_request("tzs-stash");
+        check(!probe.has_web() && none.value == 0 &&
+                  probe.steam_web_ticket_poll(none).state == ackee::WebState::Failed &&
+                  probe.http_request("GET", "https://x/").value == 0 && !probe.net_client_steam_id(2).has_value() &&
+                  !probe.web_release(ackee::RequestId{1}),
+              "an older host has no web requests");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

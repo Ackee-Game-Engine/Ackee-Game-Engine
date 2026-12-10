@@ -14,5 +14,10 @@ libloading.workspace = true
 # Capture transcripts (Phase 69a) are JSON Lines.
 serde_json.workspace = true
 
+# Gameplay's HTTPS to its own web server (ADR 0155): ureq over rustls with webpki-roots, no
+# OpenSSL; MIT OR Apache-2.0. Already in the workspace for the asset library and crash reports.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = "3.4"
+
 [lints]
 workspace = true

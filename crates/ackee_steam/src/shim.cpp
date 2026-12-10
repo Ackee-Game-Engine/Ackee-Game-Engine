@@ -1,5 +1,6 @@
 // The Steamworks half of ackee_steam (Phase 44b and 44c, ADR 0082; DLC, ADR 0103; interface 4,
-// Phase 69: restarting through Steam, leaderboard downloads, lobby search and auth tickets). Compiled by
+// Phase 69: restarting through Steam, leaderboard downloads, lobby search and auth tickets;
+// interface 5, ADR 0155: tickets for a game's own web server). Compiled by
 // build.rs only when STEAMWORKS_SDK names Valve's SDK; src/lib.rs re-exports each function under
 // the name include/ackee_steam.h documents. Every function runs on the game's main thread.
 //
@@ -252,6 +253,24 @@ public:
         }
     }
 
+    // Tickets for a web server (interface 5, ADR 0155): GetAuthTicketForWebApi's answer arrives
+    // in GetTicketForWebApiResponse_t, through the callbacks the engine runs once a frame. Kept
+    // by ticket handle until the engine forgets it; the handle is also in `tickets`, so the
+    // ticket is cancelled at shutdown.
+    struct WebTicket {
+        EResult result = k_EResultOK;
+        std::vector<uint8_t> bytes;
+    };
+    std::map<HAuthTicket, WebTicket> web_tickets;
+    STEAM_CALLBACK(Callbacks, on_web_ticket, GetTicketForWebApiResponse_t) {
+        WebTicket& ticket = web_tickets[pParam->m_hAuthTicket];
+        ticket.result = pParam->m_eResult;
+        if (pParam->m_eResult == k_EResultOK && pParam->m_cubTicket > 0) {
+            const size_t size = std::min(size_t(pParam->m_cubTicket), sizeof pParam->m_rgubTicket);
+            ticket.bytes.assign(pParam->m_rgubTicket, pParam->m_rgubTicket + size);
+        }
+    }
+
 private:
     std::map<std::string, CCallResult<Callbacks, LeaderboardFindResult_t>> board_calls;
     std::map<std::string, CCallResult<Callbacks, LeaderboardScoresDownloaded_t>> download_calls;
@@ -263,7 +282,7 @@ Callbacks* g_callbacks = nullptr;
 
 extern "C" {
 
-uint32_t ackee_steam_impl_interface(void) { return 4; }
+uint32_t ackee_steam_impl_interface(void) { return 5; }
 
 }  // extern "C"
 
@@ -853,6 +872,48 @@ int32_t ackee_steam_impl_auth_poll(uint64_t user) {
 void ackee_steam_impl_auth_end(uint64_t user) {
     if (g_callbacks != nullptr && g_callbacks->auth_results.erase(user) != 0) {
         SteamUser()->EndAuthSession(steam_id(user));
+    }
+}
+
+uint32_t ackee_steam_impl_web_ticket_request(const char* identity) {
+    if (g_callbacks == nullptr || identity == nullptr) {
+        return 0;
+    }
+    const HAuthTicket ticket = SteamUser()->GetAuthTicketForWebApi(identity);
+    if (ticket == k_HAuthTicketInvalid) {
+        return 0;
+    }
+    g_callbacks->tickets.push_back(ticket);
+    return uint32_t(ticket);
+}
+
+int32_t ackee_steam_impl_web_ticket_poll(uint32_t ticket, uint8_t* out, size_t len, size_t* size) {
+    if (g_callbacks == nullptr) {
+        return int32_t(k_EResultFail);
+    }
+    const auto found = g_callbacks->web_tickets.find(HAuthTicket(ticket));
+    if (found == g_callbacks->web_tickets.end()) {
+        return -1;
+    }
+    if (found->second.result != k_EResultOK) {
+        return int32_t(found->second.result);
+    }
+    const std::vector<uint8_t>& bytes = found->second.bytes;
+    if (bytes.empty()) {
+        return int32_t(k_EResultFail);
+    }
+    if (size != nullptr) {
+        *size = bytes.size();
+    }
+    if (out != nullptr) {
+        std::memcpy(out, bytes.data(), std::min(len, bytes.size()));
+    }
+    return 0;
+}
+
+void ackee_steam_impl_web_ticket_forget(uint32_t ticket) {
+    if (g_callbacks != nullptr) {
+        g_callbacks->web_tickets.erase(HAuthTicket(ticket));
     }
 }
 

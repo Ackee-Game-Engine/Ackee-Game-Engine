@@ -713,6 +713,7 @@ dependencies = [
  "ackee_core",
  "libloading",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]

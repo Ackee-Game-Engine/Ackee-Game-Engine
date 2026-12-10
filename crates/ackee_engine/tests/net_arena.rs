@@ -1270,6 +1270,86 @@ fn a_lobby_host_lets_in_only_the_players_the_store_vouches_for() {
         (position(host.world(), on_host) - from).length() > 1.0,
         "it plays"
     );
+    // ABI 1.56 (ADR 0155): the host reads the client's id from the relay's connection, and only
+    // when the relay is Steam's. Over the stand-in store there is none, nor for a client that
+    // has not joined, nor on the client itself.
+    let client = me.0 as u32;
+    assert_eq!(EngineConnection.client_steam_id(host.world(), client), None);
+    assert_eq!(
+        EngineConnection.client_steam_id(honest.world(), client),
+        None
+    );
+    let relay_id = host
+        .world()
+        .resource::<ServerSession>()
+        .unwrap()
+        .session
+        .transport()
+        .peer_address(me)
+        .expect("the relay knows the client");
+    let services = host
+        .world_mut()
+        .resource_mut::<ackee_platform_services::Services>()
+        .unwrap();
+    let store = std::mem::replace(
+        &mut services.backend,
+        Box::new(ackee_platform_services::NullServices::default()),
+    );
+    services.backend = Box::new(CalledSteam(store));
+    assert_eq!(
+        EngineConnection.client_steam_id(host.world(), client),
+        Some(relay_id)
+    );
+    assert_eq!(
+        EngineConnection.client_steam_id(host.world(), client + 100),
+        None
+    );
+}
+
+/// A store that says it is Steam, for `client_steam_id`, and passes everything on.
+#[derive(Debug)]
+struct CalledSteam(Box<dyn PlatformServices>);
+
+impl PlatformServices for CalledSteam {
+    fn backend(&self) -> &str {
+        "steam"
+    }
+    fn unlock_achievement(&mut self, id: &str) -> bool {
+        self.0.unlock_achievement(id)
+    }
+    fn achievement(&self, id: &str) -> Option<bool> {
+        self.0.achievement(id)
+    }
+    fn clear_achievement(&mut self, id: &str) -> bool {
+        self.0.clear_achievement(id)
+    }
+    fn set_stat(&mut self, name: &str, value: f64) -> bool {
+        self.0.set_stat(name, value)
+    }
+    fn stat(&self, name: &str) -> Option<f64> {
+        self.0.stat(name)
+    }
+    fn store_stats(&mut self) -> bool {
+        self.0.store_stats()
+    }
+    fn submit_score(&mut self, board: &str, score: i64) -> bool {
+        self.0.submit_score(board, score)
+    }
+    fn set_presence(&mut self, key: &str, value: &str) -> bool {
+        self.0.set_presence(key, value)
+    }
+    fn clear_presence(&mut self) {
+        self.0.clear_presence();
+    }
+    fn cloud_write(&mut self, name: &str, data: &[u8]) -> bool {
+        self.0.cloud_write(name, data)
+    }
+    fn cloud_read(&self, name: &str) -> Option<Vec<u8>> {
+        self.0.cloud_read(name)
+    }
+    fn cloud_files(&self) -> Vec<String> {
+        self.0.cloud_files()
+    }
 }
 
 #[test]

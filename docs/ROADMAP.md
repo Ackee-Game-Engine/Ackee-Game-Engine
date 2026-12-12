@@ -2203,7 +2203,7 @@ What changes is Phase 22's "optional": it was opt-in at packaging and is now opt
 
 **Done when:** each item's tests pass; packaging any sample on Windows from a fresh checkout (after `ackee setup dlss`) gives a game that upscales with DLSS on an RTX 4070, on Vulkan and on D3D12, with no redistributable installed; the same game falls back to FSR on an AMD or Intel GPU; every parity sample and screenshot is unchanged; the DLSS item in *Before a public release* is ticked.
 
-**Not in this phase:** Streamline and Reflex (Phase 22 chose NGX without them); DLSS on the Downlevel tier, which has no DLSS; and making DLSS required at run time, which would end FSR's fallback for every player without an RTX GPU.
+**Not in this phase:** Streamline and Reflex (Phase 22 chose NGX without them; Phase 117 switches to Streamline, and what a game carries then follows it); DLSS on the Downlevel tier, which has no DLSS; and making DLSS required at run time, which would end FSR's fallback for every player without an RTX GPU.
 
 ## Phase 50: Skies made easy. Milestone: "Any Sky" ← *done with deviations* (built 2026-10-09, completed 2026-10-10; the *Done when*'s timed swap and parity run are open)
 A scene has one of two skies, and neither is easy to make look good.
@@ -4118,7 +4118,7 @@ Phase 93, the launcher, is a tools track of its own. It touches the CLI, the edi
 | 114 | Underground: caves and overhangs | additions | — |
 | 115 | Same Room: editing a level together | additions | 94 (stable ids for every object) |
 | 116 | Common Surface: MaterialX and OpenPBR | additions | — |
-| 117 | Upscaled Again: DLSS 4.5 | additions | — (multi-frame modes are built now and tested when an RTX 50 card is available) |
+| 117 | Upscaled Again: DLSS 4.5 | additions | — (moves DLSS and Reflex onto NVIDIA Streamline; multi-frame modes are built now and tested when an RTX 50 card is available) |
 | 118 | Direct Line: linking Rust gameplay directly | additions | 93 (the engine's path from its registry); builds on 26 and ADR 0016's static linking, which are done |
 | 119 | Off the Shelf: assets from Fab | additions | — (builds on 24 and 73, which are done; 97 for Unity sprite atlases and 116 for MaterialX in USD are nice to have; 119a needs the owner's Fab account and 119e their Unreal Editor) |
 
@@ -4203,12 +4203,12 @@ What follows from it:
 - **Motion matching is only as good as its clips** (106). A thin set gives poor motion however good the search is. The answers are the starter set, the coverage map that names what is missing, and the adaptation in 106c; its limits are tested on a 20-clip set so the small case is the one that is proven.
 - **Free animation data is scarce.** Most motion-capture data sets forbid commercial use or changes, so they cannot ship. The starter set is CC0 or animated for the engine, and its licence is read before anything is downloaded.
 - **"Easy" is hard to test.** 106's ease of use is held by a scripted setup with no hand edits and by a ten-minute tutorial, not by opinion.
-- **Hardware for the additions, as of 2026-11-11.** VR (113) has the Quest 3. SteamOS (109) has the Legion Go, though not a Steam Deck or Steam Machine for their own figures. Multi-frame generation (117b) has no RTX 50 card, and by the owner's decision is built now and tested later, so it ships marked as unverified on hardware.
+- **Hardware for the additions, as of 2026-11-11.** VR (113) has the Quest 3. SteamOS (109) has the Legion Go, though not a Steam Deck or Steam Machine for their own figures. Multi-frame generation (117c) has no RTX 50 card, and by the owner's decision is built now and tested later, so it ships marked as unverified on hardware.
 - **Editing together (115) is the largest of the additions** and rests on Phase 94. Getting two editors to agree after every possible order of edits is the hard part, which is why its test is a fuzzer.
 - **Volume terrain (114) touches physics, navigation, foliage, water and long views.** Keeping the heightfield for open ground limits the damage: a world with no volumes must stay byte-identical.
 - **Gaussian splats (110) do not behave like the rest of the scene** (no dynamic light, no collision). The limits are stated up front so nobody expects a scanned room to be an ordinary level.
 - **A mod is somebody else's content in a player's game** (111). Data-only by default, an interpreter with no file or network access, and a handshake check keep that safe.
-- **The ratified form of the splat extension, mod.io's terms, Valve's Verified checklists and the DLSS 4.5 SDK's requirements** were read from news and summaries on 2026-11-11, not from the primary documents. Each is read in full when its phase starts.
+- **The ratified form of the splat extension, mod.io's terms, Valve's Verified checklists, and the DLSS 4.5 and Streamline SDKs' requirements** were read from news and summaries on 2026-11-11, not from the primary documents. Each is read in full when its phase starts.
 
 ## Phase 93: The Ackee Launcher. Milestone: "Front Door" ← *built* (2026-11-11, merged 2026-11-29 in #137; [ADR 0150](adr/0150-the-ackee-launcher.md))
 The program a developer opens first: it lists their projects, makes new ones from the templates, knows which engines are on the machine, says what the toolchain is missing, and opens the editor. Unity has the Hub, Unreal the Epic Games Launcher, Godot its Project Manager and O3DE a Project Manager; Ackee has a command line and a book page.
@@ -5957,10 +5957,32 @@ MaterialX is the open format for describing a material, and OpenPBR is the open 
 ## Phase 117: DLSS 4.5. Milestone: "Upscaled Again"
 An extension of Phase 22. Ackee has DLSS Super Resolution, DLAA, Ray Reconstruction and Frame Generation through its own shim on NVIDIA's NGX. DLSS 4.5 (2026) adds a second-generation transformer model for Super Resolution, an updated Ray Reconstruction, Multi Frame Generation up to 6×, and Dynamic Multi Frame Generation, which changes how many frames it generates to hold a target rate.
 
-**The rules stay Phase 22's.** NVIDIA's libraries are optional, loaded at run time and never required; FSR is what every GPU gets; nothing of NVIDIA's enters the repository. Phase 49 (DLSS carried by every game) is still blocked on licensing, and this phase does not change that. The newer SDK is downloaded only with the owner's approval.
+**The engine switches to NVIDIA Streamline.** Streamline is NVIDIA's own way of integrating these features, and Dynamic Multi Frame Generation exists only there. This phase moves every NVIDIA feature the engine uses (Super Resolution, DLAA, Ray Reconstruction, Frame Generation and Reflex) from the NGX shim and the direct Reflex path onto Streamline, and retires the shim once Streamline passes the tests the shim passes today. This reverses the choice of ADRs 0047 and 0048 (NGX without Streamline) and changes ADR 0126 (Reflex without Streamline) for NVIDIA GPUs running Streamline; ADR 0149 records why.
 
-- [ ] **117a — The new models.**
-  - The shim is built against the DLSS 4.5 SDK.
+**The other rules stay Phase 22's.** NVIDIA's libraries, Streamline's included, are optional, loaded at run time and never required; FSR is what every GPU gets, and a machine without an RTX GPU or without the Streamline libraries runs exactly as it does today; nothing of NVIDIA's enters the repository. Phase 49 (DLSS carried by every game) is still blocked on licensing, and this phase does not change that. The DLSS 4.5 SDK and the Streamline SDK are downloaded only with the owner's approval, and their licences are read in full before either is used.
+
+- [ ] **117a — Switching to Streamline.** The work the Streamline 2.14 guide on the build machine asks of an engine, in the order it touches Ackee:
+  - **Start-up.** `sl.interposer.dll` is loaded and its signature checked before any graphics device exists, and the features wanted are named then. The engine decides at start-up, from the adapters it finds and the game's settings, whether to load it: only on Windows, only on an NVIDIA RTX GPU, only when the libraries are present and signed, and never in tests, headless runs or parity, so parity is unaffected. It cannot be added to a running game, so switching it on or off is a restart, and the options screen says so. If loading fails, the engine starts without it, falls back to FSR and says why.
+  - **Device and swapchain creation.** Streamline sits between the engine and the graphics API. On Direct3D 12 the device and swapchain are created through it; on Vulkan the instance and device are created with the extensions and queues it asks for, and acquiring and presenting images go through its hooks with the semaphore handshake it defines. All of that is in wgpu-hal, so it is more of the engine's own changes to the vendored copy, kept as one documented patch set.
+  - **Presenting and pacing.** Streamline owns a proxy swapchain, presents the generated frames itself and paces them. With Streamline loaded, the engine's own presenter for generated frames and its frame pacer step aside; without it (FSR frame generation, AMD and Intel GPUs) they run as today. Both paths stay tested. The swapchain is recreated whenever frame generation is switched on or off.
+  - **Reflex.** Streamline's Reflex plugin and its latency markers replace the direct path of ADR 0126 whenever Streamline is loaded. `low_latency` gains a Streamline backend and chooses it first; the direct path stays for an NVIDIA GPU running without Streamline.
+  - **Every frame.** Camera matrices, jitter and a frame token are handed to Streamline, and the depth, motion-vector, HUD-less colour and UI buffers are tagged with their resource states, which wgpu-hal exposes for this.
+  - **UI.** Streamline composites the UI onto generated frames from a separate UI buffer. The engine hands it that buffer instead of compositing the UI onto generated frames itself.
+  - **Rules it sets for a game.** Frame generation is off in menus, while paused and while loading; motion blur is halved while it is on. The engine enforces these, so a game does not have to.
+  - **Files.** `ackee package` carries `sl.interposer.dll` and the plugins the game uses (as named in the SDK, such as `sl.common.dll`, `sl.dlss.dll`, `sl.dlss_d.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`, with the NGX libraries they load), production builds only, never the development builds, x64 only, with their notices. `scripts/fetch-dlss.ps1` fetches them.
+  - **Tools.** An interposer in the process touches GPU captures, overlays, the Direct3D 12 debug layer and the crash breadcrumbs. The book says what changes for each, and the editor runs without Streamline unless its play-in-editor window is asked to load it.
+  - **Retiring the shim.** When Streamline passes every DLSS test the NGX shim passes, on Vulkan and on Direct3D 12, `ackee_ngx.dll` and its loader are removed.
+  - **Tests:**
+    - with Streamline absent, unsigned or on a non-NVIDIA GPU, the engine starts, uses FSR and reports why;
+    - every DLSS tolerance test the shim passes today passes through Streamline, on both backends;
+    - the tagged buffers carry the states Streamline expects, checked by its validation layer;
+    - generated frames never carry stale UI;
+    - frame generation is off in menus, while paused and while loading;
+    - with Streamline loaded, Reflex runs through its plugin, and the direct path is not called.
+  - **Figures:** the frame-time cost of Streamline's interposer with every feature off, and of DLSS Super Resolution through Streamline against the shim, on the RTX 4070 at 1440p and 4K, in ms and fps.
+
+- [ ] **117b — The new models.**
+  - Streamline's DLSS plugin is built against the DLSS 4.5 SDK.
   - A `dlss_model` setting (`auto` and the named models). `auto` follows NVIDIA's guidance by GPU generation and quality mode, because the newer model costs more on older cards and the engine supports RTX 2000 to 5000.
   - Ray Reconstruction 4.5, on every RTX card.
   - **Tests:**
@@ -5969,43 +5991,25 @@ An extension of Phase 22. Ackee has DLSS Super Resolution, DLAA, Ray Reconstruct
     - a driver without the new model falls back to the older one and says so.
   - **Figures:** each model's cost on the RTX 4070 at 1440p and 4K, in ms and fps.
 
-- [ ] **117b — Multi Frame Generation.**
+- [ ] **117c — Multi Frame Generation.**
   - `frame_generation = off | 2x | 3x | 4x | 5x | 6x | dynamic`, with a read-only `frame_generation_max` saying what this machine can do.
-  - **Fixed modes, 2× to 6×, need no Streamline.** NGX takes the number of frames to generate and reports the most the card can do (`DLSSG.MultiFrameCount` and `DLSSG.MultiFrameCountMax`, in the SDK headers already on the build machine). The shim passes them through, and the engine presents each generated frame as it presents one today.
+  - **Fixed modes, 2× to 6×,** through Streamline's frame generation plugin, which takes the number of frames to generate and reports the most the card can do. They work on Vulkan and on Direct3D 12.
   - **A cap that follows the display.** NVIDIA's guide warns that high multipliers with VSync on a slow display queue frames up and add latency (on a 60 Hz display, anything above 4×). The engine lowers the multiplier to the guide's limit for the display and says so.
-  - **Dynamic mode, built by the engine.** Ackee already decides when each generated frame is shown, so it can also decide how many to ask for: a controller picks the multiplier each frame to hold a target rate, by default the display's. This works on Vulkan and on Direct3D 12. It is the engine's own controller on NVIDIA's frame generation, and the options screen does not call it by NVIDIA's name for theirs.
-  - The UI is already a separate layer over each generated frame.
+  - **Dynamic mode is NVIDIA's.** On Direct3D 12 `dynamic` is Streamline's Dynamic Multi Frame Generation (driver 595.41 or newer), named as NVIDIA names it. Streamline's dynamic mode is Direct3D 12 only and Ackee's default Windows backend is Vulkan, so on Vulkan `dynamic` is the engine's own controller, which picks the multiplier each frame to hold a target rate (by default the display's) and hands it to Streamline; it is used only if Streamline accepts a changed count each frame without recreating the swapchain, and otherwise Vulkan offers the fixed modes only. The options screen does not call the engine's controller by NVIDIA's name. When Streamline adds dynamic mode on Vulkan, the engine's controller is retired.
   - The performance overlay shows rendered and displayed frame times separately, each in ms and fps.
-  - **Built without a card to test on** (the owner, 2026-11-11: add it now, test later). Multi-frame modes need an RTX 50 card and the RTX 4070 here does 2× only. So 3× to 6× and the controller are built against the SDK, their tests skip where the card cannot run them, and the book says they are unverified on hardware until someone has run them. This does not hold the phase open.
+  - **Built without a card to test on** (the owner, 2026-11-11: add it now, test later). Multi-frame modes need an RTX 50 card and the RTX 4070 here does 2× only. So 3× to 6× and dynamic mode are built against the SDK, their tests skip where the card cannot run them, and the book says they are unverified on hardware until someone has run them. This does not hold the phase open.
   - **Tests:**
     - a mode the machine cannot do reports the highest it can;
-    - the controller, fed scripted frame times, picks the multipliers a reference picks;
-    - the cap for each display rate matches the guide's table;
-    - generated frames never carry stale UI.
+    - on Vulkan, the controller, fed scripted frame times, picks the multipliers a reference picks;
+    - on Direct3D 12, `dynamic` asks Streamline for its dynamic mode, and a driver older than 595.41 falls back to the highest fixed mode and says so;
+    - the cap for each display rate matches the guide's table.
 
-- **What Streamline would change, and when to take it** (a note, not a milestone).
-  Streamline is NVIDIA's own way of integrating these features, and its Dynamic Multi Frame Generation exists only there. Read from the Streamline 2.14 guide on the build machine, adopting it would change the engine in these places:
-  - **Start-up.** `sl.interposer.dll` is loaded and its signature checked before any graphics device exists, and the features wanted are named then. It cannot be added to a running game, so switching it on or off is a restart.
-  - **Device and swapchain creation.** Streamline sits between the engine and the graphics API. On Direct3D 12 the device and swapchain are created through it; on Vulkan the instance and device are created with what it asks for, and acquiring and presenting images go through its hooks with a semaphore handshake it defines. All of that is in wgpu-hal, so it means more of the engine's own changes to the vendored copy.
-  - **Presenting and pacing.** Streamline owns a proxy swapchain, presents the generated frames itself and paces them. The engine's own presenter for generated frames and its frame pacer step aside in that mode, so there would be two ways of presenting to keep working. The swapchain is recreated whenever frame generation is switched.
-  - **Reflex.** Streamline expects Reflex through its own plugin and markers. The direct path of ADR 0126 could not run beside it, so `low_latency` would gain a third backend and choose one.
-  - **Every frame.** Camera matrices, jitter and a frame token are handed over, and the depth, motion-vector, HUD-less colour and UI buffers are tagged with their states, which wgpu-hal would have to expose.
-  - **UI.** Streamline composites the UI onto generated frames itself, from a separate UI buffer. Today the engine does that.
-  - **Rules it sets for a game.** Frame generation off in menus, while paused and while loading; motion blur halved while it is on. The engine would enforce these.
-  - **Files.** Five or so more NVIDIA-signed libraries carried by `ackee package`, production builds only, with their notices.
-  - **The backend.** Its dynamic mode is Direct3D 12 only (and needs driver 595.41 or newer). Ackee's default Windows backend is Vulkan, so a player would have to be on Direct3D 12 to get it.
-  - **Tools.** An interposer in the process touches captures, overlays, the Direct3D 12 debug layer and the crash breadcrumbs. It would be loaded only when a game asks for it, never in tests or headless runs, so parity is unaffected.
-
-  **What it would give:** NVIDIA's own pacing and VSync handling for generated frames, their dynamic mode, new features as plugins the day they ship, and the integration NVIDIA's own review expects.
-
-  **The decision recorded here:** this phase does not adopt Streamline. Fixed multi-frame generation and the engine's own dynamic controller cover the request on both backends without it. Streamline is taken up only if one of three things happens: NVIDIA makes it a condition of using its marks (Phase 49), a feature a game needs exists nowhere else, or measurements on an RTX 50 card show its pacing is clearly better than the engine's. ADR 0149 records this and the list above.
-
-- [ ] **117c — A frame start that suits frame generation.**
+- [ ] **117d — A frame start that suits frame generation.**
   - Found on 2026-11-10: Reflex gives no measurable latency gain with frame generation, because the engine does not delay the start of a frame until the last useful moment.
-  - This milestone builds that just-in-time frame start.
+  - This milestone builds that just-in-time frame start: through Streamline's Reflex sleep and markers when Streamline is loaded, and through the direct path of ADR 0126 when it is not.
   - **Tests:** with 2× frame generation on the villa, measured latency with Reflex on is lower than with it off, in ms.
 
-- [ ] **117d — Names and notes.** The options screen's labels follow NVIDIA's naming rules, whose marks need NVIDIA's approval before a game ships them. The book's upscaling chapter and `docs/perf.md` are updated, and **ADR 0149** records the model choice and the Streamline decision.
+- [ ] **117e — Names and notes.** The options screen's labels follow NVIDIA's naming rules, whose marks need NVIDIA's approval before a game ships them. The book's upscaling and low-latency chapters and `docs/perf.md` are updated, and **ADR 0149** records the switch to Streamline (what it replaces in ADRs 0047, 0048 and 0126, and why), the model choice and the frame start.
 
 **Not in this phase:** DLSS 5, shown to developers at SIGGRAPH 2026 with no SDK in hand; and FSR 4, which still waits for an AMD card to verify it on.
 
@@ -6555,7 +6559,7 @@ Numbers are reserved; each record is written when its phase is built.
 | 114 | Volume terrain (ADR 0146, planned) | The heightfield kept for open ground, with boxes of signed-distance chunks where the ground is a true 3D shape; the volume's footprint is a hole in the tile and its mesh is pinned to the heightfield's vertices at every level of detail; meshing is deterministic; a run-time dig is a saved and replicated operation, not a mesh; replacing the heightfield with a mesh terrain rejected. |
 | 115 | Editing a level together (ADR 0147, planned) | Editing together: sessions, edits as steps, conflict rules, saving. |
 | 116 | MaterialX and OpenPBR (ADR 0148, planned) | OpenPBR as a surface, MaterialX import and export, what is baked. |
-| 117 | DLSS 4.5 (ADR 0149, planned) | DLSS 4.5: the model choice, multi-frame generation, the Streamline decision, the frame start. |
+| 117 | DLSS 4.5 (ADR 0149, planned) | DLSS 4.5 through NVIDIA Streamline: the switch from the NGX shim and the direct Reflex path (what it changes in ADRs 0047, 0048 and 0126), the model choice, multi-frame generation, the frame start. |
 | 118 | Linking Rust gameplay directly (ADR 0152, planned) | The `abi`, `builds` and `native` modes; direct calls with the same source; the native API and its version rule; the project's own editor; whether hot patching is adopted; the ABI staying the contract. |
 | 119 | Assets from Fab (ADR 0154, planned) | Fab's routes in (downloads, Fab in Launcher's folder and socket, the developer's Unreal Editor) and no `.uasset` reader; no Fab content in the repository; the licence kinds and what each blocks or requires; Megascans as one asset; Unity packages read directly. |
 
@@ -6664,7 +6668,9 @@ a game puts them. The items stay open until that guidance is reviewed (89a).
   are beside the tools, with `nvngx_dlssd.dll` (Ray Reconstruction) and `nvngx_dlssg.dll` (Frame
   Generation) when they are there too, and `DLSS-LICENSE.txt` beside them; it names each one it
   carried. `scripts/fetch-dlss.ps1` takes only the SDK's production libraries (`rel`, never the
-  watermarked `dev` builds), x64 only. Streamline is not used, so no `sl.*.dll` is shipped.
+  watermarked `dev` builds), x64 only. Until Phase 117 Streamline is not used, so no `sl.*.dll` is
+  shipped; from Phase 117 the interposer and its plugins are carried too, and the Streamline SDK's
+  licence and the plugins' redistribution terms are read here the same way.
   What has to be read and written down here — clause by clause, as the DXC item above does —
   before a packaged game carries them:
   - *The grant.* The libraries come under the "NVIDIA RTX SDKs LICENSE" in the SDK's

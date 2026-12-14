@@ -4,42 +4,64 @@
 //! game with `[platform.icloud]`. Without it, or without an iCloud account, the storage is the
 //! device's alone.
 
-use objc2::msg_send;
-use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool};
-use objc2_foundation::NSString;
+use std::ptr::NonNull;
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSString, NSUbiquitousKeyValueStore,
+    NSUbiquitousKeyValueStoreDidChangeExternallyNotification,
+};
 
 const KEY: &str = "ackee.settings";
 
-fn store() -> Option<Retained<AnyObject>> {
-    let class = AnyClass::get(c"NSUbiquitousKeyValueStore")?;
-    // SAFETY: a class method taking nothing and returning the shared store, or nil.
-    unsafe { msg_send![class, defaultStore] }
+/// iCloud said another device's text came, and nobody has asked since.
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Has iCloud say when another device's text comes ([`take_changed`]). An app that never asks is
+/// not told, and goes on reading what it had.
+fn watch() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let block = block2::RcBlock::new(|_: NonNull<NSNotification>| {
+            CHANGED.store(true, Ordering::Relaxed);
+        });
+        // SAFETY: a constant of Foundation's, there since iOS 5.
+        let name = unsafe { NSUbiquitousKeyValueStoreDidChangeExternallyNotification };
+        // SAFETY: the block takes the notification the center gives it, may run on any thread
+        // (it only sets an atomic), and no object or queue is named.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                None,
+                &block,
+            )
+        };
+        // Watched for as long as the app runs.
+        std::mem::forget(observer);
+    });
 }
 
-/// Asks iCloud for what it has. Whether the app may.
+/// Takes in what iCloud has for the app, and has it say when there is more. Whether the app may.
 pub fn synchronize() -> bool {
-    store().is_some_and(|store| {
-        // SAFETY: takes nothing and returns a BOOL.
-        let asked: Bool = unsafe { msg_send![&*store, synchronize] };
-        asked.as_bool()
-    })
+    watch();
+    NSUbiquitousKeyValueStore::defaultStore().synchronize()
 }
 
+/// Whether another device's text came since this was last asked.
+pub fn take_changed() -> bool {
+    CHANGED.swap(false, Ordering::Relaxed)
+}
+
+/// The text as iCloud last had it: [`synchronize`] first, or it is as old as the last one.
 pub fn read() -> Option<String> {
-    let store = store()?;
-    let key = NSString::from_str(KEY);
-    // SAFETY: takes a string and returns a string, or nil where there is none of that name.
-    let text: Option<Retained<NSString>> = unsafe { msg_send![&*store, stringForKey: &*key] };
+    let text = NSUbiquitousKeyValueStore::defaultStore().stringForKey(&NSString::from_str(KEY));
     text.map(|text| text.to_string())
 }
 
 pub fn write(text: &str) {
-    let Some(store) = store() else {
-        return;
-    };
     let (key, text) = (NSString::from_str(KEY), NSString::from_str(text));
-    // SAFETY: takes two strings, which the store copies, and returns nothing.
-    let () = unsafe { msg_send![&*store, setString: &*text, forKey: &*key] };
+    NSUbiquitousKeyValueStore::defaultStore().setString_forKey(Some(&text), &key);
     synchronize();
 }

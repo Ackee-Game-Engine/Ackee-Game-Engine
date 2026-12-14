@@ -243,8 +243,9 @@ Where two devices changed a setting, the later change is kept, but for those. Wh
 `device.` and the graphics settings stay on the device. The app is signed for iCloud's key-value
 storage, which holds 1 MB, so Xcode's team must be able to add iCloud to the app's id.
 
-Settings from another device come before the game starts. They also come while it runs, once it
-says nothing in its hands would contradict them, as on a title screen:
+Settings from another device come before the game starts. They also come while it runs, as soon as
+iCloud has them and the game says nothing in its hands would contradict them, as on a title
+screen:
 
 ```rust
 ctx.set_global("cloud.ready", if on_title { 1.0 } else { 0.0 });

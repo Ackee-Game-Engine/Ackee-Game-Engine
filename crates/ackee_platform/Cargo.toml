@@ -39,6 +39,8 @@ libc = "0.2"
 # already builds it.
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "0.6"
+# iCloud's key-value storage, and its word that another device's text came.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "NSUbiquitousKeyValueStore", "block2"] }
 
 # The application menu (Phase 100A1): AppKit's menu classes, through the same objc2 crates
 # winit and wgpu already build on a Mac.

@@ -23,8 +23,8 @@ mod gamepad;
 #[cfg(target_os = "ios")]
 #[expect(
     unsafe_code,
-    reason = "iCloud's storage is reached by Objective-C messages, which objc2 cannot check \
-              (scripts/unsafe-allow.toml)"
+    reason = "iCloud's word that its text changed comes through a block and a constant objc2 \
+              cannot check (scripts/unsafe-allow.toml)"
 )]
 pub mod icloud;
 pub mod ios_device;

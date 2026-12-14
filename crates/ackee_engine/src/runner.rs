@@ -342,8 +342,11 @@ impl Runner {
                 }
             }
             crate::game::save_for_background(&mut self.app.world);
-        } else if let Some(window) = &self.window {
-            window.request_redraw();
+        } else {
+            crate::cloud_settings::returned(&mut self.app.world);
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
         }
     }
 

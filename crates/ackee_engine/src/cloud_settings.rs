@@ -13,7 +13,8 @@
 //!
 //! **When.** As the settings load, before the game reads them; every [`EVERY`] while the game
 //! has the global `cloud.ready` at 1, which says it has nothing in hand that what arrives would
-//! contradict (a title screen); and, sending only, as the app leaves the screen. Where settings
+//! contradict (a title screen), and then at once where the cloud says another device's came or
+//! the app is back on the screen; and, sending only, as the app leaves it. Where settings
 //! arrived after the start, the global `cloud.arrived` goes up by one, and the game reads its
 //! settings again.
 
@@ -211,7 +212,12 @@ fn merge_entry(rule: Rule, a: &Entry, b: &Entry) -> Entry {
 
 /// One text the player's devices share.
 pub trait Cloud: Debug + Send + Sync {
+    /// The text as it is now, whichever device wrote it.
     fn read(&mut self) -> Option<String>;
+    /// Whether another device's came since this was last asked, where the cloud says.
+    fn changed(&mut self) -> bool {
+        false
+    }
     fn write(&mut self, text: &str);
 }
 
@@ -253,6 +259,14 @@ impl CloudSettings {
             seen: None,
             next: Instant::now() + EVERY,
         }
+    }
+
+    /// Whether it is time to look at the cloud: it said something came, or it is a while since.
+    fn due(&mut self) -> bool {
+        if self.cloud.changed() {
+            self.next = Instant::now();
+        }
+        Instant::now() >= self.next
     }
 
     /// Sends what changed here and, with `take`, takes what changed elsewhere into `settings`.
@@ -331,14 +345,21 @@ pub fn update(world: &mut World) {
         .resource::<Globals>()
         .is_some_and(|g| g.0.get(READY).is_some_and(|&v| v >= 1.0));
     let due = world
-        .resource::<CloudSettings>()
-        .is_some_and(|c| Instant::now() >= c.next);
+        .resource_mut::<CloudSettings>()
+        .is_some_and(CloudSettings::due);
     if ready
         && due
         && sync_world(world, true)
         && let Some(globals) = world.resource_mut::<Globals>()
     {
         *globals.0.entry(ARRIVED.to_owned()).or_default() += 1.0;
+    }
+}
+
+/// As the app comes back to the screen: what came meanwhile is taken as soon as the game is ready.
+pub fn returned(world: &mut World) {
+    if let Some(cloud) = world.resource_mut::<CloudSettings>() {
+        cloud.next = Instant::now();
     }
 }
 
@@ -365,7 +386,12 @@ fn device_cloud() -> Option<Box<dyn Cloud>> {
     struct ICloud;
     impl Cloud for ICloud {
         fn read(&mut self) -> Option<String> {
+            // Without this it is what the app had as it started.
+            ackee_platform::icloud::synchronize();
             ackee_platform::icloud::read()
+        }
+        fn changed(&mut self) -> bool {
+            ackee_platform::icloud::take_changed()
         }
         fn write(&mut self, text: &str) {
             ackee_platform::icloud::write(text);
@@ -386,6 +412,7 @@ fn device_cloud() -> Option<Box<dyn Cloud>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     #[derive(Debug, Clone, Default)]
@@ -508,6 +535,67 @@ mod tests {
         here.values.remove("audio.music");
         assert_eq!(here.values, there.values);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_comes_while_the_game_runs_waits_for_it_to_be_ready() {
+        #[derive(Debug)]
+        struct Told(Shared, Arc<AtomicBool>);
+        impl Cloud for Told {
+            fn read(&mut self) -> Option<String> {
+                self.0.read()
+            }
+            fn changed(&mut self) -> bool {
+                self.1.swap(false, Ordering::Relaxed)
+            }
+            fn write(&mut self, text: &str) {
+                self.0.write(text);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("ackee_cloud_live_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shared, told) = (Shared::default(), Arc::new(AtomicBool::new(false)));
+        let cloud = Box::new(Told(shared.clone(), told.clone()));
+        let mut world = World::new();
+        let mine = settings(&[]);
+        world.insert_resource(CloudSettings::new(rules(), cloud, &dir, &mine));
+        world.insert_resource(mine);
+        world.insert_resource(Globals::default());
+        let leaves = |world: &World| {
+            let settings = world.resource::<PlayerSettings>().unwrap();
+            settings.values.get("g.meadow.1.leaves").copied()
+        };
+        let arrived = |world: &World| {
+            let globals = world.resource::<Globals>().unwrap();
+            globals.0.get(ARRIVED).copied()
+        };
+        let ready = |world: &mut World, ready: f64| {
+            let globals = world.resource_mut::<Globals>().unwrap();
+            globals.0.insert(READY.to_owned(), ready);
+        };
+        let send = |leaves: f64, at: u64| {
+            let text = ledger(&[("g.meadow.1.leaves", Some(leaves), at)]).to_text();
+            *shared.0.lock().unwrap() = Some(text);
+        };
+
+        // The cloud says so in the middle of a board: the title is where it is taken.
+        send(2.0, 5);
+        told.store(true, Ordering::Relaxed);
+        ready(&mut world, 0.0);
+        update(&mut world);
+        assert_eq!((leaves(&world), arrived(&world)), (None, None));
+        ready(&mut world, 1.0);
+        update(&mut world);
+        assert_eq!((leaves(&world), arrived(&world)), (Some(2.0), Some(1.0)));
+
+        // Unsaid, it waits its turn; the app coming back to the screen is one.
+        send(3.0, 9);
+        update(&mut world);
+        assert_eq!(leaves(&world), Some(2.0));
+        returned(&mut world);
+        update(&mut world);
+        assert_eq!((leaves(&world), arrived(&world)), (Some(3.0), Some(2.0)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

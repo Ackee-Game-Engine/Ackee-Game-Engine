@@ -15,7 +15,8 @@
 //! SDK, and NVIDIA's `nvngx_dlss.dll` is copied beside it by `scripts/fetch-dlss.ps1`. The shim
 //! is looked for in `ACKEE_DLSS_DIR`, then the executable's directory, then (for test binaries
 //! in `target/<profile>/deps`) the profile directory. NGX looks for `nvngx_dlss.dll` beside the
-//! executable and beside the shim.
+//! executable and beside the shim. [`files`] says which of them are here, and finds an SDK that
+//! is on the computer but was never set up.
 //!
 //! # Conventions
 //!
@@ -106,6 +107,7 @@
 mod dlssg;
 #[cfg(windows)]
 mod dlssg_native;
+pub mod files;
 pub mod model;
 mod ray_reconstruction;
 #[cfg(windows)]
@@ -133,6 +135,13 @@ pub const NVIDIA_VENDOR: u32 = 0x10DE;
 /// driver, `nvngx_dlss.dll`, Vulkan extensions) is only known once [`Dlss::new`] initialises
 /// NGX on a device.
 pub fn probe(adapter_info: &wgpu::AdapterInfo) -> Result<(), UpscaleError> {
+    probe_adapter(adapter_info)?;
+    library().map(|_| ())
+}
+
+/// The part of [`probe`] that is about the GPU and not about files: an NVIDIA GPU on a backend
+/// DLSS runs on. Where this fails, no library on the machine would make a difference.
+pub fn probe_adapter(adapter_info: &wgpu::AdapterInfo) -> Result<(), UpscaleError> {
     if adapter_info.vendor != NVIDIA_VENDOR {
         return Err(UpscaleError::Unavailable(format!(
             "DLSS needs an NVIDIA GPU; {} is vendor {:#06x}",
@@ -148,7 +157,7 @@ pub fn probe(adapter_info: &wgpu::AdapterInfo) -> Result<(), UpscaleError> {
             adapter_info.name, adapter_info.backend
         )));
     }
-    library().map(|_| ())
+    Ok(())
 }
 
 /// Loads `ackee_ngx.dll` from the usual places (see the module documentation) and returns

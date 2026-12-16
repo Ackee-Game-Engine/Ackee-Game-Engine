@@ -138,5 +138,5 @@ reason = "in-app purchases on iOS (Phase 100A25): the app's StoreKit shim hands 
 
 [[allow]]
 crate = "crates/ackee_upscale"
-extra = 3
-reason = "Apple MetalFX's Objective-C calls and wgpu-hal's Metal handles (src/metalfx.rs), each block with its safety comment"
+extra = 4
+reason = "Apple MetalFX's Objective-C calls and wgpu-hal's Metal handles (src/metalfx.rs), each block with its safety comment (3); and Windows asked which drives are fixed, so the search for the DLSS SDK never waits on a network drive (src/dlss/files.rs) (1)"

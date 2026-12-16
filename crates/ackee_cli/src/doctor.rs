@@ -14,6 +14,7 @@ use std::time::Duration;
 use ackee_launcher_core::probe::{
     self, DoctorReport, Finding, Status, version_at_least, version_numbers,
 };
+use ackee_upscale::dlss::files::{self, Installed, Sdk};
 
 use crate::paths;
 
@@ -496,24 +497,78 @@ fn agility() -> Finding {
     }
 }
 
+/// DLSS's files: set up beside `ackee`, or NVIDIA's SDK somewhere on this computer and the
+/// command that sets it up, or neither. The computer is only searched when DLSS is not set up.
 fn dlss() -> Finding {
-    match paths::dlss_libraries() {
-        Some(libraries) => finding(
-            "dlss",
-            "NVIDIA DLSS",
+    let installed = files::installed();
+    let sdk = if installed.is_ready() {
+        None
+    } else {
+        files::find_sdk()
+    };
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    dlss_finding(&installed, sdk.as_ref(), &beside)
+}
+
+/// [`dlss`] over what was found. `beside` is the directory `ackee` is in, where the files go.
+fn dlss_finding(installed: &Installed, sdk: Option<&Sdk>, beside: &Path) -> Finding {
+    let report =
+        |status, detail: String, fix: &str| finding("dlss", "NVIDIA DLSS", status, detail, fix);
+    if installed.is_ready() {
+        return report(
             Status::Ok,
-            format!("{} libraries are here", libraries.len()),
+            format!("set up, with {}", installed.features().join(", ")),
             "",
-        ),
-        None => finding(
-            "dlss",
-            "NVIDIA DLSS",
-            Status::Warning,
-            "not here: games upscale with FSR, which every GPU runs",
-            "download NVIDIA's DLSS SDK, build `ackee_ngx` against it and run \
-             scripts/fetch-dlss.ps1 (see the upscaling chapter of the book)",
-        ),
+        );
     }
+    const WITHOUT: &str = "games upscale with FSR, which every GPU runs";
+    let Some(sdk) = sdk else {
+        return report(
+            Status::Warning,
+            format!("not set up, and NVIDIA's DLSS SDK was not found on this computer: {WITHOUT}"),
+            "download NVIDIA's DLSS SDK (https://github.com/NVIDIA/DLSS), set DLSS_SDK to its \
+             folder and run `ackee doctor` again for the command that sets it up",
+        );
+    };
+    let root = sdk.root.display();
+    if !sdk.complete {
+        return report(
+            Status::Warning,
+            format!("NVIDIA's DLSS SDK is at {root}, without its libraries: {WITHOUT}"),
+            &format!("run `git lfs pull` in {root}, then `ackee doctor` again"),
+        );
+    }
+    let mut steps = vec![format!("$env:DLSS_SDK = {}", quoted(&sdk.root))];
+    // A shim that is there and does not load (a stub, built without the SDK) is built again.
+    if installed.shim.is_err() {
+        let release = beside.file_name().is_some_and(|name| name == "release");
+        steps.push(format!(
+            "cargo build -p ackee_ngx{}",
+            if release { " --release" } else { "" }
+        ));
+    }
+    if installed.super_resolution.is_none() {
+        steps.push(format!(
+            "pwsh scripts/fetch-dlss.ps1 -Destination {}",
+            quoted(beside)
+        ));
+    }
+    report(
+        Status::Warning,
+        format!("NVIDIA's DLSS SDK is at {root}, not set up for Ackee yet: {WITHOUT}"),
+        &format!(
+            "in PowerShell, in the engine's checkout: {}",
+            steps.join("; ")
+        ),
+    )
+}
+
+/// A path as PowerShell takes it literally, whatever is in it.
+fn quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "''"))
 }
 
 fn steam() -> Finding {
@@ -699,6 +754,62 @@ mod tests {
                   /dev/sda1 100000000 40000000 60000000 40% /\n";
         assert_eq!(df_free(df), Some(60_000_000 * 1024));
         assert_eq!(df_free("Filesystem\n"), None);
+    }
+
+    /// What the doctor says of DLSS follows what is on the machine, down to a command with the
+    /// SDK's own path in it and only the steps that are left.
+    #[test]
+    fn dlss_is_reported_by_what_was_found() {
+        let shim = || Ok(PathBuf::from("ackee_ngx.dll"));
+        let installed = |shim, super_resolution: Option<&str>| Installed {
+            shim,
+            super_resolution: super_resolution.map(PathBuf::from),
+            ray_reconstruction: None,
+            frame_generation: None,
+        };
+        let absent = || Err(ackee_upscale::UpscaleError::Unavailable("none".into()));
+        let sdk = |complete| Sdk {
+            root: PathBuf::from("D:/Ada's SDKs/dlss"),
+            complete,
+        };
+        let debug = Path::new("target/debug");
+
+        let ready = dlss_finding(&installed(shim(), Some("nvngx_dlss.dll")), None, debug);
+        assert_eq!(ready.status, Status::Ok);
+        assert!(ready.detail.contains("Super Resolution"), "{ready:?}");
+
+        let nothing = dlss_finding(&installed(absent(), None), None, debug);
+        assert_eq!(nothing.status, Status::Warning);
+        assert!(nothing.detail.contains("not found"), "{nothing:?}");
+        assert!(
+            nothing.fix.contains("github.com/NVIDIA/DLSS"),
+            "{nothing:?}"
+        );
+
+        let found = dlss_finding(&installed(absent(), None), Some(&sdk(true)), debug);
+        assert_eq!(found.status, Status::Warning);
+        assert!(found.detail.contains("D:/Ada's SDKs/dlss"), "{found:?}");
+        assert!(
+            found.fix.ends_with(
+                "$env:DLSS_SDK = 'D:/Ada''s SDKs/dlss'; cargo build -p ackee_ngx; \
+                 pwsh scripts/fetch-dlss.ps1 -Destination 'target/debug'"
+            ),
+            "{found:?}"
+        );
+
+        let release = Path::new("target/release");
+        let half = dlss_finding(
+            &installed(absent(), Some("nvngx_dlss.dll")),
+            Some(&sdk(true)),
+            release,
+        );
+        assert!(half.fix.ends_with("ackee_ngx --release"), "{half:?}");
+        let half = dlss_finding(&installed(shim(), None), Some(&sdk(true)), debug);
+        assert!(!half.fix.contains("cargo build"), "{half:?}");
+        assert!(half.fix.contains("fetch-dlss.ps1"), "{half:?}");
+
+        let pointers = dlss_finding(&installed(absent(), None), Some(&sdk(false)), debug);
+        assert!(pointers.fix.contains("git lfs pull"), "{pointers:?}");
     }
 
     #[test]

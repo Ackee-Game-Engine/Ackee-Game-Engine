@@ -61,6 +61,8 @@ pub(crate) struct Entities {
     meta: Vec<EntityMeta>,
     free: Vec<u32>,
     len: usize,
+    /// How many entities have ever been freed.
+    freed: u64,
 }
 
 impl Entities {
@@ -88,6 +90,7 @@ impl Entities {
         meta.location = None;
         meta.generation = meta.generation.wrapping_add(1);
         self.len -= 1;
+        self.freed += 1;
         // Retire the slot rather than let its generation wrap back to a used value.
         if meta.generation != 0 {
             self.free.push(entity.index);
@@ -111,5 +114,9 @@ impl Entities {
 
     pub(crate) fn len(&self) -> usize {
         self.len
+    }
+
+    pub(crate) fn freed(&self) -> u64 {
+        self.freed
     }
 }

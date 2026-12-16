@@ -47,14 +47,14 @@ use std::time::Duration;
 
 use ackee_core::FixedTimestep;
 use ackee_core::math::{Quat, Vec3};
-use ackee_ecs::{Component, Entity, World};
+use ackee_ecs::{Added, Changed, Component, Entity, With, World};
 use ackee_scene::Transform;
 pub use ackee_scene::format::{
     AxisLocks, AxisMode, BodyKind, CharacterControllerDesc, ColliderDesc, CombineRule,
     DEFAULT_LAYER, JointAxisDesc, JointDesc, JointKind, JointMotorDesc, JointSolver,
     MotorModelDesc, PhysicsMaterialDesc, RigidBodyDesc, ShapeDesc,
 };
-use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
+use ackee_scene::hierarchy::{Parent, children, set_world_transform, world_transform};
 pub use bones::{BoneBodyDesc, BoneId, BoneJointDesc, BoneJointId};
 pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
 pub use decomposition::{DecompositionSettings, convex_decomposition};
@@ -373,7 +373,18 @@ struct AttachedRecord {
     synced: Transform,
 }
 
+/// What the world had come to when [`Physics::sync`] last ran.
+#[derive(Debug, Clone, Copy)]
+struct Synced {
+    /// The world's change tick: a component added or changed before it has been seen.
+    tick: u64,
+    /// [`World::despawn_count`]: if it still is, no entity has gone.
+    despawned: u64,
+}
+
 /// The physics simulation. Store it as a world resource.
+///
+/// It follows one world: call [`Physics::clear`] before stepping another with it.
 pub struct Physics {
     world: PhysicsWorld,
     records: HashMap<Entity, BodyRecord>,
@@ -409,9 +420,16 @@ pub struct Physics {
     rewound: Vec<(Entity, Vec3, Quat)>,
     /// Terrain tile colliders by terrain entity and tile.
     terrain_tiles: HashMap<(Entity, (u32, u32)), terrain::TerrainTileRecord>,
-    /// The world's change tick at the last [`Physics::sync`]: only bodies under a transform
-    /// changed since then can have been teleported. `None` checks every body.
-    synced_tick: Option<u64>,
+    /// Colliders a sync found but could not take in: waiting for a mesh, a transform or their
+    /// owner's body. Each sync tries them again.
+    waiting: HashSet<Entity>,
+    /// What [`Physics::sync`] last saw of the world, so the next one looks only at what has
+    /// changed since. `None` looks at everything.
+    synced: Option<Synced>,
+    /// The entities whose body is not fixed: the ones a step can move.
+    movable: HashSet<Entity>,
+    /// Bodies given a force or a torque since the last step, which acts for that step only.
+    pushed: Vec<RigidBodyHandle>,
     /// Characters standing on a kinematic body after their last move, with where that body
     /// was then (Phase 39d): the next move carries them as far as it has moved since.
     platforms: HashMap<Entity, (Entity, Transform)>,
@@ -479,6 +497,7 @@ pub struct PhysicsSnapshot {
     /// rewind on a lift must carry the character from where the lift was then.
     platforms: HashMap<Entity, (Entity, Transform)>,
     water_time: f64,
+    pushed: Vec<RigidBodyHandle>,
 }
 
 impl std::fmt::Debug for PhysicsSnapshot {
@@ -517,7 +536,10 @@ impl Physics {
             bone_by_collider: HashMap::new(),
             rewound: Vec::new(),
             terrain_tiles: HashMap::new(),
-            synced_tick: None,
+            waiting: HashSet::new(),
+            synced: None,
+            movable: HashSet::new(),
+            pushed: Vec::new(),
             platforms: HashMap::new(),
             vehicles: HashMap::new(),
             water: floating::WaterState::default(),
@@ -705,6 +727,11 @@ impl Physics {
         // what floats (Phase 52f).
         self.update_vehicles(self.world.integration_parameters.dt);
         self.update_floats(self.world.integration_parameters.dt);
+        // All the solver for fast bodies keeps is a list of the fixed colliders they can hit. It
+        // makes the list again in a step that follows a change, but only if something is fast in
+        // that very step; otherwise the change is forgotten, and the next fast body meets a wall
+        // that has gone (a panic) or misses a new one. So it starts each step without a list.
+        self.world.ccd_solver = CCDSolver::new();
         let (collision_send, collision_recv) = std::sync::mpsc::channel();
         let (force_send, force_recv) = std::sync::mpsc::channel();
         let collector = ChannelEventCollector::new(collision_send, force_send);
@@ -786,19 +813,17 @@ impl Physics {
         }
         self.above = above;
         self.break_joints();
-        // Forces and torques added by gameplay act for one step.
-        for (_, body) in self.world.bodies.iter_mut() {
-            if body.user_force() != Vec3::ZERO {
+        // Forces and torques added by gameplay act for one step. Only the bodies given one are
+        // touched: rapier works through every body it has handed out mutably again in the next
+        // step, which in a level of thousands of fixed colliders was half of what a step cost.
+        for handle in self.pushed.drain(..) {
+            if let Some(body) = self.world.bodies.get_mut(handle) {
                 body.reset_forces(false);
-            }
-            if body.user_torque() != Vec3::ZERO {
                 body.reset_torques(false);
             }
         }
     }
 
-    /// Creates rapier objects for new physics entities, removes those of despawned
-    /// entities, and applies transforms changed by gameplay code.
     /// Moves the whole simulation by `-delta` (Phase 55c): a floating origin's rebase. Every
     /// body (dynamic, fixed, kinematic, ragdoll bones, the world-joint anchor) and every free
     /// collider (terrain tiles) is placed `delta` nearer the origin, velocities untouched, and
@@ -834,7 +859,33 @@ impl Physics {
         self.water.shift_origin(delta);
     }
 
+    /// Creates rapier objects for new physics entities, removes those of despawned
+    /// entities, and applies transforms changed by gameplay code.
+    ///
+    /// A step does this, and so does every character move. It costs by what has changed since
+    /// the last one, not by how many colliders the level has: in a level, nearly all of them
+    /// are fixed and stay as they were put.
     pub fn sync(&mut self, world: &mut World) {
+        // (A tick ahead of the world's is another world's: everything is looked at then.)
+        let last = self
+            .synced
+            .filter(|synced| synced.tick <= world.change_tick());
+        if last.is_none_or(|last| last.despawned != world.despawn_count()) {
+            self.remove_despawned(world);
+        }
+        self.take_in_new(world);
+        self.sync_joints(world);
+        self.follow_moved(world, last.map(|last| last.tick));
+        self.synced = Some(Synced {
+            tick: world.change_tick(),
+            despawned: world.despawn_count(),
+        });
+        self.sync_vehicles(world);
+        self.sync_floats(world);
+    }
+
+    /// Drops what belongs to entities that are gone.
+    fn remove_despawned(&mut self, world: &World) {
         let mut dead: Vec<Entity> = self
             .records
             .keys()
@@ -854,20 +905,57 @@ impl Physics {
             }
         }
         self.invalid.retain(|e| world.is_alive(*e));
+        self.waiting.retain(|e| world.is_alive(*e));
+    }
 
-        // New colliders: on their own body, or attached to the nearest ancestor with a
-        // `RigidBody`.
+    /// The entities with a collider that is not in the simulation and not invalid, in the
+    /// order a query visits them: those added since the last sync, and those it left waiting.
+    ///
+    /// The order is the order bodies are made in, and so the solver's.
+    fn not_taken_in(&self, world: &World) -> Vec<Entity> {
+        let new = |entity: &Entity| {
+            !self.records.contains_key(entity)
+                && !self.attached.contains_key(entity)
+                && !self.invalid.contains(entity)
+        };
+        let Some(last) = self
+            .synced
+            .filter(|synced| synced.tick <= world.change_tick())
+        else {
+            return world
+                .query_ref_filtered::<Entity, With<Collider>>()
+                .filter(new)
+                .collect();
+        };
+        // At or after the last sync's tick, as in `moved_since`.
+        let mut found: Vec<Entity> = world
+            .query_ref_filtered_since::<Entity, Added<Collider>>(last.tick.saturating_sub(1))
+            .filter(new)
+            .collect();
+        if !self.waiting.is_empty() {
+            found.extend(
+                self.waiting
+                    .iter()
+                    .filter(|e| world.has::<Collider>(**e) && new(e)),
+            );
+            found.sort_unstable_by_key(|e| world.query_position(*e));
+            found.dedup();
+        }
+        found
+    }
+
+    /// Makes bodies and colliders for new entities: on their own body, or attached to the
+    /// nearest ancestor with a [`RigidBody`].
+    fn take_in_new(&mut self, world: &World) {
+        let found = self.not_taken_in(world);
+        self.waiting.clear();
+        if found.is_empty() {
+            return;
+        }
         let mut own: Vec<Entity> = Vec::new();
         let mut children: Vec<(Entity, Entity)> = Vec::new();
-        for (entity, _, body) in world.query_ref::<(Entity, &Collider, Option<&RigidBody>)>() {
-            if self.records.contains_key(&entity)
-                || self.attached.contains_key(&entity)
-                || self.invalid.contains(&entity)
-            {
-                continue;
-            }
-            match body
-                .is_none()
+        for &entity in &found {
+            match (!world.has::<RigidBody>(entity))
                 .then(|| body_ancestor(world, entity))
                 .flatten()
             {
@@ -891,21 +979,35 @@ impl Physics {
         for (entity, owner) in children {
             self.attach(world, entity, owner);
         }
+        self.waiting.extend(found.into_iter().filter(|e| {
+            !self.records.contains_key(e)
+                && !self.attached.contains_key(e)
+                && !self.invalid.contains(e)
+        }));
+    }
 
-        self.sync_joints(world);
-
-        // Teleports: a world transform that differs from what physics last wrote. Only a body
-        // whose own transform or an ancestor's changed since the last sync can have moved, so
-        // the rest -- in a level, nearly every body is a fixed collider nothing moves -- are
-        // not walked up their hierarchies again.
-        // (A tick ahead of the world's is another world's: every body is checked then.)
-        let now = world.change_tick();
-        let since = self.synced_tick.replace(now).filter(|&since| since <= now);
-        let moved = since.map(|since| moved_since(world, since));
-        for (entity, record) in &mut self.records {
-            if moved.as_ref().is_some_and(|moved| !moved.contains(entity)) {
-                continue;
+    /// Moves the bodies gameplay teleported, those whose world transform differs from what
+    /// physics last wrote, and the attached colliders whose entity moved relative to its
+    /// parent. Only an entity whose own transform or an ancestor's changed since the tick
+    /// `since` can have moved, so only those are looked at; `None` looks at every one.
+    fn follow_moved(&mut self, world: &World, since: Option<u64>) {
+        let moved = match since {
+            Some(since) => moved_since(world, since),
+            None => {
+                let mut all: Vec<Entity> = self
+                    .records
+                    .keys()
+                    .chain(self.attached.keys())
+                    .copied()
+                    .collect();
+                all.sort_unstable_by_key(|e| e.to_bits());
+                all
             }
+        };
+        for entity in &moved {
+            let Some(record) = self.records.get_mut(entity) else {
+                continue;
+            };
             let Some(transform) = world_transform(world, *entity) else {
                 continue;
             };
@@ -924,8 +1026,13 @@ impl Physics {
                 }
             }
         }
-        // Attached colliders whose entity moved relative to its parent.
-        for (entity, record) in &mut self.attached {
+        if self.attached.is_empty() {
+            return;
+        }
+        for entity in &moved {
+            let Some(record) = self.attached.get_mut(entity) else {
+                continue;
+            };
             let Some(&local) = world.get::<Transform>(*entity) else {
                 continue;
             };
@@ -942,8 +1049,6 @@ impl Physics {
                 collider.set_position_wrt_parent(offset);
             }
         }
-        self.sync_vehicles(world);
-        self.sync_floats(world);
     }
 
     /// A body for `entity`, with its own collider if it has one.
@@ -1030,6 +1135,9 @@ impl Physics {
             self.fresh.push(handle);
             handle
         });
+        if !matches!((character, desc.kind), (false, BodyKind::Fixed)) {
+            self.movable.insert(entity);
+        }
         self.records.insert(
             entity,
             BodyRecord {
@@ -1194,7 +1302,15 @@ impl Physics {
             for collider in colliders {
                 self.entity_by_collider.remove(&collider);
             }
-            self.attached.retain(|_, a| a.owner != entity);
+            // A child that outlives its owner is taken in again, on its own or another body.
+            self.attached.retain(|&child, a| {
+                let goes = a.owner == entity;
+                if goes {
+                    self.waiting.insert(child);
+                }
+                !goes
+            });
+            self.movable.remove(&entity);
             self.world.remove_body(record.body);
         }
         if let Some(record) = self.attached.remove(&entity) {
@@ -1236,6 +1352,7 @@ impl Physics {
             vehicles: self.vehicles.clone(),
             platforms: self.platforms.clone(),
             water_time: self.water.time,
+            pushed: self.pushed.clone(),
         }
     }
 
@@ -1259,8 +1376,17 @@ impl Physics {
         self.world.ccd_solver = CCDSolver::new();
         self.records = s.records;
         self.attached = s.attached;
-        // The restored records' last poses are the snapshot's: check every body again.
-        self.synced_tick = None;
+        // The restored records and their last poses are the snapshot's: look at every entity
+        // again.
+        self.synced = None;
+        self.waiting.clear();
+        self.movable = self
+            .records
+            .iter()
+            .filter(|(_, r)| self.world.bodies.get(r.body).is_some_and(|b| !b.is_fixed()))
+            .map(|(&entity, _)| entity)
+            .collect();
+        self.pushed = s.pushed;
         self.entity_by_collider = s.entity_by_collider;
         self.joints = s.joints;
         self.world_anchor = s.world_anchor;
@@ -1345,6 +1471,9 @@ impl Physics {
         for entity in self.bone_entities() {
             self.remove_bones(entity);
         }
+        self.waiting.clear();
+        self.synced = None;
+        self.pushed.clear();
         self.vehicles.clear();
         self.platforms.clear();
         self.fresh.clear();
@@ -1359,12 +1488,10 @@ impl Physics {
         // Parents before children: a child body's local transform is taken relative to its
         // parent's pose, so the parent must already be in place. Fixed bodies never move, so
         // only the others are ordered (and written).
-        let bodies = &self.world.bodies;
         let mut order: Vec<(usize, Entity)> = self
-            .records
+            .movable
             .iter()
-            .filter(|(_, record)| bodies.get(record.body).is_some_and(|body| !body.is_fixed()))
-            .map(|(&entity, _)| {
+            .map(|&entity| {
                 let mut depth = 0;
                 let mut current = entity;
                 while let Some(parent) = world.get::<Parent>(current) {
@@ -1439,6 +1566,7 @@ impl Physics {
     /// A force (N) acting through the body's center of mass during the next fixed step. Add
     /// it every fixed step for a continuous push.
     pub fn add_force(&mut self, entity: Entity, force: Vec3) -> bool {
+        self.pushed.extend(self.body_handle(entity));
         self.body_mut(entity)
             .map(|b| {
                 b.add_force(force, true);
@@ -1449,6 +1577,7 @@ impl Physics {
 
     /// A force (N) at a world-space point during the next fixed step.
     pub fn add_force_at_point(&mut self, entity: Entity, force: Vec3, point: Vec3) -> bool {
+        self.pushed.extend(self.body_handle(entity));
         self.body_mut(entity)
             .map(|b| {
                 b.add_force_at_point(force, point, true);
@@ -1459,6 +1588,7 @@ impl Physics {
 
     /// A torque (N·m) during the next fixed step.
     pub fn add_torque(&mut self, entity: Entity, torque: Vec3) -> bool {
+        self.pushed.extend(self.body_handle(entity));
         self.body_mut(entity)
             .map(|b| {
                 b.add_torque(torque, true);
@@ -1488,7 +1618,19 @@ impl Physics {
             BodyKind::Fixed => RigidBodyType::Fixed,
             BodyKind::Kinematic => RigidBodyType::KinematicPositionBased,
         };
-        self.body_mut(entity)
+        let Some(handle) = self.body_handle(entity) else {
+            return false;
+        };
+        // An attached collider's body is its owner's.
+        let owner = self.body_entity(entity).unwrap_or(entity);
+        if kind == BodyKind::Fixed {
+            self.movable.remove(&owner);
+        } else {
+            self.movable.insert(owner);
+        }
+        self.world
+            .bodies
+            .get_mut(handle)
             .map(|b| b.set_body_type(body_type, true))
             .is_some()
     }
@@ -2110,18 +2252,30 @@ fn on_layers(mask: LayerMask) -> impl Fn(ColliderHandle, &rapier3d::geometry::Co
 ///
 /// At or after, not after: without a schedule to advance the tick, a change made in the same
 /// tick as the last sync would otherwise go unseen. That only ever checks a body too many.
-fn moved_since(world: &World, since: u64) -> HashSet<Entity> {
+///
+/// In the order the changes are found, which the world decides: an entity can come up twice.
+fn moved_since(world: &World, since: u64) -> Vec<Entity> {
     let after = since.saturating_sub(1);
-    let roots: Vec<Entity> = world
-        .query_ref_filtered_since::<Entity, ackee_ecs::Changed<Transform>>(after)
-        .chain(world.query_ref_filtered_since::<Entity, ackee_ecs::Changed<Parent>>(after))
-        .collect();
-    let mut moved = HashSet::with_capacity(roots.len());
-    for root in roots {
-        if moved.contains(&root) {
-            continue;
+    let mut moved = Vec::new();
+    // The entities with children that were walked already, so a chain that moved as a whole is
+    // not walked again from each of its links.
+    let mut walked = HashSet::new();
+    let mut stack = Vec::new();
+    for root in world
+        .query_ref_filtered_since::<Entity, Changed<Transform>>(after)
+        .chain(world.query_ref_filtered_since::<Entity, Changed<Parent>>(after))
+    {
+        stack.push(root);
+        while let Some(entity) = stack.pop() {
+            let below = children(world, entity);
+            if !below.is_empty() {
+                if !walked.insert(entity) {
+                    continue;
+                }
+                stack.extend(below.iter().rev().filter(|e| world.is_alive(**e)));
+            }
+            moved.push(entity);
         }
-        moved.extend(ackee_scene::hierarchy::with_descendants(world, root));
     }
     moved
 }

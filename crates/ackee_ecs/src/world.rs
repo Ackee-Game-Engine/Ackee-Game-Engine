@@ -356,6 +356,21 @@ impl World {
         self.entities.location(entity).is_some()
     }
 
+    /// How many entities this world has ever despawned. It only grows, so code that keeps
+    /// something per entity can tell that none has gone since it last looked without asking
+    /// after each one.
+    pub fn despawn_count(&self) -> u64 {
+        self.entities.freed()
+    }
+
+    /// Where the entity comes in the order queries visit entities, or `None` if it isn't
+    /// alive: sorting by it puts entities gathered some other way in the order a query would
+    /// have given them. Adding or removing components, and despawning, change it.
+    pub fn query_position(&self, entity: Entity) -> Option<(usize, usize)> {
+        let location = self.entities.location(entity)?;
+        Some((location.archetype.index(), location.row))
+    }
+
     /// Spawns an entity with no components.
     pub fn spawn(&mut self) -> Entity {
         self.spawn_bundle(())

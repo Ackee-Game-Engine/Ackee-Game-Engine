@@ -451,13 +451,11 @@ impl Physics {
             ));
         }
         // Not taken in yet: what the next sync will add.
-        for (entity, collider) in world.query_ref::<(Entity, &Collider)>() {
-            let c = &collider.0;
-            if c.sensor
-                || self.records.contains_key(&entity)
-                || self.attached.contains_key(&entity)
-                || self.invalid.contains(&entity)
-            {
+        for entity in self.not_taken_in(world) {
+            let Some(Collider(c)) = world.get::<Collider>(entity) else {
+                continue;
+            };
+            if c.sensor {
                 continue;
             }
             let Some(transform) = world_transform(world, entity) else {

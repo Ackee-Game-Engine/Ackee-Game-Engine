@@ -258,6 +258,10 @@ the Apple half of Phase 100 (100A) record it.
   another. Gameplay reads and writes them as before; an older file is split on the first start.
 - Spawning a prefab parses its files once and keeps them until they change on the disk or a
   pack is mounted, where every spawn parsed them again; hot reload still sees every edit.
+- Fixed colliders that stay where they are cost next to nothing in a physics step or a character
+  move, which both looked at every collider in the level before: with 10,000 of them a step
+  went from 0.68 ms to 0.06 and a character's move from 0.33 ms to 0.01. Simulations are the
+  same to the bit.
 
 ### Fixed
 

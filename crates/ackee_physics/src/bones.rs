@@ -314,6 +314,7 @@ impl Physics {
 
     /// A torque (N·m) during the next step.
     pub fn add_bone_torque(&mut self, id: BoneId, torque: Vec3) -> bool {
+        self.pushed.push(id.0);
         self.bone_body_mut(id)
             .map(|b| b.add_torque(torque, true))
             .is_some()
@@ -321,6 +322,7 @@ impl Physics {
 
     /// A force (N) through the center of mass during the next step.
     pub fn add_bone_force(&mut self, id: BoneId, force: Vec3) -> bool {
+        self.pushed.push(id.0);
         self.bone_body_mut(id)
             .map(|b| b.add_force(force, true))
             .is_some()

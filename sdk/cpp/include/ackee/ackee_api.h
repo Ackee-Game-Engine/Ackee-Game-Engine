@@ -531,6 +531,29 @@
 // [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 #define ACKEE_TERRAIN_TREES_MINOR 57
 
+// The first minor version with joining a server, hosting and leaving from gameplay
+// ([`AckeeApi::net_connect`] to [`AckeeApi::net_token_issue`], ADR 0158). Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_NET_JOIN_MINOR 57
+
+// [`AckeeApi::net_state`]: this machine is on its own.
+#define ACKEE_NET_STATE_OFFLINE 0
+
+// Looking a server up, reaching it, or waiting for its welcome.
+#define ACKEE_NET_STATE_CONNECTING 1
+
+// Let in, and loading the scene the server is in.
+#define ACKEE_NET_STATE_TRAVELLING 2
+
+// In the server's game.
+#define ACKEE_NET_STATE_JOINED 3
+
+// Cut off from the server and trying to get back.
+#define ACKEE_NET_STATE_RECONNECTING 4
+
+// Serving others.
+#define ACKEE_NET_STATE_HOSTING 5
+
 // [`AckeeApi::web_poll`]: still being asked for.
 #define ACKEE_WEB_PENDING 0
 
@@ -5900,6 +5923,38 @@ typedef struct {
     // networked game: read from 0 until it answers false. One felled during the fixed steps is
     // there for the same frame's update.
     bool (*terrain_tree_felled)(void *host, uint32_t index, AckeeTerrainTree *out);
+    // Joins the server at `address` (`host`, `host:port` or `[ipv6]:port`; the project's
+    // `[net]` port where none is named), with a connect token (`ackt1_...`) or null for none.
+    // The session starts at the end of the frame, and whatever scene this machine is in, it is
+    // taken to the server's. `net_state` says how it goes and `net_refusal` why it did not.
+    // False, starting nothing, for an address or a token that is not one, and on a server.
+    // Refused in a parallel tick, as the four calls after it are.
+    bool (*net_connect)(void *host,
+                        const char *address,
+                        size_t address_length,
+                        const char *token,
+                        size_t token_length);
+    // Leaves the server, or stops hosting, at the end of the frame, before a scene asked for in
+    // the same frame is loaded. The world stays as it is and is this machine's own. Whether
+    // there was anything to leave.
+    bool (*net_disconnect)(void *host);
+    // Hosts the scene this machine is in on UDP `port` (0 for the project's) and plays in it,
+    // from the end of the frame. Players need a connect token (`net_token_issue`, or a
+    // backend's), unless `open` lets in anyone who can reach the port. False, starting nothing,
+    // in a session and for a port that is not one; a port that cannot be had is in
+    // `net_refusal`.
+    bool (*net_listen)(void *host, uint32_t port, bool open);
+    // Where this machine stands with a server (`ACKEE_NET_STATE_*`).
+    uint32_t (*net_state)(void *host);
+    // A connect token for player `subject` (any number the game knows players by) to join the
+    // server this machine runs, good for one connection within `seconds`, written as
+    // [`AckeeApi::input_text`] writes, the full length returned; 0 without a server, and on one
+    // that takes no tokens.
+    size_t (*net_token_issue)(void *host,
+                              uint64_t subject,
+                              uint32_t seconds,
+                              char *out,
+                              size_t capacity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

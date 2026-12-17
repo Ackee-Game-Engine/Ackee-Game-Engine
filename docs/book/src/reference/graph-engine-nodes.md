@@ -696,11 +696,16 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.anti_cheat_violation` (pure) |  | `Result`: string | `net_anti_cheat_violation` |
 | `native.host_migration` (pure) |  | `Result`: bool | `net_host_migration` |
 | `native.local_client` (pure) |  | `Result`: u32 | `net_local_client` |
+| `native.net_connect` | `address`: string, `token`: string | `Result`: bool | `net_connect` |
+| `native.net_disconnect` |  | `Result`: bool | `net_disconnect` |
+| `native.net_listen` | `port`: i32, `open`: bool | `Result`: bool | `net_listen` |
 | `native.net_mode` (pure) |  | `Result`: i32 | `net_mode` |
 | `native.net_owner` (pure) | `entity`: entity | `Result`: u32 | `net_owner` |
 | `native.net_reconnecting` (pure) |  | `Result`: bool | `net_reconnecting` |
 | `native.net_refusal` (pure) |  | `Result`: string | `net_refusal` |
 | `native.net_spawn` | `prefab`: asset, `position`: vec3, `owner`: u32 | `Result`: entity | `net_spawn` |
+| `native.net_state` (pure) |  | `Result`: i32 | `net_state` |
+| `native.net_token_issue` | `subject`: i32, `seconds`: i32 | `Result`: string | `net_token_issue` |
 | `native.set_host_migration` | `on`: bool | `Result`: bool | `net_set_host_migration` |
 | `native.set_net_owner` | `entity`: entity, `owner`: u32 |  | `net_set_owner` |
 | `native.set_spectator` | `client`: u32, `on`: bool | `Result`: bool | `net_set_spectator` |

@@ -1072,4 +1072,11 @@ ackee_abi_core::abi_table! {
         host => crate::api_terrain_trees::terrain_fell_trees;
     terrain_tree_felled(index: u32, out: OptOut<AckeeTerrainTree>) -> bool = false; parallel =>
         crate::api_terrain_trees::terrain_tree_felled;
+    net_connect(address: Str, token: OptStr) -> bool = false; host =>
+        crate::api_joining::net_connect;
+    net_disconnect() -> bool = false; host => crate::api_joining::net_disconnect;
+    net_listen(port: u32, open: bool) -> bool = false; host => crate::api_joining::net_listen;
+    net_state() -> u32 = ACKEE_NET_STATE_OFFLINE; host => crate::api_joining::net_state;
+    net_token_issue(subject: u64, seconds: u32, out: TextOut) -> usize = 0; host =>
+        crate::api_joining::net_token_issue;
 }

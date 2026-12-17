@@ -255,6 +255,9 @@ pub(super) struct ClientTravel {
     /// The world is in the level it started in, as the server's world was: if the server is
     /// there, it need not be loaded again.
     pub(super) fresh: bool,
+    /// Gameplay started the session, and has the machine back when it ends (the `joining`
+    /// module).
+    pub(super) by_gameplay: bool,
 }
 
 impl ClientTravel {
@@ -277,6 +280,22 @@ impl ClientSession {
     /// is in, and gameplay of the scene before draws the loading screen.
     pub fn travelling(&self) -> bool {
         self.travel.going.is_some()
+    }
+
+    /// Whether this client is in the server's scene, as far as it knows: in one it was taken to,
+    /// or in the level it was started in.
+    pub fn arrived(&self) -> bool {
+        self.travel.going.is_none() && (self.travel.here.is_some() || !self.session.follows())
+    }
+
+    /// Gameplay asked for this session, out of a scene it has been playing in.
+    pub(super) fn joined_by_gameplay(&mut self) {
+        self.travel.by_gameplay = true;
+        self.travel.fresh = false;
+    }
+
+    pub(super) fn started_by_gameplay(&self) -> bool {
+        self.travel.by_gameplay
     }
 
     /// How many scenes the server had been in when this client arrived in the last one.

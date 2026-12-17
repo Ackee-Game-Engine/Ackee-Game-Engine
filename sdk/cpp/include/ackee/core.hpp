@@ -227,6 +227,22 @@ struct TerrainLayer {
     std::string name;
 };
 
+/// Where this machine stands with a server (`net_state`, ABI 1.57).
+enum class NetState : std::uint32_t {
+    /// On its own.
+    Offline = ACKEE_NET_STATE_OFFLINE,
+    /// Looking a server up, reaching it, or waiting for its welcome.
+    Connecting = ACKEE_NET_STATE_CONNECTING,
+    /// Let in, and loading the scene the server is in.
+    Travelling = ACKEE_NET_STATE_TRAVELLING,
+    /// In the server's game.
+    Joined = ACKEE_NET_STATE_JOINED,
+    /// Cut off from the server and trying to get back.
+    Reconnecting = ACKEE_NET_STATE_RECONNECTING,
+    /// Serving others.
+    Hosting = ACKEE_NET_STATE_HOSTING,
+};
+
 /// A painted tree of a terrain (ABI 1.57).
 struct TerrainTree {
     /// The terrain entity it is painted on.
@@ -8348,6 +8364,56 @@ protected:
             felled.push_back(TerrainTree::from_raw(out));
         }
         return felled;
+    }
+
+    // ----- ABI 1.57: joining, hosting and leaving (ADR 0158) ---------------------------------
+
+    /// Whether gameplay can join a server by itself (ABI 1.57).
+    [[nodiscard]] bool has_net_join() const { return api().abi_minor >= ACKEE_NET_JOIN_MINOR; }
+    /// Joins the server at `address`: `host`, `host:port` or `[ipv6]:port`, with the project's
+    /// `[net]` port where none is named. `token` is the connect token a host or a backend gave this
+    /// player (`ackt1_...`), which every server takes but an open one. The session starts at the end
+    /// of the frame and takes this machine to the server's scene. False, starting nothing, for an
+    /// address or a token that is not one, on a server, and on an engine older than 1.57.
+    bool net_connect(std::string_view address, std::optional<std::string_view> token = std::nullopt) {
+        if (!has_net_join()) {
+            return false;
+        }
+        return api().net_connect(context().host, address.data(), address.size(), token ? token->data() : nullptr,
+                                 token ? token->size() : 0);
+    }
+    /// Leaves the server, or stops hosting, at the end of the frame, before a scene asked for in
+    /// the same frame is loaded. The world stays as it is and is this machine's own. Whether there
+    /// was anything to leave.
+    bool net_disconnect() { return has_net_join() && api().net_disconnect(context().host); }
+    /// Hosts the scene this machine is in on UDP `port` (0 for the project's `[net]` port) and plays
+    /// in it, from the end of the frame. Players need a connect token (`net_issue_token`, or a
+    /// backend's), unless `open` lets in anyone who can reach the port, which is for a game among
+    /// friends on one network and is said so in the log. False, starting nothing, in a session and
+    /// on an engine older than 1.57; a port that cannot be had is in `net_refusal`.
+    bool net_listen(std::uint16_t port, bool open) {
+        return has_net_join() && api().net_listen(context().host, port, open);
+    }
+    /// Where this machine stands with a server; `Offline` on an engine older than 1.57.
+    [[nodiscard]] NetState net_state() const {
+        return has_net_join() ? static_cast<NetState>(api().net_state(context().host)) : NetState::Offline;
+    }
+    /// A connect token for player `subject` (any number the game knows players by) to join the
+    /// server this machine runs: good for one connection within `seconds`, as text to send them.
+    /// Nothing without a server, and on an open one, which needs none.
+    std::optional<std::string> net_issue_token(std::uint64_t subject, std::uint32_t seconds) {
+        if (!has_net_join()) {
+            return std::nullopt;
+        }
+        std::string token(128, '\0');
+        std::size_t length = api().net_token_issue(context().host, subject, seconds, token.data(), token.size());
+        if (length > token.size()) {
+            token.resize(length);
+            length = std::min(length,
+                              api().net_token_issue(context().host, subject, seconds, token.data(), token.size()));
+        }
+        token.resize(length);
+        return token.empty() ? std::nullopt : std::optional<std::string>{std::move(token)};
     }
 
     // ----- ABI 1.7: networking ------------------------------------------------------------

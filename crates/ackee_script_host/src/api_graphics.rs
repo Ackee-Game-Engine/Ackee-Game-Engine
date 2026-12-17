@@ -721,7 +721,8 @@ pub(crate) fn setting_set(_: &mut HostState, world: &mut World, name: &str, valu
 /// Whether the world's scene is the server's to change (ADR 0157): on a networked client in a
 /// game. Loading another would leave it in a world its server knows nothing of.
 fn scene_is_the_servers(world: &World) -> bool {
-    let held = world.resource::<ackee_net::LocalClient>().is_some();
+    let held =
+        world.resource::<ackee_net::LocalClient>().is_some() && !crate::api_scenes::leaving(world);
     if held {
         ackee_core::log::warn!(
             "a networked client goes where its server goes; its own load is ignored"

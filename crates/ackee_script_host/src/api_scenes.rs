@@ -12,10 +12,20 @@ use ackee_script_api::*;
 
 /// Whether this machine decides which scenes are in the world: not a networked client, whose
 /// scenes are the server's (`ackee_engine::netplay`).
+/// One that has asked to leave its server this frame decides again: it leaves before the scene it
+/// asks for loads.
 fn decides(world: &ackee_ecs::World) -> bool {
+    leaving(world)
+        || world
+            .resource::<ackee_net::NetRole>()
+            .is_none_or(|role| role.has_authority())
+}
+
+/// Whether gameplay asked to leave the session this frame (ABI 1.57).
+pub(crate) fn leaving(world: &ackee_ecs::World) -> bool {
     world
-        .resource::<ackee_net::NetRole>()
-        .is_none_or(|role| role.has_authority())
+        .resource::<ackee_net::NetRequest>()
+        .is_some_and(ackee_net::NetRequest::leaves)
 }
 
 pub(crate) fn scene_add(_: &mut HostState, world: &mut World, path: &str) -> u32 {

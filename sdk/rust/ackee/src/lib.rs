@@ -83,6 +83,7 @@ mod game_rules;
 mod gameplay;
 mod hierarchy;
 mod instruments;
+mod joining;
 mod key;
 mod latency;
 pub mod layout;
@@ -164,6 +165,7 @@ pub use game_rules::{
 pub use gameplay::{InputBinding, SmartSlot, TableCell, Wheel};
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use instruments::{CvarDef, CvarKind};
+pub use joining::NetState;
 pub use key::Key;
 pub use latency::{DriverLatency, LatencyReport, LatencyTechnology, LowLatencyMode};
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};

@@ -15,7 +15,7 @@ use ackee_script_api::*;
 use crate::api::HostState;
 use crate::{ScriptHost, from_abi_entity};
 
-fn connection(state: &HostState) -> Option<&dyn crate::ConnectionApi> {
+pub(crate) fn connection(state: &HostState) -> Option<&dyn crate::ConnectionApi> {
     state.script_host().and_then(ScriptHost::connection_api)
 }
 

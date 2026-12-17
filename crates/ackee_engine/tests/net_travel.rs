@@ -12,12 +12,12 @@ use std::time::Duration;
 use ackee_engine::Simulation;
 use ackee_engine::game::{GameAssets, GamePlugin};
 use ackee_engine::net::{
-    Channel, ClientState, LoopbackHub, NetConfig, NetId, NetRole, NetworkConditions, Owner, PeerId,
-    Replicated, wire,
+    Channel, ClientState, LoopbackHub, NetConfig, NetId, NetRequest, NetRole, NetworkConditions,
+    Owner, PeerId, Replicated, wire,
 };
 use ackee_engine::netplay::{
-    ClientSession, NetRefusal, NetSecurity, ServerSession, host_udp, join_udp, start_client,
-    start_server,
+    ClientSession, NetRefusal, NetSecurity, NetState, ServerSession, host_udp, issue_token,
+    join_udp, net_state, start_client, start_server,
 };
 use ackee_engine::prelude::*;
 use ackee_engine::reflect::PropertyValue;
@@ -483,4 +483,130 @@ fn a_client_loads_no_path_from_outside_its_assets() {
         assert_eq!(refusal(&client), format!("this game has no scene `{path}`"));
         assert!(find(&client, "Crate").is_some(), "where it was");
     }
+}
+
+/// What a menu does (ADR 0158): an address that nobody answers at is said so and leaves the
+/// machine its own; a host that takes tokens refuses who has none and lets in who has one, and
+/// takes it to its scene; and leaving gives the machine back, to load its menu in the same frame.
+#[test]
+fn gameplay_joins_hosts_and_leaves() {
+    let dir = assets("join", 9000);
+    let ask = |game: &mut Simulation, request: NetRequest| {
+        game.world_mut().insert_resource(request);
+        game.step().unwrap();
+    };
+    let connect = |port: u16, token: Option<String>| NetRequest::Connect {
+        address: format!("127.0.0.1:{port}"),
+        token,
+    };
+    let wait =
+        |games: &mut [&mut Simulation], what: &str, done: &dyn Fn(&[&mut Simulation]) -> bool| {
+            for _ in 0..1500 {
+                step(games, 1);
+                if done(games) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            panic!("{what}: {:?}", net_state(games[games.len() - 1].world()));
+        };
+    let state = |game: &Simulation| net_state(game.world());
+
+    let mut host = game(&dir, "maps/field.ron");
+    assert_eq!(state(&host), NetState::Offline);
+    let free = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    ask(&mut host, NetRequest::Listen { port, open: false });
+    assert_eq!(state(&host), NetState::Offline, "the port is taken");
+    assert!(
+        refusal(&host).contains("cannot listen"),
+        "{}",
+        refusal(&host)
+    );
+    drop(free);
+    ask(&mut host, NetRequest::Listen { port, open: false });
+    assert_eq!(state(&host), NetState::Hosting);
+    let session = host.world().resource::<ServerSession>().unwrap();
+    assert!(
+        session.session.admission().is_secure(),
+        "tokens, unless it is open"
+    );
+
+    let mut player = game(&dir, "menu.ron");
+    ask(&mut player, connect(port, None));
+    assert_eq!(state(&player), NetState::Connecting);
+    wait(&mut [&mut host, &mut player], "turned away", &|g| {
+        net_state(g[1].world()) == NetState::Offline
+    });
+    assert!(
+        refusal(&player).contains("connect token"),
+        "{}",
+        refusal(&player)
+    );
+    assert_eq!(
+        player.world().resource::<NetRole>(),
+        Some(&NetRole::Standalone)
+    );
+    assert!(find(&player, "Title").is_some(), "in its menu still");
+
+    let token = issue_token(host.world(), 7, Duration::from_secs(60)).unwrap();
+    ask(&mut player, connect(port, Some(token.to_text())));
+    let mut travelled = false;
+    for _ in 0..1500 {
+        step(&mut [&mut host, &mut player], 1);
+        travelled |= state(&player) == NetState::Travelling;
+        if state(&player) == NetState::Joined {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(travelled && refusal(&player).is_empty());
+    assert!(find(&player, "Tower").is_some(), "in the host's scene");
+    assert_eq!(player.world().resource::<NetRole>(), Some(&NetRole::Client));
+
+    // Back to the menu, and out of the host's game, in one frame.
+    change_scene(&mut player, "menu.ron");
+    ask(&mut player, NetRequest::Disconnect);
+    assert_eq!(state(&player), NetState::Offline);
+    wait(&mut [&mut host, &mut player], "the host sees it go", &|g| {
+        clients(g[0]) == 0
+    });
+    assert!(find(&player, "Title").is_some() && refusal(&player).is_empty());
+
+    // A host that stops tells its players, who are their own again where they stand.
+    let token = issue_token(host.world(), 7, Duration::from_secs(60)).unwrap();
+    ask(&mut player, connect(port, Some(token.to_text())));
+    wait(&mut [&mut host, &mut player], "in again", &|g| {
+        net_state(g[1].world()) == NetState::Joined
+    });
+    ask(&mut host, NetRequest::Disconnect);
+    assert_eq!(state(&host), NetState::Offline);
+    wait(&mut [&mut host, &mut player], "the game is over", &|g| {
+        net_state(g[1].world()) == NetState::Offline
+    });
+    assert_eq!(refusal(&player), "the server ended the game");
+    assert!(find(&player, "Tower").is_some());
+
+    // Open, because it was said so, and for that server alone.
+    ask(&mut host, NetRequest::Listen { port, open: true });
+    let session = host.world().resource::<ServerSession>().unwrap();
+    assert!(!session.session.admission().is_secure());
+    assert!(host.world().resource::<NetSecurity>().is_none());
+
+    ask(
+        &mut player,
+        NetRequest::Connect {
+            address: "no-such-host.invalid".into(),
+            token: None,
+        },
+    );
+    assert_eq!(state(&player), NetState::Connecting);
+    wait(&mut [&mut player], "no such host", &|g| {
+        net_state(g[0].world()) == NetState::Offline
+    });
+    assert!(
+        refusal(&player).starts_with("cannot find `no-such-host.invalid`"),
+        "{}",
+        refusal(&player)
+    );
 }

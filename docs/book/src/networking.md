@@ -382,6 +382,46 @@ from the asset directory. If it can't (no such scene, one that doesn't load, oth
 session ends and `net_refusal` says why. While a client is in a game, its own `scene_load`,
 `scene_reload` and `scene_change` are refused: the server decides.
 
+## Joining and hosting from a menu
+
+A game joins a server, hosts and leaves without starting again (scripting API 1.57,
+[ADR 0158](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0158-joining-from-gameplay.md)).
+Each is done at the end of the frame; graphs have the same calls under **Networking**.
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.net_connect(address, token)` | `net_connect(address, token)` | Joins `host`, `host:port` or `[ipv6]:port` (`[net] port` where none is named), with a connect token or `None`. False for what is no address or token |
+| `ctx.net_disconnect()` | `net_disconnect()` | Leaves the server, or stops hosting |
+| `ctx.net_listen(port, open)` | `net_listen(port, open)` | Hosts the scene this machine is in (port 0: the project's) and plays in it |
+| `ctx.net_issue_token(subject, seconds)` | `net_issue_token(subject, seconds)` | On a host: a connect token to send one player, good for one connection |
+| `ctx.net_state()` | `net_state()` | `Offline`, `Connecting`, `Travelling`, `Joined`, `Reconnecting` or `Hosting` |
+| `ctx.net_refusal()` | `net_refusal()` | Why the last connection did not start, or ended |
+
+```rust
+fn on_update(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+    if self.join_pressed && !ctx.net_connect(&self.address, None) {
+        self.message.set("That is not an address");
+    }
+    match ctx.net_state() {
+        NetState::Connecting => self.message.set("Connecting..."),
+        // The menu runs on while the server's scene loads.
+        NetState::Travelling => self.bar = ctx.scene_change_progress().unwrap_or(1.0),
+        NetState::Offline => self.message.set(&ctx.net_refusal().unwrap_or_default()),
+        _ => {}
+    }
+}
+```
+
+Whatever scene a client is in, it is taken to the server's ([Changing scenes](#changing-scenes)).
+When the session is over, whoever ended it, the machine is on its own again (`Standalone`) in the
+world as it is, and the game loads its menu. To leave and load it in one go:
+`ctx.net_disconnect(); ctx.scene_change("menu.level.ron");`. A player whose line drops is
+`Reconnecting` first, for the rejoin grace.
+
+`net_listen` takes [connect tokens](#who-may-join) as `--listen` does. Pass `open: true` to let in
+anyone who can reach the port, which is `--insecure` said in code: for friends on one network, and
+the log warns. The choice is for that server alone.
+
 ## Weather
 
 [Weather and time of day](weather.md) is the chapter on the state itself; this is what happens to
@@ -722,7 +762,8 @@ host migration) is admitted by its rejoin token, which only an admitted client w
 | A host migration's successor | as the host it succeeds |
 | `start_server` over the loopback, play in the editor | anyone: nothing outside the process reaches it |
 
-`--insecure` is for development on a LAN, and the log says so every time such a server starts:
+`--insecure` is for development on a LAN, and the log says so every time such a server starts (as it does for
+one gameplay [hosts open](#joining-and-hosting-from-a-menu)):
 
 ```text
 WARN ackee_engine::netplay::security: insecure: anyone who can reach this server may join (--insecure is for development on a LAN; ...) server="UDP 0.0.0.0:7777"

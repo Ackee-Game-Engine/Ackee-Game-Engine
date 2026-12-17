@@ -50,6 +50,11 @@ the Apple half of Phase 100 (100A) record it.
 - C++ games run on iPhone and iPad (Phase 100A27), from iOS 16.3, and C++ gameplay gives the
   Rust SDK's numbers to the last bit in debug and release builds on Apple's processors.
   `ackee parity --device` runs both languages there and compares their reports.
+- A game joins a server from its own menu (ABI 1.57,
+  [ADR 0158](docs/adr/0158-joining-from-gameplay.md)): `net_connect(address, token)`,
+  `net_disconnect`, `net_listen(port, open)` and `net_issue_token`, with `net_state` and
+  `net_refusal` to show how it goes. A machine is its own again when the session is over. In Rust,
+  C++ and graphs.
 - A server's clients go where it goes ([ADR 0157](docs/adr/0157-scene-travel.md)): `scene_change`,
   `scene_load` and `scene_reload` on a server take every client along, with a loading screen, the
   terrain check and the same client ids, and `on_client_connected` is called in the new scene as
@@ -276,6 +281,7 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
+- A UDP server that stops tells its clients, rather than leaving them to time out.
 - A packaged game loads another scene out of its pack: `scene_load` and `scene_change` looked for
   the file on the disk only.
 - A game whose `[window]` mode is fullscreen shows on an iPhone or iPad: it ran with the screen

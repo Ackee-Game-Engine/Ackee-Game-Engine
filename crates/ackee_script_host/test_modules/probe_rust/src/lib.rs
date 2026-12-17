@@ -1084,6 +1084,7 @@ ackee::module!(
         Shopper,
         Scoper,
         Woodsman,
+        Caller,
         Mixer,
         Screener,
         Steward,
@@ -1175,6 +1176,7 @@ ackee::module!(
         Shopper,
         Scoper,
         Woodsman,
+        Caller,
         Mixer,
         Screener,
         Steward,
@@ -2328,6 +2330,60 @@ impl Woodsman {
 }
 
 impl Behaviour for Woodsman {}
+
+/// Joining, hosting and leaving from gameplay code (ABI 1.57, ADR 0158). `CppCaller` in the C++
+/// probe does exactly the same, in the same order, and is answered the same.
+#[derive(Component, Debug, Default)]
+pub struct Caller {
+    /// The engine has the calls.
+    #[property]
+    has_join: bool,
+    /// What joining no address, and with no token, answered.
+    #[property]
+    nowhere: bool,
+    #[property]
+    no_token: bool,
+    /// Where the machine stood before it joined, what joining answered, and where it stood then.
+    #[property]
+    before: i32,
+    #[property]
+    dialled: bool,
+    #[property]
+    after: i32,
+    #[property]
+    hung_up: bool,
+    #[property]
+    hosting: bool,
+    /// Whether there was a token to give away.
+    #[property]
+    a_token: bool,
+}
+
+#[ackee::functions]
+impl Caller {
+    #[function]
+    fn dial(&mut self, ctx: &mut Context<'_>) {
+        self.has_join = ctx.has_net_join();
+        self.before = ctx.net_state() as i32;
+        self.nowhere = ctx.net_connect("not an address", None);
+        self.no_token = ctx.net_connect("play.example.org", Some("not a token"));
+        self.dialled = ctx.net_connect("play.example.org:9000", None);
+        self.after = ctx.net_state() as i32;
+    }
+
+    #[function]
+    fn hang_up(&mut self, ctx: &mut Context<'_>) {
+        self.hung_up = ctx.net_disconnect();
+    }
+
+    #[function]
+    fn host(&mut self, ctx: &mut Context<'_>) {
+        self.hosting = ctx.net_listen(9001, true);
+        self.a_token = ctx.net_issue_token(7, 60).is_some();
+    }
+}
+
+impl Behaviour for Caller {}
 
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.

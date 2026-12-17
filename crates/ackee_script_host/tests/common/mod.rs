@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod abi151;
+mod caller;
 mod characters;
 mod chronicler;
 mod connection;
@@ -31,6 +32,8 @@ mod world_origin;
 
 #[allow(unused_imports)]
 pub use abi151::*;
+#[allow(unused_imports)]
+pub use caller::check_caller;
 #[allow(unused_imports)]
 pub use characters::{FeetRun, check_character, check_feet};
 #[allow(unused_imports)]

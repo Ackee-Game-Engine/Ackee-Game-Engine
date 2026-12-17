@@ -96,6 +96,7 @@ impl ackee_ecs::Component for RemoteBody {}
 /// simulates itself.)
 mod anti_cheat;
 mod data_layers;
+mod joining;
 mod lag;
 mod migration;
 mod ragdoll;
@@ -107,6 +108,7 @@ mod travel;
 mod weather;
 
 pub use data_layers::PendingDataLayers;
+pub use joining::{NetState, apply_net_request, net_state};
 pub use migration::{HostAgain, HostMigration, JoinSuccessor, OLD_HOST, Successor};
 pub use security::{NetCredential, NetSecurity, issue_token, server_audience};
 pub(crate) use travel::scene_replaced;
@@ -1049,6 +1051,8 @@ pub fn stop(world: &mut World) {
         for peer in session.session.joined() {
             session.session.disconnect(peer);
         }
+        // UDP tells its clients as it next updates, and there is no next time.
+        session.session.transport_mut().update(Duration::ZERO);
         session.session.flush();
     }
     if let Some(mut session) = world.remove_resource::<ClientSession>() {
@@ -1084,6 +1088,7 @@ pub fn net_receive(world: &mut World) {
     server_receive(world);
     replay::feed(world, frame_delta(world).as_secs_f64());
     client_receive(world);
+    joining::settle(world);
 }
 
 /// Fixed update, before scripts: a client builds this tick's command from the networked
@@ -2030,9 +2035,14 @@ fn client_receive(world: &mut World) {
                     continue;
                 }
                 // A lost connection, not one this side ended: try to get back to the seat.
+                // A server gameplay asked for that never answered, or that sent this player away,
+                // is not one to get back to: the machine is the game's again.
+                let was_in = session.session.rejoin_ticket().is_some()
+                    && reason != ackee_net::transport::DisconnectReason::Remote;
                 if let Some(reconnect) = session.reconnect.as_mut()
                     && reason != ackee_net::transport::DisconnectReason::Local
                     && !reconnect.trying()
+                    && (was_in || !session.travel.by_gameplay)
                 {
                     reconnect.ticket = session.session.rejoin_ticket().or(reconnect.ticket);
                     reconnect.lost_for = Some(Duration::ZERO);

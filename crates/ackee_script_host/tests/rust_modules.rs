@@ -532,6 +532,17 @@ fn a_scope_view_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.57 from gameplay code: joining a server, hosting and leaving (ADR 0158).
+#[test]
+fn joining_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_caller(&mut host, &mut world, "probe_rust.Caller");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.57 from gameplay code: a painted tree told from the ground and felled (ADR 0156).
 #[test]
 fn painted_trees_from_gameplay_code() {

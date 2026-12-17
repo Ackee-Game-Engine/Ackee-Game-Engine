@@ -2231,6 +2231,9 @@ pub fn process_requests(world: &mut World) {
     crate::data_layers::apply_switches(world);
     // A network replay gameplay started or stopped (ABI 1.51).
     crate::netplay::apply_replay_request(world);
+    // And the server it joins, hosts or leaves (ABI 1.57), before any scene it asked for: one
+    // that leaves a server may load its menu in the same frame.
+    crate::netplay::apply_net_request(world);
     let Some(requests) = world.resource_mut::<EngineRequests>().map(std::mem::take) else {
         return;
     };

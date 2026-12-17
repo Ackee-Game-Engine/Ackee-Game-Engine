@@ -256,6 +256,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(mobile());
     natives.extend(scope_view());
     natives.extend(terrain_trees());
+    natives.extend(joining());
     natives
 }
 
@@ -8784,5 +8785,74 @@ fn terrain_trees() -> Vec<Native> {
             },
         )
         .at("Terrain", &["terrain_tree_felled"]),
+    ]
+}
+
+// ----- Joining, hosting and leaving (ABI 1.57, ADR 0158) ----------------------------------------
+
+fn joining() -> Vec<Native> {
+    use crate::api_joining;
+    use crate::natives_abi151::{host as host_mode, read_text};
+    vec![
+        context(
+            "net_connect",
+            IMPURE,
+            &[("address", TypeDesc::String), ("token", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (address, token) = (text(&args[0]), text(&args[1]));
+                let started = host_mode(host, false, |state, world| {
+                    api_joining::net_connect(state, world, address, Some(token))
+                });
+                Ok(Some(PropertyValue::Bool(started)))
+            },
+        )
+        .at("Networking", &["net_connect"]),
+        context(
+            "net_disconnect",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                let leaves = host_mode(host, false, api_joining::net_disconnect);
+                Ok(Some(PropertyValue::Bool(leaves)))
+            },
+        )
+        .at("Networking", &["net_disconnect"]),
+        context(
+            "net_listen",
+            IMPURE,
+            &[("port", TypeDesc::I32), ("open", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (port, open) = (unsigned(&args[0]), boolean(&args[1]));
+                let started = host_mode(host, false, |state, world| {
+                    api_joining::net_listen(state, world, port, open)
+                });
+                Ok(Some(PropertyValue::Bool(started)))
+            },
+        )
+        .at("Networking", &["net_listen"]),
+        context("net_state", PURE, &[], Some(TypeDesc::I32), |host, _, _| {
+            let state = host_mode(host, 0, api_joining::net_state);
+            Ok(Some(PropertyValue::I32(state as i32)))
+        })
+        .at("Networking", &["net_state"]),
+        context(
+            "net_token_issue",
+            IMPURE,
+            &[("subject", TypeDesc::I32), ("seconds", TypeDesc::I32)],
+            Some(TypeDesc::String),
+            |host, _, args| {
+                let (subject, seconds) = (unsigned(&args[0]), unsigned(&args[1]));
+                let token = read_text(|out| {
+                    host_mode(host, 0, |state, world| {
+                        api_joining::net_token_issue(state, world, u64::from(subject), seconds, out)
+                    })
+                });
+                Ok(Some(PropertyValue::String(token)))
+            },
+        )
+        .at("Networking", &["net_token_issue"]),
     ]
 }

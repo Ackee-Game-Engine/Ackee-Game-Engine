@@ -188,7 +188,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.54 | 100A (done) | Touch and the phone as a platform (100A20, [ADR 0135](adr/0135-touch-and-the-phone.md)): fingers and gestures, the safe area, orientation, sensors, haptics, permissions and the application's lifecycle, eleven calls; and in-app purchases (100A25, [ADR 0138](adr/0138-store-readiness.md)), six more |
 | 1.55 | — (done) | A scope's lens: the scene drawn again from the active camera at a narrower field of view, in a circle over the frame, the Full tier only (`scope_view_set`, [ADR 0154](adr/0154-a-scope-view.md)) |
 | 1.56 | — (done) | A game's own web server: Steam web tickets, HTTPS, clients' Steam ids ([ADR 0155](adr/0155-a-games-own-web-server.md)) |
-| 1.57 | — (done) | Painted trees that fall: `terrain_tree_at`, `terrain_fell_trees`, `terrain_tree_felled` ([ADR 0156](adr/0156-trees-that-fall.md)) |
+| 1.57 | — (done) | Painted trees that fall: `terrain_tree_at`, `terrain_fell_trees`, `terrain_tree_felled` ([ADR 0156](adr/0156-trees-that-fall.md)); joining, hosting and leaving from gameplay: `net_connect`, `net_disconnect`, `net_listen`, `net_state`, `net_token_issue` ([ADR 0158](adr/0158-joining-from-gameplay.md)) |
 | later | 93–117 | One step per track (shared, 2D, motion; the mobile track's came as 1.54) and one for the additions that need calls; the calls are listed under *ABI for Phases 93–117* |
 | later | 100 (was 11) | Platform queries, save-store access (the `SaveStore` of 100A7); Phase 100's mobile calls came as 1.54 |
 

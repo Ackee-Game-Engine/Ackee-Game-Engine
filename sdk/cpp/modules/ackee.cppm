@@ -221,6 +221,7 @@ using ackee::Shape;
 using ackee::ShapeHit;
 using ackee::TerrainLayer;
 using ackee::TerrainTree;
+using ackee::NetState;
 
 // Gameplay frameworks, local players, connections, destruction, crowds, synths and reactivity
 // (ABI 1.37 to 1.48).

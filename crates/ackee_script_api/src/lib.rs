@@ -457,6 +457,22 @@ pub const ACKEE_WEB_MINOR: u32 = 56;
 /// [`AckeeApi::terrain_fell_trees`], [`AckeeApi::terrain_tree_felled`], ADR 0156). Modules check
 /// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 pub const ACKEE_TERRAIN_TREES_MINOR: u32 = 57;
+/// The first minor version with joining a server, hosting and leaving from gameplay
+/// ([`AckeeApi::net_connect`] to [`AckeeApi::net_token_issue`], ADR 0158). Modules check
+/// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+pub const ACKEE_NET_JOIN_MINOR: u32 = 57;
+/// [`AckeeApi::net_state`]: this machine is on its own.
+pub const ACKEE_NET_STATE_OFFLINE: u32 = 0;
+/// Looking a server up, reaching it, or waiting for its welcome.
+pub const ACKEE_NET_STATE_CONNECTING: u32 = 1;
+/// Let in, and loading the scene the server is in.
+pub const ACKEE_NET_STATE_TRAVELLING: u32 = 2;
+/// In the server's game.
+pub const ACKEE_NET_STATE_JOINED: u32 = 3;
+/// Cut off from the server and trying to get back.
+pub const ACKEE_NET_STATE_RECONNECTING: u32 = 4;
+/// Serving others.
+pub const ACKEE_NET_STATE_HOSTING: u32 = 5;
 /// [`AckeeApi::web_poll`]: still being asked for.
 pub const ACKEE_WEB_PENDING: u32 = 0;
 /// Finished: a web ticket, or a server's answer (whatever its status).
@@ -6241,6 +6257,44 @@ pub struct AckeeApi {
     /// there for the same frame's update.
     pub terrain_tree_felled:
         unsafe extern "C" fn(host: *mut c_void, index: u32, out: *mut AckeeTerrainTree) -> bool,
+
+    // And joining, hosting and leaving (ADR 0158). `ACKEE_NET_JOIN_MINOR`. -------------------
+    /// Joins the server at `address` (`host`, `host:port` or `[ipv6]:port`; the project's
+    /// `[net]` port where none is named), with a connect token (`ackt1_...`) or null for none.
+    /// The session starts at the end of the frame, and whatever scene this machine is in, it is
+    /// taken to the server's. `net_state` says how it goes and `net_refusal` why it did not.
+    /// False, starting nothing, for an address or a token that is not one, and on a server.
+    /// Refused in a parallel tick, as the four calls after it are.
+    pub net_connect: unsafe extern "C" fn(
+        host: *mut c_void,
+        address: *const c_char,
+        address_length: usize,
+        token: *const c_char,
+        token_length: usize,
+    ) -> bool,
+    /// Leaves the server, or stops hosting, at the end of the frame, before a scene asked for in
+    /// the same frame is loaded. The world stays as it is and is this machine's own. Whether
+    /// there was anything to leave.
+    pub net_disconnect: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// Hosts the scene this machine is in on UDP `port` (0 for the project's) and plays in it,
+    /// from the end of the frame. Players need a connect token (`net_token_issue`, or a
+    /// backend's), unless `open` lets in anyone who can reach the port. False, starting nothing,
+    /// in a session and for a port that is not one; a port that cannot be had is in
+    /// `net_refusal`.
+    pub net_listen: unsafe extern "C" fn(host: *mut c_void, port: u32, open: bool) -> bool,
+    /// Where this machine stands with a server (`ACKEE_NET_STATE_*`).
+    pub net_state: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// A connect token for player `subject` (any number the game knows players by) to join the
+    /// server this machine runs, good for one connection within `seconds`, written as
+    /// [`AckeeApi::input_text`] writes, the full length returned; 0 without a server, and on one
+    /// that takes no tokens.
+    pub net_token_issue: unsafe extern "C" fn(
+        host: *mut c_void,
+        subject: u64,
+        seconds: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
 }
 
 /// A painted tree of a terrain ([`AckeeApi::terrain_tree_at`], ABI 1.57).
@@ -7604,7 +7658,9 @@ const _: () = {
     // ABI 1.57: painted trees that fall (ADR 0156), `terrain_tree_at` to `terrain_tree_felled`.
     assert!(std::mem::offset_of!(AckeeApi, terrain_tree_at) == ACKEE_API_1_56_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, terrain_tree_felled) == ACKEE_API_1_56_SIZE + 2 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_56_SIZE + 3 * 8);
+    // And joining from gameplay (ADR 0158), `net_connect` to `net_token_issue`.
+    assert!(std::mem::offset_of!(AckeeApi, net_connect) == ACKEE_API_1_56_SIZE + 3 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_56_SIZE + 8 * 8);
     assert!(size_of::<AckeeTerrainTree>() == 52);
     assert!(std::mem::offset_of!(AckeeTerrainTree, position) == 24);
     assert!(std::mem::offset_of!(AckeeTerrainTree, direction) == 40);

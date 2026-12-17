@@ -42,6 +42,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppAlarmWriter",
             "probe_cpp20.CppBolt",
             "probe_cpp20.CppBroadcaster",
+            "probe_cpp20.CppCaller",
             "probe_cpp20.CppCartographer",
             "probe_cpp20.CppChoreographer",
             "probe_cpp20.CppChronicler",
@@ -120,6 +121,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppAlarmWriter",
             "probe_cpp23.CppBolt",
             "probe_cpp23.CppBroadcaster",
+            "probe_cpp23.CppCaller",
             "probe_cpp23.CppCartographer",
             "probe_cpp23.CppChoreographer",
             "probe_cpp23.CppChronicler",
@@ -480,6 +482,21 @@ fn cpp_touch_and_the_phone_from_gameplay_code() {
                 _ => assert_eq!(a, b, "{target}.{name}"),
             }
         }
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.57: joining a server, hosting and leaving from C++ gameplay code, through the check the
+/// Rust probe runs.
+#[test]
+fn cpp_joining_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_caller(&mut host, &mut world, &format!("{target}.CppCaller"));
         host.unload_all(&mut world);
     }
 }

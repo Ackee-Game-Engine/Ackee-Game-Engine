@@ -796,6 +796,39 @@ public:
 };
 ACKEE_REGISTER(CppWoodsman);
 
+// Joining, hosting and leaving from gameplay code (ABI 1.57), like `Caller` in the Rust probe.
+// Must be answered the same, in the same order.
+class CppCaller : public ackee::Component {
+    ACKEE_COMPONENT(CppCaller)
+public:
+    ACKEE_PROPERTY(bool, has_join) = false;
+    ACKEE_PROPERTY(bool, nowhere) = false;
+    ACKEE_PROPERTY(bool, no_token) = false;
+    ACKEE_PROPERTY(std::int32_t, before) = 0;
+    ACKEE_PROPERTY(bool, dialled) = false;
+    ACKEE_PROPERTY(std::int32_t, after) = 0;
+    ACKEE_PROPERTY(bool, hung_up) = false;
+    ACKEE_PROPERTY(bool, hosting) = false;
+    ACKEE_PROPERTY(bool, a_token) = false;
+
+    void dial() {
+        has_join = has_net_join();
+        before = static_cast<std::int32_t>(net_state());
+        nowhere = net_connect("not an address");
+        no_token = net_connect("play.example.org", "not a token");
+        dialled = net_connect("play.example.org:9000");
+        after = static_cast<std::int32_t>(net_state());
+    }
+    void hang_up() { hung_up = net_disconnect(); }
+    void host() {
+        hosting = net_listen(9001, true);
+        a_token = net_issue_token(7, 60).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(dial), ACKEE_FUNCTION(hang_up), ACKEE_FUNCTION(host))
+};
+ACKEE_REGISTER(CppCaller);
+
 // Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
 // give the same report as it does on the same mesh, in the same order.
 class CppNavigator : public ackee::Component {

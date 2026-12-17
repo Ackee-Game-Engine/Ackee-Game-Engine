@@ -42,6 +42,7 @@ pub mod prediction;
 pub mod registry;
 pub mod replay;
 pub mod replicated;
+pub mod request;
 pub mod role;
 pub mod rpc;
 pub mod session;
@@ -66,6 +67,7 @@ pub use registry::{
     FieldCondition, ReplicatedComponent, ReplicationRegistry, ReplicationSource, map_entities,
 };
 pub use replicated::{Dormant, NetGroups, Owner, Predict, Relevancy, Replicated, SpawnOwner};
+pub use request::{NetRequest, split_address};
 pub use role::{LocalClient, NetRole};
 pub use rpc::{RateLimiter, RpcCall, RpcDesc, RpcError, RpcKind, RpcSchema, RpcStats};
 pub use session::{

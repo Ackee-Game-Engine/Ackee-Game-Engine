@@ -1704,6 +1704,14 @@ struct WebProbe : ackee::Component {
     using ackee::Component::steam_web_ticket_request;
     using ackee::Component::web_release;
 };
+struct JoinProbe : ackee::Component {
+    using ackee::Component::has_net_join;
+    using ackee::Component::net_connect;
+    using ackee::Component::net_disconnect;
+    using ackee::Component::net_issue_token;
+    using ackee::Component::net_listen;
+    using ackee::Component::net_state;
+};
 struct TreeProbe : ackee::Component {
     using ackee::Component::has_terrain_trees;
     using ackee::Component::terrain_fell_trees;
@@ -4645,6 +4653,46 @@ bool fake_terrain_tree_felled(void*, std::uint32_t index, AckeeTerrainTree* out)
     return true;
 }
 
+// A host on its own until it is asked to join or host, which keeps what it was asked.
+struct FakeJoin {
+    std::string address;
+    std::optional<std::string> token;
+    std::uint32_t port = 0;
+    bool open = false;
+    std::uint32_t state = ACKEE_NET_STATE_OFFLINE;
+};
+FakeJoin g_join;
+bool fake_net_connect(void*, const char* address, std::size_t length, const char* token, std::size_t token_length) {
+    if (length == 0) {
+        return false;
+    }
+    g_join.address.assign(address, length);
+    g_join.token = token == nullptr ? std::nullopt : std::optional<std::string>{std::string(token, token_length)};
+    g_join.state = ACKEE_NET_STATE_CONNECTING;
+    return true;
+}
+bool fake_net_disconnect(void*) {
+    const bool was = g_join.state != ACKEE_NET_STATE_OFFLINE;
+    g_join.state = ACKEE_NET_STATE_OFFLINE;
+    return was;
+}
+bool fake_net_listen(void*, std::uint32_t port, bool open) {
+    g_join.port = port;
+    g_join.open = open;
+    g_join.state = ACKEE_NET_STATE_HOSTING;
+    return true;
+}
+std::uint32_t fake_net_state(void*) { return g_join.state; }
+std::size_t fake_net_token_issue(void*, std::uint64_t subject, std::uint32_t seconds, char* out,
+                                 std::size_t capacity) {
+    if (g_join.state != ACKEE_NET_STATE_HOSTING || g_join.open) {
+        return 0;
+    }
+    const std::string token = "ackt1_" + std::to_string(subject) + "_" + std::to_string(seconds) + std::string(150, 'x');
+    std::memcpy(out, token.data(), std::min(capacity, token.size()));
+    return token.size();
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -5268,6 +5316,11 @@ const AckeeApi g_api{
     fake_terrain_tree_at,
     fake_terrain_fell_trees,
     fake_terrain_tree_felled,
+    fake_net_connect,
+    fake_net_disconnect,
+    fake_net_listen,
+    fake_net_state,
+    fake_net_token_issue,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -8495,6 +8548,45 @@ int main() {
                   probe.http_request("GET", "https://x/").value == 0 && !probe.net_client_steam_id(2).has_value() &&
                   !probe.web_release(ackee::RequestId{1}),
               "an older host has no web requests");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.57: joining, hosting and leaving.
+    {
+        JoinProbe probe;
+        AckeeContext probe_ctx{&g_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &probe_ctx);
+        check(probe.has_net_join() && probe.net_state() == ackee::NetState::Offline && !probe.net_disconnect(),
+              "a 1.57 host is on its own");
+        check(!probe.net_connect(""), "no address");
+        check(probe.net_connect("10.0.0.2:9000") && g_join.address == "10.0.0.2:9000" && !g_join.token &&
+                  probe.net_state() == ackee::NetState::Connecting,
+              "it joins, with no token");
+        check(probe.net_connect("play.example.org", "ackt1_x") && g_join.token == "ackt1_x", "and with one");
+        check(probe.net_disconnect() && probe.net_state() == ackee::NetState::Offline, "and leaves");
+        check(!probe.net_issue_token(7, 60), "nothing to sign a token for");
+        check(probe.net_listen(9000, false) && g_join.port == 9000 && !g_join.open &&
+                  probe.net_state() == ackee::NetState::Hosting,
+              "it hosts");
+        const auto token = probe.net_issue_token(7, 60);
+        check(token && token->size() == 161 && token->starts_with("ackt1_7_60xx"), "a token, longer than a guess");
+        check(probe.net_listen(0, true) && g_join.open && !probe.net_issue_token(7, 60), "an open server needs none");
+        g_join = FakeJoin{};
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_NET_JOIN_MINOR - 1;
+        old_api.net_connect = nullptr;
+        old_api.net_disconnect = nullptr;
+        old_api.net_listen = nullptr;
+        old_api.net_state = nullptr;
+        old_api.net_token_issue = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_net_join() && !probe.net_connect("10.0.0.2") && !probe.net_disconnect() &&
+                  !probe.net_listen(0, true) && probe.net_state() == ackee::NetState::Offline &&
+                  !probe.net_issue_token(7, 60),
+              "an older host joins nobody");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

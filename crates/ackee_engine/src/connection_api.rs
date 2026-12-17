@@ -5,8 +5,10 @@
 use ackee_ecs::World;
 use ackee_script_host::ffi::{
     ACKEE_CONNECTION_AWAY, ACKEE_CONNECTION_BECAME_HOST, ACKEE_CONNECTION_HOST_LEFT,
-    ACKEE_CONNECTION_LOST, ACKEE_CONNECTION_REJOINED, ACKEE_TALK_OFF, ACKEE_TALK_PUSH_TO_TALK,
-    ACKEE_TALK_VOICE_ACTIVITY, AckeeReplayState,
+    ACKEE_CONNECTION_LOST, ACKEE_CONNECTION_REJOINED, ACKEE_NET_STATE_CONNECTING,
+    ACKEE_NET_STATE_HOSTING, ACKEE_NET_STATE_JOINED, ACKEE_NET_STATE_OFFLINE,
+    ACKEE_NET_STATE_RECONNECTING, ACKEE_NET_STATE_TRAVELLING, ACKEE_TALK_OFF,
+    ACKEE_TALK_PUSH_TO_TALK, ACKEE_TALK_VOICE_ACTIVITY, AckeeReplayState,
 };
 use ackee_script_host::{ConnectionApi, ScriptHost};
 
@@ -121,6 +123,23 @@ impl ConnectionApi for EngineConnection {
         world
             .resource::<crate::netplay::NetRefusal>()
             .map(|refusal| refusal.0.clone())
+    }
+
+    fn net_state(&self, world: &World) -> u32 {
+        use crate::netplay::NetState;
+        match crate::netplay::net_state(world) {
+            NetState::Offline => ACKEE_NET_STATE_OFFLINE,
+            NetState::Connecting => ACKEE_NET_STATE_CONNECTING,
+            NetState::Travelling => ACKEE_NET_STATE_TRAVELLING,
+            NetState::Joined => ACKEE_NET_STATE_JOINED,
+            NetState::Reconnecting => ACKEE_NET_STATE_RECONNECTING,
+            NetState::Hosting => ACKEE_NET_STATE_HOSTING,
+        }
+    }
+
+    fn issue_token(&self, world: &World, subject: u64, seconds: u32) -> Option<String> {
+        let lifetime = std::time::Duration::from_secs(u64::from(seconds));
+        crate::netplay::issue_token(world, subject, lifetime).map(|token| token.to_text())
     }
 
     fn set_client_groups(&self, world: &mut World, client: u32, groups: u64) -> bool {

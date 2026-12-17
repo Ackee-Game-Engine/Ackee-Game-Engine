@@ -40,6 +40,7 @@ mod api_graphics;
 mod api_hierarchy;
 mod api_input;
 mod api_instruments;
+mod api_joining;
 mod api_latency;
 mod api_media;
 mod api_mix_desk;
@@ -821,6 +822,17 @@ pub trait ConnectionApi: Send + Sync + std::fmt::Debug {
     }
     /// What the anti-cheat service last found wrong with this machine.
     fn anti_cheat_violation(&self, _world: &World) -> Option<String> {
+        None
+    }
+
+    // ----- ABI 1.57 (ADR 0158) ---------------------------------------------------------------
+    /// Where this machine stands with a server (`ACKEE_NET_STATE_*`).
+    fn net_state(&self, _world: &World) -> u32 {
+        ffi::ACKEE_NET_STATE_OFFLINE
+    }
+    /// A connect token for player `subject` to join the server this machine runs; `None`
+    /// without one, or on one that takes none.
+    fn issue_token(&self, _world: &World, _subject: u64, _seconds: u32) -> Option<String> {
         None
     }
 

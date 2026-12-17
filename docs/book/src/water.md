@@ -42,6 +42,7 @@ A body is a `*.water.ron` file placed by an entity's `water_body` section:
 | `waves` | The waves on it (below), or none for still water |
 | `ambience` | A loop played on the ambience bus near it: surf for a shore, a babble for a river |
 | `absorption`, `scattering` | Per-metre absorption and scattering of red, green and blue light: the water's colour, clarity and depth |
+| `shore_foam` | How deep the water is where the foam along its edge ends, metres (0.6). Narrower is broken up by noise, the more the narrower: 0.1 to 0.2 for a calm river; 0 for none. The Full tier's, as the foam is |
 | `flow_map` | Flow painted over the body (below), or none |
 
 Points are in the entity's space. The editor's Water section (select the entity) edits all of

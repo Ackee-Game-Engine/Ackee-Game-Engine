@@ -21,6 +21,7 @@
 import package::common::lighting::{ambient_specular, light_contribution, sh_irradiance};
 import package::common::frame::frame;
 import package::common::surface_state::WATER_F0;
+@if(WATER_REFRACTION) import package::common::surface_state::surface_value_noise;
 @if(TIER_FULL) import package::common::thermal::{THERMAL_VIEW, thermal_air, thermal_signal};
 
 const MAX_WAVES: u32 = 32u;
@@ -46,7 +47,8 @@ struct WaterUniform {
     scattering: vec4<f32>,
     // x: how many waves
     counts: vec4<u32>,
-    // x: how hard rain is falling on it, 0 to 1; y: the rings' clock, seconds
+    // x: how hard rain is falling on it, 0 to 1; y: the rings' clock, seconds; z: the depth the
+    // foam along the shore ends at, metres; w: how broken up that foam is, 0 to 1
     rain: vec4<f32>,
     // x: how strong the ripples over the waves are; y: the way the waves mostly run, radians
     // from +X towards +Z; z: the waves' significant height, metres
@@ -336,6 +338,25 @@ fn crest_glow(in: VertexOut, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
     return albedo * frame.light_color.rgb * behind * crest * 0.5;
 }
 
+// How much foam lies where the water is `thickness` deep: a line along the shore, solid at the
+// width every body has by default, and in tatters where it is narrower, as a calm river's is.
+@if(WATER_REFRACTION)
+fn shore_foam(at: vec2<f32>, thickness: f32, t: f32) -> f32 {
+    let width = water.rain.z;
+    if thickness >= width {
+        return 0.0;
+    }
+    let line = clamp(1.0 - thickness / width, 0.0, 1.0);
+    if water.rain.w <= 0.0 {
+        return line;
+    }
+    // Long gaps, and the lace inside what is left of it, both creeping along.
+    let gaps = surface_value_noise(at / 1.7 + vec2<f32>(0.05, 0.03) * t);
+    let lace = surface_value_noise(at / 0.19 - vec2<f32>(0.11, 0.07) * t);
+    let torn = smoothstep(0.35, 0.75, gaps) * (0.35 + 0.65 * lace);
+    return line * mix(1.0, torn, water.rain.w);
+}
+
 @fragment
 fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     let surface = water_surface(in.rest);
@@ -442,7 +463,7 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
         + crest_glow(in, v, l);
     // Foam along the shore, where the water is shallow.
     @if(WATER_REFRACTION)
-    let shore = clamp(1.0 - thickness / 0.6, 0.0, 1.0) * water.scattering.w;
+    let shore = shore_foam(in.world.xz, thickness, t) * water.scattering.w;
     @if(WATER_REFRACTION)
     let foam = max(max(fold, shore), ripple_foam * water.scattering.w);
     @if(WATER_REFRACTION)

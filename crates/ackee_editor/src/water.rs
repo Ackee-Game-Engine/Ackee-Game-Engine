@@ -411,6 +411,7 @@ pub fn water_ui(
             }
             colour(ui, "Absorption /m", &mut edited.absorption);
             colour(ui, "Scattering /m", &mut edited.scattering);
+            row(ui, "Shore foam (m)", &mut edited.shore_foam, 0.01);
             ui.label("Ambience");
             let mut path = edited.ambience.clone().unwrap_or_default();
             if ui

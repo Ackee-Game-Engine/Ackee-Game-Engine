@@ -33,6 +33,12 @@ fn shore() -> f32 {
 fn absorption() -> [f32; 3] {
     [0.45, 0.09, 0.06]
 }
+/// How far out the foam along a body's edge reaches, when its file says nothing.
+pub const SHORE_FOAM: f32 = 0.6;
+
+fn shore_foam() -> f32 {
+    SHORE_FOAM
+}
 fn scattering() -> [f32; 3] {
     [0.02, 0.07, 0.08]
 }
@@ -69,6 +75,11 @@ pub struct WaterBody {
     pub absorption: [f32; 3],
     #[serde(default = "scattering")]
     pub scattering: [f32; 3],
+    /// How deep the water is where the foam along its edge ends, in metres along the view, for
+    /// the renderer: 0.6 for a lapped shore, 0.1 to 0.2 for a calm river, 0 for none. A line
+    /// narrower than 0.6 is broken up, the more the narrower it is.
+    #[serde(default = "shore_foam")]
+    pub shore_foam: f32,
     /// Flow painted over the body (Phase 52b): corrections to a river's flow along its spline,
     /// or currents in still water. Gameplay's flow and what the surface carries both read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

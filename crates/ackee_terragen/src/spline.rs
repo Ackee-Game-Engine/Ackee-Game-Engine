@@ -430,6 +430,7 @@ impl Spline {
             ambience: None,
             absorption: [0.45, 0.09, 0.06],
             scattering: [0.02, 0.07, 0.08],
+            shore_foam: ackee_water::body::SHORE_FOAM,
             flow_map: None,
         }
     }

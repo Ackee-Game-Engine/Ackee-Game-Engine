@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use ackee_core::math::{Mat4, Vec3};
 use ackee_ecs::Component;
-use ackee_water::body::weather_scale;
+use ackee_water::body::{SHORE_FOAM, weather_scale};
 use ackee_water::mesh::SurfaceMesh;
 use ackee_water::spectrum::{CASCADES, FFT_SIZE, REPEAT, Spectrum};
 use ackee_water::{Shape, WaterBody, WaveSettings, Waves};
@@ -95,6 +95,10 @@ impl WaterUniform {
         fft: [f32; 4],
     ) -> Self {
         let mut waves = [WaveGpu::default(); MAX_WAVES];
+        let foam = match surface.body.shore_foam.is_finite() {
+            true => surface.body.shore_foam.max(0.0),
+            false => SHORE_FOAM,
+        };
         for (gpu, wave) in waves.iter_mut().zip(&surface.waves.waves) {
             // The phase at this time, reduced in f64 as the CPU reduces it.
             let phase = (f64::from(wave.phase) - f64::from(wave.omega) * surface.time)
@@ -145,8 +149,8 @@ impl WaterUniform {
             rain: [
                 surface.rain.clamp(0.0, 1.0),
                 surface.time.rem_euclid(600.0) as f32,
-                0.0,
-                0.0,
+                foam,
+                (1.0 - foam / SHORE_FOAM).clamp(0.0, 1.0),
             ],
             detail: detail_constants(&surface.waves),
             ripple,

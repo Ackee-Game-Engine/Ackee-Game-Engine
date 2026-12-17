@@ -50,6 +50,8 @@ the Apple half of Phase 100 (100A) record it.
 - C++ games run on iPhone and iPad (Phase 100A27), from iOS 16.3, and C++ gameplay gives the
   Rust SDK's numbers to the last bit in debug and release builds on Apple's processors.
   `ackee parity --device` runs both languages there and compares their reports.
+- `shore_foam` in a `*.water.ron` file sets how far the foam along a body's edge reaches, 0.6 m
+  by default as it was; a narrower line is broken up by noise, for calm rivers.
 - A thermal sight (ABI 1.57, [ADR 0159](docs/adr/0159-a-thermal-view.md)): `set_thermal_view`
   draws the frame by how warm things are, white or black hot, with a gain, noise and a sensor's
   resolution. An entity's `Heat` glows in it, fog and smoke are seen through, and emitters have

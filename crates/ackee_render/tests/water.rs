@@ -462,3 +462,59 @@ fn an_ocean_on_full_draws_the_same_every_run_and_only_an_ocean_wears_the_fft() {
         );
     }
 }
+
+/// The foam along a shore (`shore_foam`): 0.6 m of it unless the body says otherwise, none at 0,
+/// and a narrower line a good deal thinner and broken up.
+#[test]
+fn a_body_says_how_wide_its_shore_foam_is() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    let mut world = pond(&mut renderer);
+    // A beach: the floor again, tilted up out of the water across the view.
+    let beach = renderer.upload_mesh(&MeshData::plane(60.0, 1.0));
+    let sand = renderer.create_material(MaterialDesc {
+        base_color: [0.2, 0.16, 0.1, 1.0],
+        roughness: 1.0,
+        ..Default::default()
+    });
+    world.spawn_bundle((
+        Transform {
+            rotation: ackee_core::math::Quat::from_rotation_x(0.12),
+            ..Transform::from_xyz(0.0, 0.0, 0.0)
+        },
+        MeshRenderer {
+            mesh: beach,
+            material: sand,
+        },
+    ));
+    let mut draw = |shore_foam: &str| {
+        let text =
+            format!("(shape: Custom(min: (-30, -40), max: (30, 40)), depth: 3.0{shore_foam})");
+        let water = world.spawn_bundle((Transform::default(), WaterSurface::new(body(&text), 1.0)));
+        let image = render(&mut renderer, &world);
+        world.despawn(water);
+        image
+    };
+    let plain = draw("");
+    assert!(
+        plain.rgba8 == draw(", shore_foam: 0.6").rgba8,
+        "0.6 m by default"
+    );
+    let none = draw(", shore_foam: 0.0");
+    let foam = |image: &ImageData| -> Vec<u32> {
+        image
+            .rgba8
+            .chunks(4)
+            .zip(none.rgba8.chunks(4))
+            .map(|(a, b)| u32::from(a[1].saturating_sub(b[1])))
+            .collect()
+    };
+    let (wide, narrow) = (foam(&plain), foam(&draw(", shore_foam: 0.15")));
+    let sum = |foam: &[u32]| foam.iter().sum::<u32>();
+    let (wide, narrow) = (sum(&wide), sum(&narrow));
+    eprintln!("foam: {wide} at 0.6 m, {narrow} at 0.15 m");
+    assert!(wide > 2_000, "there is a shore with foam on it");
+    assert!(narrow > 0 && narrow * 4 < wide, "a calm river's is thin");
+}

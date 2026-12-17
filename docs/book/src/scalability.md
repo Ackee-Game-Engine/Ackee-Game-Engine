@@ -32,7 +32,7 @@ const float bias = graphics("lod_bias");
 | `lod_bias` | 1 | a multiplier on every model's and foliage layer's level switch distances; above 1 keeps detail further out | next frame |
 | `foliage_density` | 1 | the share of every foliage layer drawn, 0 to 1, by a stable hash of where each instance stands | next frame |
 | `foliage_distance` | 1 | a multiplier on every foliage layer's cull distance | next frame |
-| `terrain_detail` | 3 | how many of its finest nodes (32 cells) away a terrain is drawn in its finest level, 2 to 16, each coarser level reaching twice as far as the last: on 4 m cells, 3 draws 32 m ones past 1.5 km and 6 past 3 km | next frame |
+| `terrain_detail` | 3 | how many of its finest nodes (32 cells) away a terrain is drawn in its finest level, 2 to 16, each coarser level reaching twice as far as the last: on 4 m cells, 3 draws 32 m ones past 1.5 km and 6 past 3 km. A run can be handed it too: `ACKEE_GRAPHICS=terrain_detail=6` | next frame |
 | `shadow_resolution` | 0 | the shadow maps' size, 256 to 4096; 0 keeps the scene's | at once |
 | `shadow_distance` | 0 | how far the cascades reach, metres; 0 keeps the scene's | at once |
 | `shadow_cascades` | 0 | how many cascades, 1 to 4; 0 keeps the scene's | at once |

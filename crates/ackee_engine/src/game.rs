@@ -3420,6 +3420,14 @@ fn restore_scalability(world: &mut World) {
         scalability.texture_budget_mb = value.max(0.0) as u32;
         any = true;
     }
+    // And how far out terrains keep their finer levels, which a run is handed the same way.
+    if let Some(&(_, value)) = crate::render_volumes::startup_graphics()
+        .iter()
+        .find(|(name, _)| name == "terrain_detail")
+    {
+        scalability.terrain_detail = value;
+        any = true;
+    }
     if any {
         renderer.set_scalability(scalability);
     }

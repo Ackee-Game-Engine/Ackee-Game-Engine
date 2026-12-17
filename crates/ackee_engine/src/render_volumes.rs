@@ -58,7 +58,7 @@ pub const GRAPHICS_ENV: &str = "ACKEE_GRAPHICS";
 /// (`apply_overrides`), and `render_scale` and `dlss_model`, which go to the renderer.
 /// `dynamic_gi` is not among them: by name it also switches the voxel clipmap, which only
 /// gameplay's own call does.
-pub const GRAPHICS_ENV_NAMES: [&str; 16] = [
+pub const GRAPHICS_ENV_NAMES: [&str; 17] = [
     "anti_aliasing",
     "upscaler_quality",
     "sharpness",
@@ -77,6 +77,9 @@ pub const GRAPHICS_ENV_NAMES: [&str; 16] = [
     // The scalability's texture budget (Phase 28i), given to the renderer before the first
     // scene loads (`game::restore_scalability`), since it decides what that scene uploads.
     "texture_budget_mb",
+    // How far out terrains keep their finer levels, a scalability setting given to the renderer
+    // with the texture budget.
+    "terrain_detail",
 ];
 
 /// The names a project's `[graphics]` has laid over the scene ([`set_project_graphics`]).
@@ -253,7 +256,7 @@ fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32>
             "render_scale" => render_scale = Some(*value),
             "dlss_model" => dlss_model = Some(*value),
             // In force since before the scene loaded (`game::restore_scalability`).
-            "texture_budget_mb" => {}
+            "texture_budget_mb" | "terrain_detail" => {}
             _ => {
                 overrides.0.entry(name.clone()).or_insert(*value);
             }

@@ -633,8 +633,7 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
                     &mut foliage,
                     world.get::<TerrainTrees>(entity),
                     &stream.0,
-                    &layout,
-                    origin,
+                    (&layout, origin),
                     &views,
                 );
             }
@@ -697,8 +696,7 @@ fn grow(
     foliage: &mut TerrainFoliage,
     trees: Option<&TerrainTrees>,
     stream: &ackee_terrain::TerrainStreamer,
-    layout: &TerrainLayout,
-    origin: Vec3,
+    (layout, origin): (&TerrainLayout, Vec3),
     views: &[Vec3],
 ) {
     let nearest = |min: [f32; 2], size: f32| {

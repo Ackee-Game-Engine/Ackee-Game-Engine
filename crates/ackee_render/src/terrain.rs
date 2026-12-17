@@ -888,7 +888,10 @@ impl TerrainGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
-        placed: &[(Vec3, ackee_core::Handle<GpuTerrain>)],
+        (placed, scalability): (
+            &[(Vec3, ackee_core::Handle<GpuTerrain>)],
+            &crate::Scalability,
+        ),
         (camera, camera_view_proj): (Vec3, &Mat4),
         cascades: &[Mat4],
     ) -> (Vec<TerrainDraw>, u32, u32) {
@@ -901,7 +904,8 @@ impl TerrainGpu {
                 continue;
             };
             let layout = terrain.desc.layout();
-            let ranges = LodRanges::for_layout(&layout, terrain.desc.detail);
+            let detail = scalability.terrain_detail(terrain.desc.detail);
+            let ranges = LodRanges::for_layout(&layout, detail);
             let local_camera = camera - origin;
             let model = Mat4::from_translation(origin);
             let mut add = |ranges: &LodRanges, view_proj: &Mat4, instances: &mut Vec<_>| {
@@ -921,8 +925,7 @@ impl TerrainGpu {
             };
             let forward = add(&ranges, camera_view_proj, &mut instances);
             forward_nodes += (forward.end - forward.start) as u32;
-            let shadow_ranges =
-                LodRanges::for_layout(&layout, terrain.desc.detail * SHADOW_DETAIL_SCALE);
+            let shadow_ranges = LodRanges::for_layout(&layout, detail * SHADOW_DETAIL_SCALE);
             let cascades: Vec<_> = cascades
                 .iter()
                 .map(|view_proj| add(&shadow_ranges, view_proj, &mut instances))

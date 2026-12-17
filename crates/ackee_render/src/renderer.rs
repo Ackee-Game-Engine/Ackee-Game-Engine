@@ -18772,7 +18772,7 @@ impl RenderFrame {
             &self.device,
             &self.queue,
             &self.drawn.terrains,
-            &content.terrains,
+            (&content.terrains, &self.scalability),
             (camera.position, &view_proj),
             &cascade_view_projs,
         );

@@ -62,6 +62,11 @@ pub struct Scalability {
     /// gameplay reads of an emitter are the same at every density. An emitter marked
     /// `keep_density`, and one whose particles collide with the depth buffer, are left whole.
     pub particle_density: f32,
+    /// How many of its finest nodes away a terrain's finest level reaches, 2 to 16, each coarser
+    /// level reaching twice as far as the one before it. 3 (the default) on 4 m cells draws
+    /// them to 384 m and 32 m ones past 1.5 km; 6 takes both twice as far, so what stands on
+    /// distant ground stands on the ground that is there.
+    pub terrain_detail: f32,
 }
 
 /// What a texture group (Phase 75c, `[texture_groups]` in `ackee.toml`) asks of one material
@@ -98,6 +103,9 @@ impl TextureGroupLimits {
     }
 }
 
+/// The `terrain_detail` every terrain is drawn at unless a game or a player asks for another.
+pub const TERRAIN_DETAIL: f32 = 3.0;
+
 /// The largest `texture_budget_mb`: a terabyte, which is no budget at all.
 pub const MAX_TEXTURE_BUDGET_MB: u32 = 1 << 20;
 
@@ -123,6 +131,7 @@ impl Default for Scalability {
             shadow_filter: 0,
             texture_budget_mb: 0,
             particle_density: 1.0,
+            terrain_detail: TERRAIN_DETAIL,
         }
     }
 }
@@ -163,7 +172,13 @@ impl Scalability {
                 true => self.particle_density.clamp(0.0, 1.0),
                 false => plain.particle_density,
             },
+            terrain_detail: positive(self.terrain_detail, plain.terrain_detail).clamp(2.0, 16.0),
         }
+    }
+
+    /// What a terrain's own detail is drawn at under the setting: itself at the default.
+    pub fn terrain_detail(&self, detail: f32) -> f32 {
+        detail * (self.terrain_detail / TERRAIN_DETAIL)
     }
 
     /// A foliage layer's cull distance under the distance multiplier.

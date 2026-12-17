@@ -3406,6 +3406,7 @@ fn restore_scalability(world: &mut World) {
             "shadow_filter" => scalability.shadow_filter = value as u32,
             "texture_budget_mb" => scalability.texture_budget_mb = value as u32,
             "particle_density" => scalability.particle_density = value,
+            "terrain_detail" => scalability.terrain_detail = value,
             _ => {}
         }
     }
@@ -5772,9 +5773,6 @@ pub(crate) fn load_normal_map(world: &mut World, path: &Path) -> Option<Handle<G
     }
 }
 
-/// How many level-0 terrain nodes away the finest terrain detail reaches.
-pub const TERRAIN_DETAIL: f32 = 3.0;
-
 /// Creates a terrain's GPU state with its layer textures; streaming uploads the tiles.
 /// Headless worlds skip it.
 fn attach_terrain_renderer(
@@ -5833,7 +5831,7 @@ fn attach_terrain_renderer(
             .collect(),
         height_blend: manifest.height_blend,
         macro_variation: manifest.macro_variation,
-        detail: TERRAIN_DETAIL,
+        detail: ackee_render::scalability::TERRAIN_DETAIL,
         slots: terrain
             .tile_budget
             .clamp(1, ackee_render::terrain::MAX_TERRAIN_SLOTS),

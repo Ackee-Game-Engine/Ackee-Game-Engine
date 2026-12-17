@@ -1296,3 +1296,52 @@ fn a_decal_normal_map_leans_the_ground_along_the_layers_axes() {
     let away = brightness(toward_neg_z, from_pos_z);
     assert!(lit > away + 30, "green: {away} < {lit}");
 }
+
+/// The `terrain_detail` setting: at its default the frame it always was, and above it the finer
+/// levels further out, with no cracks between them, on both tiers.
+#[test]
+fn a_setting_keeps_the_finer_levels_further_out() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let asset = TerrainAsset::from_heights((8, 8), vec![TerrainLayer::new("ground")], hills);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let mut world = world_with(
+            Transform::from_xyz(0.0, 500.0, 900.0).looking_at(Vec3::new(0.0, 0.0, 650.0), Vec3::Y),
+        );
+        place(&mut renderer, &mut world, &asset, 4096.0, 60.0, Vec3::ZERO);
+        let mut at = |terrain_detail: Option<f32>| {
+            renderer.set_scalability(match terrain_detail {
+                Some(terrain_detail) => ackee_render::Scalability {
+                    terrain_detail,
+                    ..Default::default()
+                },
+                None => Default::default(),
+            });
+            renderer.render_world(&world).unwrap();
+            let image = renderer.read_pixels().unwrap();
+            (image, renderer.stats().terrain_nodes)
+        };
+        let (plain, few) = at(None);
+        let (three, same) = at(Some(3.0));
+        assert!(
+            plain.rgba8 == three.rgba8 && few == same,
+            "{tier:?}: 3 is what it was"
+        );
+        let (six, many) = at(Some(6.0));
+        eprintln!("{tier:?}: {few} nodes at 3, {many} at 6");
+        assert!(
+            many * 2 > few * 3,
+            "{tier:?}: {few} nodes at 3, {many} at 6"
+        );
+        // Every ray of this camera's meets the ground, so red is a crack.
+        for image in [&plain, &six] {
+            let holes = (0..WIDTH * HEIGHT)
+                .filter(|i| is_red(image.pixel(i % WIDTH, i / WIDTH)))
+                .count();
+            assert_eq!(holes, 0, "{tier:?}: no cracks");
+        }
+        renderer.set_scalability(Default::default());
+    }
+}

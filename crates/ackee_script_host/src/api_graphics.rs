@@ -214,6 +214,7 @@ fn get(world: &World, name: &str) -> f32 {
         "lod_bias" => renderer.scalability().lod_bias,
         "foliage_density" => renderer.scalability().foliage_density,
         "foliage_distance" => renderer.scalability().foliage_distance,
+        "terrain_detail" => renderer.scalability().terrain_detail,
         "shadow_resolution" => renderer.scalability().shadow_resolution as f32,
         "shadow_distance" => renderer.scalability().shadow_distance,
         "shadow_cascades" => renderer.scalability().shadow_cascades as f32,
@@ -524,7 +525,7 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         "texture_quality" | "mesh_quality" | "lod_bias" | "foliage_density"
         | "foliage_distance" | "shadow_resolution" | "shadow_distance" | "shadow_cascades"
         | "light_budget" | "fog_beams" | "shadow_filter" | "texture_budget_mb"
-        | "particle_density" => {
+        | "particle_density" | "terrain_detail" => {
             let Some(scalability) = scalability_with(renderer.scalability(), name, value) else {
                 return false;
             };
@@ -579,6 +580,9 @@ fn scalability_with(
             out.foliage_density = (0.0..=1.0).contains(&value).then_some(value)?;
         }
         "foliage_distance" => out.foliage_distance = positive()?,
+        "terrain_detail" => {
+            out.terrain_detail = (2.0..=16.0).contains(&value).then_some(value)?;
+        }
         "shadow_resolution" => {
             let size = whole(0.0, 4096.0)?;
             if size != 0 && size < 256 {
@@ -932,6 +936,7 @@ mod tests {
             ("fog_beams", 4096.0),
             ("shadow_filter", 0.0),
             ("particle_density", 1.0),
+            ("terrain_detail", 3.0),
             ("texture_budget_mb", 0.0),
             ("texture_resident_mb", 0.0),
             ("texture_streaming_active", 0.0),
@@ -952,6 +957,7 @@ mod tests {
             ("fog_beams", 1.0),
             ("shadow_filter", 2.0),
             ("particle_density", 0.25),
+            ("terrain_detail", 6.0),
             ("texture_budget_mb", 3000.0),
         ] {
             assert!(set(&mut world, name, value), "{name} takes {value}");
@@ -974,6 +980,8 @@ mod tests {
             ("particle_density", 1.5),
             ("particle_density", -0.1),
             ("particle_density", f32::NAN),
+            ("terrain_detail", 1.5),
+            ("terrain_detail", 17.0),
             ("texture_budget_mb", -1.0),
             ("texture_budget_mb", 12.5),
             ("texture_resident_mb", 100.0),

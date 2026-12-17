@@ -473,6 +473,12 @@ presses them each fixed tick:
 A game that wants something else to leave a mark — a dragged crate, a landing ship — calls
 `SurfaceGrid::stamp_track` itself.
 
+In settled weather it costs next to nothing: the ground under the window is read again, a band of
+rows a tick, only after a tile, a map or the water has changed, and a row of cells is stepped only
+while something can change it (rain or snow falling, ground drying, snow melting, a puddle
+evaporating). What is left runs across the worker threads. The state is the same, bit for bit,
+as if every cell had been stepped.
+
 Query it with `wetness_at(x, z)`, `snow_depth_at(x, z)` and `track_at(x, z)` (bilinear; ground
 outside the window answers from the weather's globals). `SurfaceGrid::pack` renders the window
 into one `Rgba8` image — R wetness, G snow over 0.5 m, B track, A the baked puddle mask — which

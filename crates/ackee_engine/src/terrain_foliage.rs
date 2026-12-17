@@ -468,8 +468,8 @@ fn flash_position(
 /// `None`, and a frame drawn with `None` is byte for byte the frame the same scene drew before
 /// there was any surface state.
 ///
-/// Packed every [`SURFACE_UPLOAD_PERIOD`](ackee_render::SURFACE_UPLOAD_PERIOD) frames, and
-/// whenever the window has moved by a texel since the last pack. A quarter of a megabyte of
+/// Packed every [`SURFACE_UPLOAD_PERIOD`](ackee_render::SURFACE_UPLOAD_PERIOD) frames in which
+/// the state has changed, and whenever the window has moved by a texel since the last pack. A quarter of a megabyte of
 /// texels is not free to fill in and not free to upload, and in four frames at sixty a second
 /// a walking camera has moved the window by a third of a cell. Between packs the renderer
 /// keeps the last image, which is what it would have uploaded anyway: the version the frame
@@ -495,7 +495,7 @@ pub fn feed_surface_state(world: &mut World, camera: Vec3) {
     );
     let due = match world.resource::<SurfaceFeed>() {
         Some(feed) => {
-            feed.frame % ackee_render::SURFACE_UPLOAD_PERIOD == 0
+            (feed.frame % ackee_render::SURFACE_UPLOAD_PERIOD == 0 && feed.state != grid.version())
                 || feed.centre != [snapped.x, snapped.z]
         }
         None => true,
@@ -514,6 +514,7 @@ pub fn feed_surface_state(world: &mut World, camera: Vec3) {
         world.insert_resource(SurfaceFeed {
             frame: 0,
             centre: [snapped.x, snapped.z],
+            state: grid.version(),
             version,
             image,
             exposure,
@@ -547,6 +548,8 @@ struct SurfaceFeed {
     frame: u64,
     /// The snapped centre the window was packed around.
     centre: [f32; 2],
+    /// The grid's version the window was packed from, the same while there is nothing new in it.
+    state: u64,
     /// The grid's version when it was packed, which is what tells the renderer whether to
     /// upload.
     version: u64,

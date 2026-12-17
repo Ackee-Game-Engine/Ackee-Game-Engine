@@ -95,6 +95,8 @@ pub struct TerrainStreamer {
     overrides: HashMap<(u32, u32), Arc<TileData>>,
     update: u64,
     reads_started: u64,
+    /// Moved by every tile that loads, goes or is replaced.
+    revision: u64,
 }
 
 impl TerrainStreamer {
@@ -124,6 +126,7 @@ impl TerrainStreamer {
             overrides: HashMap::new(),
             update: 0,
             reads_started: 0,
+            revision: 0,
         }
     }
 
@@ -168,10 +171,17 @@ impl TerrainStreamer {
         match self.loaded.get_mut(&tile) {
             Some(loaded) => {
                 loaded.data = data;
+                self.revision += 1;
                 true
             }
             None => false,
         }
+    }
+
+    /// A number that stays as it is while the loaded tiles and what is in them do: what was
+    /// worked out from them at the same revision still holds.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Whether tile `(x, z)` loads from an override.
@@ -375,6 +385,7 @@ impl TerrainStreamer {
                 used: self.update,
             },
         );
+        self.revision += 1;
         update.loaded.push(tile);
     }
 
@@ -391,6 +402,7 @@ impl TerrainStreamer {
                 break;
             };
             self.loaded.remove(&tile);
+            self.revision += 1;
             update.evicted.push(tile);
         }
     }

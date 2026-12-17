@@ -24,6 +24,13 @@
 //! `snow_cover`, so the edge of the window agrees with the global parameter rather than
 //! stepping at it. Ground beyond the window answers from those globals too.
 //!
+//! **What it costs.** Most ticks of most games change nothing here: the ground is what it was,
+//! it is not raining, and a dry cell dries to a dry cell. So the ground is read again only
+//! when something says it may differ ([`GroundState`]) and a row of cells that nothing can change
+//! is left alone ([`Still`]). Both leave out only work whose result is the value already there,
+//! bit for bit; what is left is done across the threads, a row at a time, and no row reads
+//! another.
+//!
 //! **Determinism.** Flat `Vec<f32>`, fixed loop order, no hash maps and no clock: the state
 //! after N ticks is a pure function of the weather and the camera path, so
 //! [`SurfaceGrid::hash`] goes in the report beside the weather's and two runs on any number of
@@ -344,6 +351,126 @@ const PACK_BAND_ROWS: usize = 16;
 /// two states of any two grids share a version.
 static NEXT_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// What the ground under the grid was read from: while it is the same, so is every reading of it.
+#[derive(Debug, Clone, Default)]
+pub struct GroundState {
+    /// Each terrain, where it stands, and its [`TerrainStreamer::revision`].
+    ///
+    /// [`TerrainStreamer::revision`]: ackee_terrain::TerrainStreamer::revision
+    terrains: Vec<(Entity, Vec3, u64)>,
+    /// The scene's water, which is shared as long as it does not change.
+    water: Option<std::sync::Arc<ackee_water::WaterField>>,
+}
+
+impl PartialEq for GroundState {
+    fn eq(&self, other: &Self) -> bool {
+        self.terrains == other.terrains
+            && match (&self.water, &other.water) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+    }
+}
+
+/// Rows of cells one thread steps at a time.
+const STEP_ROWS: usize = 32;
+
+/// What a step of the grid is worked out with, the same for every cell.
+struct Rules {
+    settings: SurfaceSettings,
+    /// The cosines of the slopes that hold no snow and all of it.
+    steep: f32,
+    gentle: f32,
+    step: f32,
+    /// How strongly the sun dries puddles that fill on their own; `None` where they do not.
+    sun: Option<f32>,
+}
+
+/// One row of the grid's cells, for a thread to step by itself.
+struct Row<'a> {
+    wetness: &'a mut [f32],
+    snow: &'a mut [f32],
+    track: &'a mut [f32],
+    fill: &'a mut [f32],
+    sky: &'a [f32],
+    puddle: &'a [f32],
+    up: &'a [f32],
+    water: &'a [f32],
+    /// Each cell's own rates where the weather map varies; empty for the whole grid's.
+    rates: &'a [Rates],
+    still: &'a mut Still,
+}
+
+impl Row<'_> {
+    fn step(&mut self, rules: &Rules, global: Rates) {
+        let count = self.wetness.len();
+        // One length for every plane, so the loops below need not ask again cell by cell.
+        let (wetness, snow) = (&mut self.wetness[..count], &mut self.snow[..count]);
+        let (track, fill) = (&mut self.track[..count], &mut self.fill[..count]);
+        let (sky, puddle) = (&self.sky[..count], &self.puddle[..count]);
+        let (up, water) = (&self.up[..count], &self.water[..count]);
+        let s = &rules.settings;
+        let step = rules.step;
+        let settles = (rules.gentle - rules.steep).max(1e-4);
+        let mut still = Still {
+            dry: true,
+            bare: true,
+        };
+        for index in 0..count {
+            // Where the weather map varies the cell's own weather, else the camera's.
+            let r = self.rates.get(index).copied().unwrap_or(global);
+            let sky = sky[index];
+            if let Some(sun) = rules.sun
+                && puddle[index] > 0.0
+            {
+                // Rain fills a hollow where it reaches; the sun, warmth and wind take it away,
+                // slower in the shade.
+                let sun = s.shade_drying + (1.0 - s.shade_drying) * sky * sun;
+                let next = fill[index] + (r.puddle_fill * sky - r.evaporation * sun) * step;
+                fill[index] = next.clamp(0.0, 1.0);
+            }
+            let wet = wetness[index];
+            // Rain only reaches ground that can see the sky; drying is slower in the shade.
+            let dry = r.drying * (s.shade_drying + (1.0 - s.shade_drying) * sky);
+            let mut now =
+                (wet + ((1.0 - wet) * r.wetting * sky - wet * dry) * step).clamp(0.0, 1.0);
+
+            // Snow settles on ground flat enough to hold it and melts above freezing.
+            let settle = ((up[index] - rules.steep) / settles).clamp(0.0, 1.0);
+            let mut depth = (snow[index] + (r.snowfall * sky * settle - r.melt) * step).max(0.0);
+
+            // Snowfall fills tracks back in; nothing else does.
+            let mut pressed = (track[index] - r.refill * step).max(0.0);
+
+            // Under water the ground is soaked and holds no snow; the swash wets a shore.
+            let under = water[index];
+            if under >= 1.0 {
+                (now, depth, pressed) = (1.0, 0.0, 0.0);
+            } else if under > 0.0 {
+                now = now.max(under);
+            }
+            wetness[index] = now;
+            snow[index] = depth;
+            track[index] = pressed;
+            still.dry &= now == 0.0 || under >= 1.0 || now == under;
+            still.dry &= fill[index] == 0.0 || puddle[index] <= 0.0;
+            still.bare &= depth == 0.0;
+        }
+        *self.still = still;
+    }
+}
+
+/// What a row of cells is at rest in, as its last step found it: a step in which nothing falls
+/// cannot change it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Still {
+    /// No cell has anything left to dry: bone dry, soaked by the water it lies under, or wetted by
+    /// the swash and no more; and no puddle of its own.
+    dry: bool,
+    /// No cell holds snow.
+    bare: bool,
+}
+
 /// The authoritative surface state around the camera. A world resource, inserted with the
 /// weather and removed with it.
 #[derive(Debug, Clone)]
@@ -389,6 +516,12 @@ pub struct SurfaceGrid {
     /// The baked maps, by the file they came from. `None` records a file that is not there, so
     /// a missing map is looked for once rather than every tick.
     maps: Vec<(PathBuf, Option<SkyExposure>)>,
+    /// What the ground was last read from, where the caller says; and the bands read since that
+    /// changed, all of them once the whole window is up to date with it.
+    ground: Option<GroundState>,
+    read: u32,
+    /// Each row's rest, forgotten by whatever writes to the row.
+    still: Vec<Still>,
 }
 
 impl Default for SurfaceGrid {
@@ -438,7 +571,25 @@ impl SurfaceGrid {
             settings,
             details: None,
             maps: Vec::new(),
+            ground: None,
+            read: 0,
+            still: vec![Still::default(); cells as usize],
         }
+    }
+
+    /// Says what the ground is about to be read from. The window is read again, a band a tick,
+    /// when that is not what it was; a grid that is never told reads a band every tick, as it
+    /// cannot know.
+    pub fn ground_from(&mut self, state: GroundState) {
+        if self.ground.as_ref() != Some(&state) {
+            self.ground = Some(state);
+            self.read = 0;
+        }
+    }
+
+    /// Whether every cell has been read from the ground as it is.
+    fn ground_is_read(&self) -> bool {
+        self.ground.is_some() && self.read >= REFRESH_BANDS
     }
 
     /// Turns on what a scene's `surfaces` section asks for (Phase 53f), or off with `None`.
@@ -555,7 +706,6 @@ impl SurfaceGrid {
         ground: &impl Fn(f32, f32) -> Ground,
         field: Option<&dyn Fn(Vec3) -> CellWeather>,
     ) {
-        self.touch();
         let count = (self.cells * self.cells) as usize;
         let mut whole = !self.warmed;
         match field {
@@ -573,8 +723,9 @@ impl SurfaceGrid {
         }
         self.shift_to(camera, weather, ground, field);
         if whole {
-            self.refresh_rows(0, self.cells, ground, field, camera.y);
+            self.refresh_rows(0, self.cells, Some(ground), field, camera.y);
             self.warmed = true;
+            self.read = REFRESH_BANDS;
         } else {
             self.refresh_band(ground, field, camera.y);
         }
@@ -633,6 +784,8 @@ impl SurfaceGrid {
         if shift == [0, 0] {
             return;
         }
+        self.touch();
+        self.still.fill(Still::default());
         let cells = self.cells as i32;
         // Every plane moves in place, so a step of the camera costs a copy of the window and no
         // allocation (it was ten fresh planes, 3.4 MB, a shift).
@@ -698,30 +851,49 @@ impl SurfaceGrid {
     ) {
         let rows = self.cells.div_ceil(REFRESH_BANDS).max(1);
         let first = self.band * rows;
+        // The bands go round whether or not there is anything to read, so a change is taken in by
+        // the same rows on the same ticks however long nothing had changed before it.
         self.band = (self.band + 1) % REFRESH_BANDS;
-        self.refresh_rows(first, rows, ground, field, camera_y);
+        let ground = (!self.ground_is_read()).then_some(ground);
+        if ground.is_some() || field.is_some() {
+            self.refresh_rows(first, rows, ground, field, camera_y);
+        }
+        self.read = (self.read + 1).min(REFRESH_BANDS);
     }
 
-    /// Re-reads rows of ground, and where the weather map varies samples their weather again
-    /// at the height just read.
+    /// Re-reads rows of ground (or with `None` leaves it as it was read), and where the weather
+    /// map varies samples their weather again at the height under each cell.
     fn refresh_rows(
         &mut self,
         first: u32,
         rows: u32,
-        ground: &impl Fn(f32, f32) -> Ground,
+        ground: Option<&impl Fn(f32, f32) -> Ground>,
         field: Option<&dyn Fn(Vec3) -> CellWeather>,
         camera_y: f32,
     ) {
         for z in first..(first + rows).min(self.cells) {
+            let mut differs = false;
             for x in 0..self.cells {
                 let index = (z * self.cells + x) as usize;
                 let (px, pz) = self.cell_centre(x, z);
-                let read = ground(px, pz);
-                self.sky[index] = read.sky;
-                self.puddle[index] = read.puddle;
-                self.up[index] = read.up;
-                self.water[index] = read.water;
-                self.height[index] = read.height.unwrap_or(f32::NAN);
+                if let Some(ground) = ground {
+                    let read = ground(px, pz);
+                    let height = read.height.unwrap_or(f32::NAN);
+                    differs |= [
+                        (self.sky[index], read.sky),
+                        (self.puddle[index], read.puddle),
+                        (self.up[index], read.up),
+                        (self.water[index], read.water),
+                        (self.height[index], height),
+                    ]
+                    .iter()
+                    .any(|(was, is)| was.to_bits() != is.to_bits());
+                    self.sky[index] = read.sky;
+                    self.puddle[index] = read.puddle;
+                    self.up[index] = read.up;
+                    self.water[index] = read.water;
+                    self.height[index] = height;
+                }
                 if let Some(field) = field
                     && !self.regional.is_empty()
                 {
@@ -729,6 +901,10 @@ impl SurfaceGrid {
                     self.regional[index] = field(point);
                     self.rates[index] = Rates::of(&self.settings, &self.regional[index]);
                 }
+            }
+            if differs {
+                self.still[z as usize] = Still::default();
+                self.touch();
             }
         }
     }
@@ -750,40 +926,65 @@ impl SurfaceGrid {
             .cos();
         self.dynamic |= weather.dynamic;
         let regional = !self.regional.is_empty();
-        for index in 0..self.wetness.len() {
-            // Where the weather map varies the cell's own weather, else the camera's.
-            let r = if regional { self.rates[index] } else { global };
-            let sky = self.sky[index];
-            if weather.dynamic && self.puddle[index] > 0.0 {
-                // Rain fills a hollow where it reaches; the sun, warmth and wind take it away,
-                // slower in the shade.
-                let sun = s.shade_drying + (1.0 - s.shade_drying) * sky * weather.sun.max(0.25);
-                let next = self.fill[index] + (r.puddle_fill * sky - r.evaporation * sun) * step;
-                self.fill[index] = next.clamp(0.0, 1.0);
+        let rules = Rules {
+            settings: s,
+            steep,
+            gentle,
+            step,
+            sun: weather.dynamic.then(|| weather.sun.max(0.25)),
+        };
+        // Drifts move the snow about after this, so with them nothing is ever at rest.
+        let quiet =
+            !regional && self.details.is_none() && global.wetting == 0.0 && global.snowfall == 0.0;
+        let cells = self.cells as usize;
+        // A row apart: its planes, what the ground is like under it, and where its rest is kept.
+        let grounds = self
+            .sky
+            .chunks(cells)
+            .zip(self.puddle.chunks(cells))
+            .zip(self.up.chunks(cells).zip(self.water.chunks(cells)));
+        let mut rows: Vec<Row<'_>> = self
+            .wetness
+            .chunks_mut(cells)
+            .zip(self.snow.chunks_mut(cells))
+            .zip(
+                self.track
+                    .chunks_mut(cells)
+                    .zip(self.fill.chunks_mut(cells)),
+            )
+            .zip(grounds)
+            .zip(&mut self.still)
+            .enumerate()
+            .filter(|(_, (_, still))| !(quiet && still.dry && (still.bare || global.melt == 0.0)))
+            .map(
+                |(z, ((((wetness, snow), (track, fill)), ((sky, puddle), (up, water))), still))| {
+                    Row {
+                        wetness,
+                        snow,
+                        track,
+                        fill,
+                        sky,
+                        puddle,
+                        up,
+                        water,
+                        rates: match regional {
+                            true => &self.rates[z * cells..(z + 1) * cells],
+                            false => &[],
+                        },
+                        still,
+                    }
+                },
+            )
+            .collect();
+        let stepped = !rows.is_empty();
+        ackee_core::tasks::par_chunks_mut(&mut rows, STEP_ROWS, |_, rows| {
+            for row in rows {
+                row.step(&rules, global);
             }
-            let wet = self.wetness[index];
-            // Rain only reaches ground that can see the sky; drying is slower in the shade.
-            let dry = r.drying * (s.shade_drying + (1.0 - s.shade_drying) * sky);
-            self.wetness[index] =
-                (wet + ((1.0 - wet) * r.wetting * sky - wet * dry) * step).clamp(0.0, 1.0);
-
-            // Snow settles on ground flat enough to hold it and melts above freezing.
-            let settle = ((self.up[index] - steep) / (gentle - steep).max(1e-4)).clamp(0.0, 1.0);
-            let depth = self.snow[index] + (r.snowfall * sky * settle - r.melt) * step;
-            self.snow[index] = depth.max(0.0);
-
-            // Snowfall fills tracks back in; nothing else does.
-            self.track[index] = (self.track[index] - r.refill * step).max(0.0);
-
-            // Under water the ground is soaked and holds no snow; the swash wets a shore.
-            let water = self.water[index];
-            if water >= 1.0 {
-                self.wetness[index] = 1.0;
-                self.snow[index] = 0.0;
-                self.track[index] = 0.0;
-            } else if water > 0.0 {
-                self.wetness[index] = self.wetness[index].max(water);
-            }
+        });
+        drop(rows);
+        if stepped {
+            self.touch();
         }
         // Phase 53f's planes, a pass of their own so the loop above is the one it was.
         if self.details.is_some() {
@@ -971,7 +1172,6 @@ impl SurfaceGrid {
     /// may call it for anything else that should leave a mark.
     pub fn stamp_track(&mut self, position: Vec3, radius: f32, depth: f32) {
         let depth = depth.clamp(0.0, 1.0);
-        self.touch();
         // Never narrower than a cell. A boot is twenty centimetres across and a cell is two
         // metres, so a footprint taken at its own width would fall between cell centres and
         // press nothing at all; a grid this coarse records that something walked here, not the
@@ -1006,7 +1206,9 @@ impl SurfaceGrid {
                     details.press_mud(index, pressed, self.wetness[index], self.snow[index]);
                 }
             }
+            self.touch();
         }
+        let mut marked = false;
         for z in (cz - reach)..=(cz + reach) {
             for x in (cx - reach)..=(cx + reach) {
                 if x < 0 || z < 0 || x >= self.cells as i32 || z >= self.cells as i32 {
@@ -1023,8 +1225,12 @@ impl SurfaceGrid {
                     continue;
                 }
                 let pressed = depth * cover * (1.0 - distance / radius);
+                marked |= pressed > self.track[index];
                 self.track[index] = self.track[index].max(pressed);
             }
+        }
+        if marked {
+            self.touch();
         }
     }
 
@@ -1297,6 +1503,7 @@ impl SurfaceGrid {
                 }
             };
             self.maps.push((file.clone(), map));
+            self.read = 0;
         }
     }
 
@@ -1307,6 +1514,7 @@ impl SurfaceGrid {
 
     /// Puts a map in directly, for tests and for tools that bake in memory.
     pub fn insert_map(&mut self, file: PathBuf, map: SkyExposure) {
+        self.read = 0;
         match self.maps.iter_mut().find(|(path, _)| *path == file) {
             Some(slot) => slot.1 = Some(map),
             None => self.maps.push((file, Some(map))),
@@ -1469,13 +1677,24 @@ pub fn update_surface(view: &mut (impl WorldView + Hierarchy)) {
         .filter_map(|(entity, _)| view.get::<Terrain>(*entity))
         .map(|terrain| exposure_path(&terrain.asset))
         .collect();
-    if let Some(grid) = view.resource_mut::<SurfaceGrid>() {
-        grid.load_maps(&files);
-    }
     let water = view
         .resource::<ackee_physics::Physics>()
         .map(ackee_physics::Physics::water_shared)
         .filter(|field| !field.bodies.is_empty());
+    let state = GroundState {
+        terrains: terrains
+            .iter()
+            .filter_map(|&(entity, origin)| {
+                let stream = view.get::<TerrainStream>(entity)?;
+                Some((entity, origin, stream.0.revision()))
+            })
+            .collect(),
+        water: water.clone(),
+    };
+    if let Some(grid) = view.resource_mut::<SurfaceGrid>() {
+        grid.load_maps(&files);
+        grid.ground_from(state);
+    }
 
     view.with_resource_mut::<SurfaceGrid, _>(|grid, view| {
         // Out of the grid for the length of the step, so the probe below can read the maps
@@ -2150,6 +2369,74 @@ mod tests {
     }
 
     /// A version is new whenever the planes may have changed and the same while they have not.
+    /// The grid that leaves out what cannot change anything is the grid that does it all: the
+    /// same bits through dry days, rain, snow, frost, a thaw, a walking camera, footprints, a
+    /// lake and a swash, whether or not it is told what its ground is read from.
+    #[test]
+    fn leaving_out_idle_work_changes_no_bit() {
+        // A hill for slopes, sky under half of it, a lake and its shore, hollows.
+        let ground = |lake: f32| {
+            move |x: f32, z: f32| Ground {
+                up: (1.0 - (x * 0.01).sin().abs() * 0.5).clamp(0.0, 1.0),
+                sky: if z > 20.0 { 0.0 } else { 0.9 },
+                puddle: if (x as i32 / 8) % 3 == 0 { 0.6 } else { 0.0 },
+                water: (lake - x.hypot(z)).clamp(0.0, 4.0) / 4.0,
+                height: Some(x * 0.1),
+            }
+        };
+        let day = |rain: f32, snow: f32, temperature: f32, wind: f32| Precipitation {
+            rain,
+            snow,
+            temperature,
+            wind,
+            dynamic: true,
+            sun: 0.4,
+            ..Default::default()
+        };
+        // What it did before any of it was left out: every row, every tick.
+        let mut plain = SurfaceGrid::new(&Precipitation::default(), SurfaceSettings::default());
+        let mut idle = plain.clone();
+        let mut skipped = 0;
+        for tick in 0..900u32 {
+            let gust = (tick as f32 * 0.7).sin() * 3.0 + 4.0;
+            let weather = match tick / 100 {
+                0 | 1 => day(0.0, 0.0, 12.0, gust),
+                2 => day(0.8, 0.0, 12.0, gust),
+                3 => day(0.0, 0.0, 30.0, gust),
+                4 => day(0.0, 1.0, -4.0, gust),
+                5 | 6 => day(0.0, 0.0, -4.0, gust),
+                _ => day(0.0, 0.0, 90.0, gust),
+            };
+            let camera = match tick {
+                150..400 => Vec3::new(tick as f32 * 0.3, 2.0, 0.0),
+                _ => Vec3::new(40.0, 2.0, 0.0),
+            };
+            // The lake rises once, which the ground's state says.
+            let rises = tick >= 60;
+            let ground = ground(if rises { 60.0 } else { 40.0 });
+            let state = GroundState {
+                terrains: vec![(Entity::from_bits(1), Vec3::ZERO, u64::from(rises))],
+                water: None,
+            };
+            let before = idle.version();
+            plain.still.fill(Still::default());
+            plain.advance(&weather, 1.0 / 60.0, camera, &ground);
+            idle.ground_from(state);
+            idle.advance(&weather, 1.0 / 60.0, camera, &ground);
+            if tick % 37 == 0 {
+                for grid in [&mut plain, &mut idle] {
+                    grid.stamp_track(Vec3::new(44.0, 0.0, -6.0), 1.0, 0.8);
+                }
+            }
+            assert_eq!(plain.hash(), idle.hash(), "tick {tick}");
+            for (a, b) in [(&plain.fill, &idle.fill), (&plain.height, &idle.height)] {
+                assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+            skipped += u32::from(idle.version() == before);
+        }
+        assert!(skipped > 100, "and it did rest: {skipped} ticks");
+    }
+
     #[test]
     fn the_version_moves_with_the_state() {
         let mut grid = snowed();

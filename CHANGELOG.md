@@ -254,6 +254,9 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Changed
 
+- The surface state of a level with weather costs 7 microseconds a tick in settled dry weather,
+  where it cost 6.7 milliseconds, on servers too: ground that has not changed is not read again
+  and cells nothing can change are not stepped. The state and its hash are the same bit for bit.
 - A game's window builds its renderer's pipelines on a thread of its own, with the startup
   splash showing, so the window keeps answering through a cold start: iOS no longer ends a
   game whose first launch compiles its shaders for longer than it allows, and a desktop no

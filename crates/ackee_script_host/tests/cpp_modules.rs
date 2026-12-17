@@ -61,6 +61,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppForecaster",
             "probe_cpp20.CppGamer",
             "probe_cpp20.CppGroundskeeper",
+            "probe_cpp20.CppGunner",
             "probe_cpp20.CppHandheld",
             "probe_cpp20.CppHeard",
             "probe_cpp20.CppInventory",
@@ -140,6 +141,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppForecaster",
             "probe_cpp23.CppGamer",
             "probe_cpp23.CppGroundskeeper",
+            "probe_cpp23.CppGunner",
             "probe_cpp23.CppHandheld",
             "probe_cpp23.CppHeard",
             "probe_cpp23.CppInventory",
@@ -481,6 +483,24 @@ fn cpp_touch_and_the_phone_from_gameplay_code() {
                 }
                 _ => assert_eq!(a, b, "{target}.{name}"),
             }
+        }
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.57: a thermal sight from C++ gameplay code, through the check the Rust probe runs.
+#[test]
+fn cpp_a_thermal_view_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let type_name = format!("{target}.CppGunner");
+        common::check_gunner(&mut host, &mut world, &type_name, false);
+        if common::scope_world(&mut world) {
+            common::check_gunner(&mut host, &mut world, &type_name, true);
         }
         host.unload_all(&mut world);
     }

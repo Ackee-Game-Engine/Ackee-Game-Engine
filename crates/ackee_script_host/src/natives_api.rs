@@ -257,6 +257,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(scope_view());
     natives.extend(terrain_trees());
     natives.extend(joining());
+    natives.extend(thermal_view());
     natives
 }
 
@@ -8854,5 +8855,51 @@ fn joining() -> Vec<Native> {
             },
         )
         .at("Networking", &["net_token_issue"]),
+    ]
+}
+
+// ----- A thermal imager's picture (ABI 1.57, ADR 0159) ------------------------------------------
+
+fn thermal_view() -> Vec<Native> {
+    use crate::natives_abi151::host as host_mode;
+    use ackee_render::ThermalView;
+    vec![
+        context(
+            "set_thermal_view",
+            IMPURE,
+            &[
+                ("white_hot", TypeDesc::Bool),
+                ("gain", TypeDesc::F32),
+                ("noise", TypeDesc::F32),
+                ("resolution", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let view = ThermalView {
+                    white_hot: boolean(&args[0]),
+                    gain: float(&args[1]),
+                    noise: float(&args[2]),
+                    resolution: float(&args[3]),
+                };
+                let shown = host_mode(host, false, |_, world| {
+                    crate::api_thermal::set_thermal_view(world, Some(view))
+                });
+                Ok(Some(PropertyValue::Bool(shown)))
+            },
+        )
+        .at("Rendering|Camera", &["thermal_view_set"]),
+        context(
+            "clear_thermal_view",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                let off = host_mode(host, false, |_, world| {
+                    crate::api_thermal::set_thermal_view(world, None)
+                });
+                Ok(Some(PropertyValue::Bool(off)))
+            },
+        )
+        .at("Rendering|Camera", &["thermal_view_set"]),
     ]
 }

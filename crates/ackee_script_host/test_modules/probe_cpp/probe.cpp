@@ -829,6 +829,30 @@ public:
 };
 ACKEE_REGISTER(CppCaller);
 
+// A thermal sight from gameplay code (ABI 1.57), like `Gunner` in the Rust probe. Must be answered
+// the same, in the same order.
+class CppGunner : public ackee::Component {
+    ACKEE_COMPONENT(CppGunner)
+public:
+    ACKEE_PROPERTY(bool, has_thermal) = false;
+    ACKEE_PROPERTY(bool, on) = false;
+    ACKEE_PROPERTY(bool, no_gain) = false;
+    ACKEE_PROPERTY(bool, off) = false;
+
+    void look() {
+        const ackee::ThermalView sight{false, 2.0f, 0.5f, 0.5f};
+        has_thermal = has_thermal_view();
+        on = set_thermal_view(sight);
+        ackee::ThermalView blind = sight;
+        blind.gain = 0.0f;
+        no_gain = set_thermal_view(blind);
+    }
+    void look_up() { off = set_thermal_view(std::nullopt); }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(look), ACKEE_FUNCTION(look_up))
+};
+ACKEE_REGISTER(CppGunner);
+
 // Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
 // give the same report as it does on the same mesh, in the same order.
 class CppNavigator : public ackee::Component {

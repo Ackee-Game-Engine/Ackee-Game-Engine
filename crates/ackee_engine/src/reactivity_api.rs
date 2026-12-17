@@ -84,6 +84,7 @@ fn known(name: &str) -> Option<Known> {
         "StreamingSource" => defaulted::<StreamingSource>(),
         "Visibility" => defaulted::<Visibility>(),
         "Appearance" => defaulted::<Appearance>(),
+        "Heat" => defaulted::<ackee_render::Heat>(),
         "Portal" => defaulted::<Portal>(),
         _ => return None,
     })

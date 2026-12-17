@@ -4199,6 +4199,16 @@ pub struct ParticlesDesc {
     /// a preset that thins smoke and motes would otherwise leave some of them undrawn.
     #[serde(skip_serializing_if = "is_default")]
     pub keep_density: bool,
+    /// How many kelvin hotter than the air these particles are, to a thermal imager
+    /// (`set_thermal_view`): 900 for a fire, 300 for an exhaust, 1 for dust. Left out, it is the
+    /// `Heat` of the entity, and without one told from how brightly they shine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(range(-100.0, 1000.0))]
+    pub heat: Option<f32>,
+    /// Hides what is behind it from a thermal imager as it does from the eye: the smoke of a
+    /// grenade made for that. Any other smoke lets most of the warmth through.
+    #[serde(skip_serializing_if = "is_default")]
+    pub blocks_thermal: bool,
 }
 
 /// A trail (Phase 41e): a camera-facing ribbon through the points something has passed,
@@ -4602,6 +4612,8 @@ impl Default for ParticlesDesc {
             stretch: 0.0,
             trail: None,
             keep_density: false,
+            heat: None,
+            blocks_thermal: false,
         }
     }
 }

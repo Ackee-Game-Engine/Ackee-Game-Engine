@@ -461,6 +461,9 @@ pub const ACKEE_TERRAIN_TREES_MINOR: u32 = 57;
 /// ([`AckeeApi::net_connect`] to [`AckeeApi::net_token_issue`], ADR 0158). Modules check
 /// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 pub const ACKEE_NET_JOIN_MINOR: u32 = 57;
+/// The first minor version with a thermal imager's picture ([`AckeeApi::thermal_view_set`], ADR
+/// 0159). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+pub const ACKEE_THERMAL_VIEW_MINOR: u32 = 57;
 /// [`AckeeApi::net_state`]: this machine is on its own.
 pub const ACKEE_NET_STATE_OFFLINE: u32 = 0;
 /// Looking a server up, reaching it, or waiting for its welcome.
@@ -6295,6 +6298,32 @@ pub struct AckeeApi {
         out: *mut c_char,
         capacity: usize,
     ) -> usize,
+
+    // And a thermal imager's picture (ADR 0159). `ACKEE_THERMAL_VIEW_MINOR`. ------------------
+    /// Draws the frame as a thermal imager sees it: every surface by how warm it is, from the sun
+    /// on it, its material and the `Heat` of its entity, with fires, exhausts and flares glowing,
+    /// fog and most smoke seen through, and the sky cold. A null `view` goes back to the lit frame.
+    /// It stays as set, across frames and scene loads, under the game's interface. True when it
+    /// will be drawn, or for null when it is off; false, leaving it as it was, for a view that is not
+    /// one (a gain or a resolution not above 0, a noise below it, a number that is not finite), and
+    /// false, with the lit frame, where there is no renderer (a headless run) or on the Downlevel
+    /// tier, which draws none. Refused in a parallel tick.
+    pub thermal_view_set:
+        unsafe extern "C" fn(host: *mut c_void, view: *const AckeeThermalView) -> bool,
+}
+
+/// A thermal imager's picture ([`AckeeApi::thermal_view_set`], ABI 1.57).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeThermalView {
+    /// 1 for hot things white on black, 0 for black on white.
+    pub white_hot: u32,
+    /// How much of the picture a degree takes: 1 for ground by day with contrast to spare.
+    pub gain: f32,
+    /// The sensor's noise, 0 for none to 1 for an old one.
+    pub noise: f32,
+    /// The sensor's pixels along each side, as a share of the window's: above 0, to 1.
+    pub resolution: f32,
 }
 
 /// A painted tree of a terrain ([`AckeeApi::terrain_tree_at`], ABI 1.57).
@@ -7660,7 +7689,10 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, terrain_tree_felled) == ACKEE_API_1_56_SIZE + 2 * 8);
     // And joining from gameplay (ADR 0158), `net_connect` to `net_token_issue`.
     assert!(std::mem::offset_of!(AckeeApi, net_connect) == ACKEE_API_1_56_SIZE + 3 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_56_SIZE + 8 * 8);
+    // And a thermal imager's picture (ADR 0159), `thermal_view_set`.
+    assert!(std::mem::offset_of!(AckeeApi, thermal_view_set) == ACKEE_API_1_56_SIZE + 8 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_56_SIZE + 9 * 8);
+    assert!(size_of::<AckeeThermalView>() == 16);
     assert!(size_of::<AckeeTerrainTree>() == 52);
     assert!(std::mem::offset_of!(AckeeTerrainTree, position) == 24);
     assert!(std::mem::offset_of!(AckeeTerrainTree, direction) == 40);

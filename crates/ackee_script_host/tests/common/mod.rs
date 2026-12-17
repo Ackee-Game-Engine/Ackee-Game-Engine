@@ -13,6 +13,7 @@ mod follow_ups;
 mod frameworks;
 mod front_of_house;
 mod full_body;
+mod gunner;
 mod handheld;
 mod inventory;
 mod layouts;
@@ -55,6 +56,8 @@ pub use frameworks::check_frameworks;
 pub use front_of_house::{FrontOfHouse, check_front_of_house};
 #[allow(unused_imports)]
 pub use full_body::check_full_body;
+#[allow(unused_imports)]
+pub use gunner::check_gunner;
 #[allow(unused_imports)]
 pub use handheld::check_handheld;
 #[allow(unused_imports)]

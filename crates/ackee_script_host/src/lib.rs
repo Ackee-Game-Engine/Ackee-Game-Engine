@@ -76,6 +76,7 @@ mod api_terrain;
 mod api_terrain_gen;
 mod api_terrain_trees;
 mod api_text;
+mod api_thermal;
 mod api_time;
 mod api_two_d;
 mod api_ui;

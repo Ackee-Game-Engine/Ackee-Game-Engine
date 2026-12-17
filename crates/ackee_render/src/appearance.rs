@@ -113,7 +113,7 @@ pub fn resolved(world: &World) -> HashMap<Entity, Appearance> {
 }
 
 /// How many parents an entity has above it.
-fn depth(world: &World, entity: Entity) -> usize {
+pub(crate) fn depth(world: &World, entity: Entity) -> usize {
     let mut depth = 0;
     let mut at = entity;
     while let Some(parent) = world.get::<ackee_scene::hierarchy::Parent>(at) {

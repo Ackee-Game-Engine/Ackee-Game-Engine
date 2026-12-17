@@ -536,6 +536,10 @@
 // [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 #define ACKEE_NET_JOIN_MINOR 57
 
+// The first minor version with a thermal imager's picture ([`AckeeApi::thermal_view_set`], ADR
+// 0159). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_THERMAL_VIEW_MINOR 57
+
 // [`AckeeApi::net_state`]: this machine is on its own.
 #define ACKEE_NET_STATE_OFFLINE 0
 
@@ -2827,6 +2831,18 @@ typedef struct {
     // The way it falls, a horizontal unit vector; zero for a tree that stands.
     AckeeVec3 direction;
 } AckeeTerrainTree;
+
+// A thermal imager's picture ([`AckeeApi::thermal_view_set`], ABI 1.57).
+typedef struct {
+    // 1 for hot things white on black, 0 for black on white.
+    uint32_t white_hot;
+    // How much of the picture a degree takes: 1 for ground by day with contrast to spare.
+    float gain;
+    // The sensor's noise, 0 for none to 1 for an old one.
+    float noise;
+    // The sensor's pixels along each side, as a share of the window's: above 0, to 1.
+    float resolution;
+} AckeeThermalView;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5955,6 +5971,15 @@ typedef struct {
                               uint32_t seconds,
                               char *out,
                               size_t capacity);
+    // Draws the frame as a thermal imager sees it: every surface by how warm it is, from the sun
+    // on it, its material and the `Heat` of its entity, with fires, exhausts and flares glowing,
+    // fog and most smoke seen through, and the sky cold. A null `view` goes back to the lit frame.
+    // It stays as set, across frames and scene loads, under the game's interface. True when it
+    // will be drawn, or for null when it is off; false, leaving it as it was, for a view that is not
+    // one (a gain or a resolution not above 0, a noise below it, a number that is not finite), and
+    // false, with the lit frame, where there is no renderer (a headless run) or on the Downlevel
+    // tier, which draws none. Refused in a parallel tick.
+    bool (*thermal_view_set)(void *host, const AckeeThermalView *view);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

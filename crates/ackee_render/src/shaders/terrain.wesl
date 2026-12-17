@@ -27,6 +27,7 @@ import package::common::surface_state::{
     snow_wrap, surface_exposure_debug, surface_wetness_debug, weather_surface, weathered_f0
 };
 import package::common::parameters::material_bias_gradient;
+@if(TIER_FULL) import package::common::thermal::{THERMAL_VIEW, thermal_surface};
 
 @if(TIER_FULL)
 const SHADER_LAYERS: u32 = 8u;
@@ -351,6 +352,11 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         }
         case 22u: {
             return vec4<f32>(surface_wetness_debug(position), 1.0);
+        }
+        @if(TIER_FULL)
+        case THERMAL_VIEW: {
+            let seen = thermal_surface(in.clip_position, position, n, albedo, 0.0, 0.0, 0.0);
+            return vec4<f32>(seen, 1.0);
         }
         default: {
             return vec4<f32>(albedo, 1.0);

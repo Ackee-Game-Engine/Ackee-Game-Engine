@@ -224,6 +224,10 @@ struct Params {
     metered: f32,
     /// 1 for the exposure debug view: stops away from the exposure, as a ramp.
     debug_exposure: f32,
+    /// A thermal imager's picture ([`crate::ThermalView::params`]); zeros for none.
+    thermal: [f32; 4],
+    /// x: what its noise varies with.
+    thermal_seed: [f32; 4],
 }
 
 /// What the post-processing is built from: the two shaders, the surface it writes and
@@ -285,6 +289,8 @@ pub(crate) struct PostProcess {
     pub(crate) debug: bool,
     /// The exposure debug view: the composite draws stops away from the exposure as a ramp.
     pub(crate) debug_exposure: bool,
+    /// The thermal view: the composite makes an imager's picture of the signal it is given.
+    pub(crate) thermal: Option<crate::ThermalView>,
     /// Metering, where the exposure is [`crate::exposure::Exposure::Auto`].
     pub(crate) exposure: crate::exposure::ExposureGpu,
     /// The composite's uniform as last written, so a frame can change the exposure in it
@@ -536,6 +542,7 @@ impl PostProcess {
             spatial: None,
             debug: false,
             debug_exposure: false,
+            thermal: None,
             exposure,
             composite_params: std::sync::Mutex::new(Params::zeroed()),
             mips: Vec::new(),
@@ -848,6 +855,15 @@ impl PostProcess {
             )),
             metered: f32::from(u8::from(metered || self.debug_exposure)),
             debug_exposure: f32::from(u8::from(self.debug_exposure)),
+            thermal: self.thermal.map_or([0.0; 4], |view| view.params()),
+            thermal_seed: match self.thermal {
+                // Frames counted, as the grain counts them, so a replay gets the same noise.
+                Some(_) => {
+                    let frame = self.frame.load(std::sync::atomic::Ordering::Relaxed);
+                    [(frame % 512) as f32, 0.0, 0.0, 0.0]
+                }
+                None => [0.0; 4],
+            },
             ..Params::zeroed()
         }
     }
@@ -868,6 +884,8 @@ impl PostProcess {
             && params.debug_exposure == current.debug_exposure
             && params.tonemap == current.tonemap
             && params.intensity == current.intensity
+            && params.thermal == current.thermal
+            && params.thermal_seed == current.thermal_seed
         {
             return;
         }

@@ -92,6 +92,7 @@ using ackee::Sensor;
 using ackee::Touch;
 // A scope's lens (ABI 1.55).
 using ackee::ScopeView;
+using ackee::ThermalView;
 // A game's own web server (ABI 1.56).
 using ackee::HttpPoll;
 using ackee::HttpResponse;

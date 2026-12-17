@@ -1085,6 +1085,7 @@ ackee::module!(
         Scoper,
         Woodsman,
         Caller,
+        Gunner,
         Mixer,
         Screener,
         Steward,
@@ -1177,6 +1178,7 @@ ackee::module!(
         Scoper,
         Woodsman,
         Caller,
+        Gunner,
         Mixer,
         Screener,
         Steward,
@@ -2384,6 +2386,46 @@ impl Caller {
 }
 
 impl Behaviour for Caller {}
+
+/// A thermal sight from gameplay code (ABI 1.57, ADR 0159). `CppGunner` in the C++ probe does
+/// exactly the same, in the same order, and is answered the same.
+#[derive(Component, Debug, Default)]
+pub struct Gunner {
+    /// The engine has the call.
+    #[property]
+    has_thermal: bool,
+    /// What switching it on, asking for a view with no gain, and switching it off answered.
+    #[property]
+    on: bool,
+    #[property]
+    no_gain: bool,
+    #[property]
+    off: bool,
+}
+
+#[ackee::functions]
+impl Gunner {
+    #[function]
+    fn look(&mut self, ctx: &mut Context<'_>) {
+        use ackee::ThermalView;
+        let sight = ThermalView {
+            white_hot: false,
+            gain: 2.0,
+            noise: 0.5,
+            resolution: 0.5,
+        };
+        self.has_thermal = ctx.has_thermal_view();
+        self.on = ctx.set_thermal_view(Some(sight));
+        self.no_gain = ctx.set_thermal_view(Some(ThermalView { gain: 0.0, ..sight }));
+    }
+
+    #[function]
+    fn look_up(&mut self, ctx: &mut Context<'_>) {
+        self.off = ctx.set_thermal_view(None);
+    }
+}
+
+impl Behaviour for Gunner {}
 
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.

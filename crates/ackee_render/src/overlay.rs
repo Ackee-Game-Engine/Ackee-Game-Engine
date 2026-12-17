@@ -1157,7 +1157,14 @@ pub(crate) fn build_particles(
 
 /// What the compute pass needs to build the same instances (Full tier): every live particle's
 /// birth state in draw order, and each emitter's parameters.
-pub(crate) fn build_particle_states(emitters: &[ParticleEmitter], camera: Vec3) -> ParticleUpload {
+///
+/// `thermal` is every entity's heat in a thermal frame ([`crate::thermal_view`]), whose particles are
+/// coloured by how hot they are.
+pub(crate) fn build_particle_states(
+    emitters: &[ParticleEmitter],
+    camera: Vec3,
+    thermal: Option<&std::collections::HashMap<ackee_ecs::Entity, f32>>,
+) -> ParticleUpload {
     let order = particle_order(emitters, camera);
     let states = order
         .iter()
@@ -1168,12 +1175,32 @@ pub(crate) fn build_particle_states(emitters: &[ParticleEmitter], camera: Vec3) 
     let params = order
         .iter()
         .map(|e| {
-            let offset = e.curve_rows().map(|rows| {
+            let heat = thermal.map(|heats| {
+                let given = e.owner.and_then(|(owner, _)| heats.get(&owner).copied());
+                let desc = &e.desc;
+                let kelvin = desc.heat.or(given);
+                move |color| {
+                    crate::thermal_view::particle(color, desc.additive, desc.blocks_thermal, kelvin)
+                }
+            });
+            let offset = e.curve_rows().map(|mut rows| {
                 let at = curves.len() as u32;
+                if let Some(heat) = &heat {
+                    // The colours, then the sizes and turns.
+                    let colors = rows.len() / 2;
+                    for color in &mut rows[..colors] {
+                        *color = heat(*color);
+                    }
+                }
                 curves.extend(rows);
                 at
             });
-            e.params(offset)
+            let mut params = e.params(offset);
+            if let Some(heat) = heat {
+                params.color_start = heat(params.color_start);
+                params.color_end = heat(params.color_end);
+            }
+            params
         })
         .collect();
     ParticleUpload {

@@ -15,6 +15,8 @@ import package::common::frame::{
     cluster_light, cluster_of, cluster_range, frame, local_light, screen_occlusion
 };
 
+@if(TIER_FULL) import package::common::thermal::{THERMAL_VIEW, thermal_surface};
+
 @vertex
 fn vs_impostor(@builtin(vertex_index) index: u32, instance: ImpostorInstance) -> ImpostorOut {
     return impostor_vertex(index, instance, frame.view_proj);
@@ -33,6 +35,10 @@ fn shade_impostor(in: ImpostorOut, surface: ImpostorSurface) -> vec3<f32> {
         case 0u: {}
         case 2u: {
             return n * 0.5 + 0.5;
+        }
+        @if(TIER_FULL)
+        case THERMAL_VIEW: {
+            return thermal_surface(in.clip_position, position, n, albedo, 0.0, 0.0, 1.0);
         }
         default: {
             return albedo;

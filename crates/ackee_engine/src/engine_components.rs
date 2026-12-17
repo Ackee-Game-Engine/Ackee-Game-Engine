@@ -11,8 +11,9 @@ use ackee_physics::{CharacterController, Collider, RigidBody};
 use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
-    Appearance, Camera, Camera2d, DirectionalLight, Highlight, HighlightMode, MaterialParameter,
-    ParticleEmitter, PlanarReflection, PointLight, Portal, SpotLight, Sprite, Visibility,
+    Appearance, Camera, Camera2d, DirectionalLight, Heat, Highlight, HighlightMode,
+    MaterialParameter, ParticleEmitter, PlanarReflection, PointLight, Portal, SpotLight, Sprite,
+    Visibility,
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
@@ -50,6 +51,7 @@ pub fn engine_components() -> EngineComponents {
     ));
     registry.register(visibility());
     registry.register(appearance());
+    registry.register(heat());
     registry.register(highlight());
     registry.register(mirrored::<Portal, PortalFields>("Portal"));
     registry.register(mirrored::<PlanarReflection, PlanarReflectionFields>(
@@ -286,6 +288,52 @@ fn appearance() -> EngineComponent {
     EngineComponent {
         name: "Appearance",
         ty: AppearanceFields::type_desc(),
+        get,
+        set: Some(set),
+    }
+}
+
+/// What an entity and everything under it gives off to a thermal imager ([`Heat`], ADR 0159). A field
+/// of every entity: one without reads 0, and writing it adds the component.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct HeatFields {
+    /// Kelvin hotter than its surroundings; below zero, colder.
+    kelvin: f32,
+}
+
+fn heat() -> EngineComponent {
+    fn get(world: &World, entity: Entity) -> Option<PropertyValue> {
+        world.is_alive(entity).then(|| {
+            let heat = world.get::<Heat>(entity).copied().unwrap_or_default();
+            HeatFields {
+                kelvin: heat.kelvin,
+            }
+            .to_value()
+        })
+    }
+    fn set(world: &mut World, entity: Entity, value: &PropertyValue) -> Result<(), String> {
+        if !world.is_alive(entity) {
+            return Err("no such entity".into());
+        }
+        let current = world.get::<Heat>(entity).copied().unwrap_or_default();
+        let mut fields = HeatFields {
+            kelvin: current.kelvin,
+        };
+        fields.apply(value).map_err(|e| e.to_string())?;
+        let written = Heat {
+            kelvin: fields.kelvin,
+        };
+        match world.get_mut::<Heat>(entity) {
+            Some(heat) => *heat = written,
+            None => {
+                let _ = world.insert(entity, written);
+            }
+        }
+        Ok(())
+    }
+    EngineComponent {
+        name: "Heat",
+        ty: HeatFields::type_desc(),
         get,
         set: Some(set),
     }

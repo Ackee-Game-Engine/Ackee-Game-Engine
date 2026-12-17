@@ -50,6 +50,10 @@ the Apple half of Phase 100 (100A) record it.
 - C++ games run on iPhone and iPad (Phase 100A27), from iOS 16.3, and C++ gameplay gives the
   Rust SDK's numbers to the last bit in debug and release builds on Apple's processors.
   `ackee parity --device` runs both languages there and compares their reports.
+- A thermal sight (ABI 1.57, [ADR 0159](docs/adr/0159-a-thermal-view.md)): `set_thermal_view`
+  draws the frame by how warm things are, white or black hot, with a gain, noise and a sensor's
+  resolution. An entity's `Heat` glows in it, fog and smoke are seen through, and emitters have
+  `heat` and `blocks_thermal`. The Full tier only. In Rust, C++ and graphs.
 - A game joins a server from its own menu (ABI 1.57,
   [ADR 0158](docs/adr/0158-joining-from-gameplay.md)): `net_connect(address, token)`,
   `net_disconnect`, `net_listen(port, open)` and `net_issue_token`, with `net_state` and

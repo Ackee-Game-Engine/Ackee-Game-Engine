@@ -21,6 +21,7 @@
 import package::common::lighting::{ambient_specular, light_contribution, sh_irradiance};
 import package::common::frame::frame;
 import package::common::surface_state::WATER_F0;
+@if(TIER_FULL) import package::common::thermal::{THERMAL_VIEW, thermal_air, thermal_signal};
 
 const MAX_WAVES: u32 = 32u;
 // Water's reflectance head on is `WATER_F0` (common/surface_state.wgsl, 0.02).
@@ -386,6 +387,13 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
         n = normalize(n - vec3<f32>(ripple.x, 0.0, ripple.y));
     }
     let v = normalize(frame.camera_position.xyz - in.world);
+    // To a thermal imager water is all one temperature, and a mirror of the cold sky at a glance.
+    @if(TIER_FULL)
+    if frame.debug.x == THERMAL_VIEW {
+        let glance = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 5.0);
+        let seen = thermal_air(in.clip, in.world, thermal_signal(-4.0 - 24.0 * glance));
+        return vec4<f32>(vec3<f32>(seen), 1.0);
+    }
     // Seen from under the surface, it is lit from the other side.
     if dot(n, v) < 0.0 {
         n = -n;

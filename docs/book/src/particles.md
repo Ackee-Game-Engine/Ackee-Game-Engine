@@ -51,6 +51,8 @@ exhaust, sparks, dust, magic, explosions and star fields, in 2D and 3D alike.
 | `mesh`, `stretch` | none, `0.0` | [Meshes and streaks](#meshes-and-streaks) |
 | `trail` | none | [Trails](#trails) |
 | `keep_density` | `false` | Drawn whole at every [particle density](#fewer-particles-on-a-slower-card) |
+| `heat` | none | Kelvin hotter than the air, to a [thermal sight](rendering.md#a-thermal-sight); none: the entity's `Heat`, or told from how brightly they shine |
+| `blocks_thermal` | `false` | Hides what is behind it from a thermal sight too: the smoke of a grenade made for that |
 
 Particles live in world space: moving the emitter leaves a trail.
 
@@ -324,8 +326,8 @@ Every field this chapter describes is one **built-in module**:
   `InheritWind`, `Duration`, `StartStopped` and `DespawnWhenDone`;
 - update: `Gravity`, `Drag`, `SpeedOverLife`, `DragOverLife`, `Collision` and `SubEmitter`;
 - render: `Size`, `SizeOverLife`, `Color`, `ColorOverLife`, `AlphaOverLife`,
-  `RotationOverLife`, `Texture`, `Additive`, `Lit`, `KeepDensity`, `Flipbook`, `Soft`, `Mesh`,
-  `Stretch` and `Trail`.
+  `RotationOverLife`, `Texture`, `Additive`, `Lit`, `KeepDensity`, `Heat`,
+  `BlocksThermal`, `Flipbook`, `Soft`, `Mesh`, `Stretch` and `Trail`.
 
 A curve module takes `Linear` keys or a `Smooth` curve with tangents (the sequencer's curve
 type). An emitter's stacks **lower** to the particle settings above, so an effect runs on the same

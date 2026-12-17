@@ -7,7 +7,9 @@ import package::common::lighting::{
     PI, dynamic_ambient, environment_light, fog_at, light_contribution, local_light_contribution,
     probe_ambient, shadow_factor
 };
-import package::common::particle_look::{View, billboard_corner, flipbook_uvs, soft_fade};
+import package::common::particle_look::{
+    View, billboard_corner, flipbook_uvs, soft_fade, thermal_particle
+};
 import package::common::frame::{cluster_light, cluster_of, cluster_range, frame, local_light};
 
 @group(1) @binding(0) var color_texture: texture_2d<f32>;
@@ -63,7 +65,14 @@ fn fs_lit_particle(in: VertexOut) -> @location(0) vec4<f32> {
     let cells = flipbook_uvs(in.uv, in.look.x, in.look.yz);
     let first = textureSample(color_texture, color_sampler, cells.first);
     let next = textureSample(color_texture, color_sampler, cells.next);
-    var texel = (first + (next - first) * cells.blend) * in.color;
+    let body = first + (next - first) * cells.blend;
+    if view.right.w > 0.5 {
+        // How warm it is, with no light on it.
+        var seen = thermal_particle(body, in.color);
+        seen.a *= soft_fade(scene_depth, in.clip_position, in.look.w);
+        return seen;
+    }
+    var texel = body * in.color;
     texel.a *= soft_fade(scene_depth, in.clip_position, in.look.w);
     if texel.a <= 0.001 {
         discard;

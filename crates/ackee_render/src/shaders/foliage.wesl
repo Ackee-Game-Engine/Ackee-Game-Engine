@@ -9,6 +9,7 @@ import package::common::foliage::{
     FoliageVertex, foliage, foliage_mesh_fade, foliage_world, rotate_by
 };
 import package::common::frame::frame;
+@if(TIER_FULL) import package::common::thermal::THERMAL_VIEW;
 
 @vertex
 fn vs_foliage(v: FoliageVertex) -> VertexOut {
@@ -24,5 +25,10 @@ fn vs_foliage(v: FoliageVertex) -> VertexOut {
     // Fading out where the layer's impostor fades in (impostor.rs): `lod_keeps` keeps the
     // cells the impostor leaves.
     out.fade = foliage_mesh_fade(v.placement.xyz);
+    // Foliage takes no override; to a thermal imager this says it is a plant (`thermal_kelvin`).
+    @if(TIER_FULL)
+    if frame.debug.x == THERMAL_VIEW {
+        out.appearance = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    }
     return out;
 }

@@ -25,6 +25,7 @@ import package::common::lighting::{
     toon_facet_lean, toon_main_light_shadow, toon_on, toon_rim
 };
 @if(TIER_FULL) import package::common::lighting::apply_decals;
+@if(TIER_FULL) import package::common::thermal::{THERMAL_VIEW, thermal_heat, thermal_surface};
 @if(!TIER_FULL) import package::common::lighting::env_dir;
 @if(RAY_QUERY) import package::common::lighting::traced_radiance;
 import package::common::material::{
@@ -172,6 +173,14 @@ fn debug_color(in: VertexOut, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         }
         case 22u: {
             return surface_wetness_debug(in.world_position);
+        }
+        @if(TIER_FULL)
+        case THERMAL_VIEW: {
+            // A surface that takes no light: unlit, and so with nothing but its colour known.
+            let heat = thermal_heat(in.appearance.w);
+            return thermal_surface(
+                in.clip_position, in.world_position, n, albedo, 0.0, heat, in.appearance.x
+            );
         }
         default: {
             return albedo;
@@ -690,6 +699,21 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         material_porosity(),
     );
     albedo = vec4<f32>(weather.albedo, albedo.a);
+    // What a thermal imager sees: the surface by how warm it is, with the entity's heat where a
+    // tint would be.
+    @if(TIER_FULL && !LEAN)
+    if frame.debug.x == THERMAL_VIEW {
+        let seen = thermal_surface(
+            in.clip_position,
+            in.world_position,
+            weather.normal,
+            albedo.rgb,
+            weather.metallic,
+            thermal_heat(in.appearance.w),
+            in.appearance.x,
+        );
+        return vec4<f32>(seen, albedo.a);
+    }
     // The appearance override's tint, on the surface as the weather left it.
     albedo = vec4<f32>(apply_appearance(albedo.rgb, in.appearance), albedo.a);
     roughness = weather.roughness;
@@ -1046,6 +1070,9 @@ fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(vec3<f32>(0.5), albedo.a);
     }
     if frame.debug.x != 0u {
+        if !keeps {
+            discard;
+        }
         return vec4<f32>(debug_color(in, albedo.rgb, normalize(in.world_normal)), albedo.a);
     }
     if !keeps {
@@ -1105,6 +1132,9 @@ fn fs_unlit_early(in: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(vec3<f32>(0.5), albedo.a);
     }
     if frame.debug.x != 0u {
+        if !keeps {
+            discard;
+        }
         return vec4<f32>(debug_color(in, albedo.rgb, normalize(in.world_normal)), albedo.a);
     }
     if !keeps {

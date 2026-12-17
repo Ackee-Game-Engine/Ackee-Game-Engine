@@ -136,6 +136,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/particle_look.wesl"),
     ),
     (
+        "common/thermal.wesl",
+        include_str!("shaders/common/thermal.wesl"),
+    ),
+    (
         "common/precipitation.wesl",
         include_str!("shaders/common/precipitation.wesl"),
     ),

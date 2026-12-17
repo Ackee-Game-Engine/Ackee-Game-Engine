@@ -368,6 +368,48 @@ one the camera chose, so a far model can be coarser in the lens than it would be
 size. It costs a second scene pass over the lens's narrow view, at most 1024 pixels across;
 nothing while no lens is set.
 
+### A thermal sight
+
+A *thermal view* draws the frame by how warm things are rather than by the light on them
+([ADR 0159](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0159-a-thermal-view.md)):
+
+```rust
+let shown = ctx.set_thermal_view(Some(ackee::ThermalView {
+    white_hot: true,   // false: black hot
+    gain: 1.5,         // how much of the picture a degree takes
+    noise: 0.3,        // 0 for none to 1 for an old sensor
+    resolution: 0.5,   // the sensor's pixels along each side, a share of the window's
+}));
+// What glows in it: an entity, and everything under it without heat of its own.
+ctx.set_field(deck, "Heat", "kelvin", Value::F32(60.0));
+// ...and back to the day sight:
+ctx.set_thermal_view(None);
+```
+
+```cpp
+const bool shown = set_thermal_view(ackee::ThermalView{true, 1.5f, 0.3f, 0.5f});
+set_field(deck, "Heat", "kelvin", 60.0f);
+set_thermal_view(std::nullopt);
+```
+
+Ground, trees, water and models are shaded by the sun on them, their material, the way they face
+and their height, so a landscape reads without any setting up (leaves stay near the
+air's warmth, so a hull in front of a wood shows). `Heat` is kelvin over the
+surroundings: about 8 for a hull that has been driven, 60 for an engine deck, 150 for a barrel after
+a few rounds, 900 for a fire, below zero for something cold. The nearest one up the hierarchy wins,
+as with an [`Appearance`](appearance.md), and it is seen in no other picture. Change it when it has
+changed by a few degrees rather than every frame: each change has the overrides resolved again.
+
+The sky is cold. Fog and haze let far more through than they let light through, and so does smoke,
+unless its emitter says [`blocks_thermal`](particles.md); fires, flashes and flares glow by how
+brightly they shine, or by the emitter's `heat`. There is no bloom, exposure, highlight or ink in
+the picture, and the game's interface is drawn over it as ever, so the reticle is the game's own.
+
+It stays as set, across frames and scene loads. Only the Full tier draws it: elsewhere
+`set_thermal_view` answers `false` and the frame stays lit. A [scope's lens](#a-scopes-lens) is not
+drawn with it: zoom the camera. Graphs have **Set Thermal View** and **Clear Thermal View** under
+Rendering / Camera, and the editor's view menu has **Thermal**.
+
 ## Materials
 
 Metallic-roughness PBR:

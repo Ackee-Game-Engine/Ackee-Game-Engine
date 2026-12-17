@@ -227,6 +227,19 @@ struct TerrainLayer {
     std::string name;
 };
 
+/// A thermal imager's picture of the scene (`set_thermal_view`, ABI 1.57).
+struct ThermalView {
+    /// Hot things white on black; otherwise black on white.
+    bool white_hot = true;
+    /// How much of the picture a degree takes: 1 for ground by day with contrast to spare, more to
+    /// find a warm engine sooner and to be blinded by a fire sooner.
+    float gain = 1.0f;
+    /// The sensor's noise, 0 for none to 1 for an old one.
+    float noise = 0.25f;
+    /// The sensor's pixels along each side, as a share of the window's: above 0, to 1.
+    float resolution = 1.0f;
+};
+
 /// Where this machine stands with a server (`net_state`, ABI 1.57).
 enum class NetState : std::uint32_t {
     /// On its own.
@@ -7540,6 +7553,29 @@ private:
     }
 
 protected:
+
+    // ----- ABI 1.57: a thermal imager's picture (ADR 0159) -----------------------------------
+
+    /// Whether the engine has a thermal view (ABI 1.57). Whether this machine draws it is
+    /// `set_thermal_view`'s answer.
+    [[nodiscard]] bool has_thermal_view() const { return api().abi_minor >= ACKEE_THERMAL_VIEW_MINOR; }
+    /// Draws the frame as a thermal imager sees it, or with `std::nullopt` as the light has it. It
+    /// stays as set, across frames and scene loads, until it is set again. True when it will be drawn
+    /// (or, for `std::nullopt`, is off); false for a view that is not one (a gain or a resolution not
+    /// above 0, a noise below it, a number that is not finite), which leaves it as it was, and false
+    /// with the lit frame where nothing draws it: the Downlevel tier, a headless run, or a host older
+    /// than 1.57. What glows in it is an entity's `Heat`:
+    /// `set_field(deck, "Heat", "kelvin", 60.0f)`.
+    bool set_thermal_view(std::optional<ThermalView> view) {
+        if (!has_thermal_view()) {
+            return false;
+        }
+        if (!view) {
+            return api().thermal_view_set(context().host, nullptr);
+        }
+        const AckeeThermalView raw{view->white_hot ? 1u : 0u, view->gain, view->noise, view->resolution};
+        return api().thermal_view_set(context().host, &raw);
+    }
 
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }
     /// Asks the engine to preload each of `paths` (relative to the asset directory) on its I/O

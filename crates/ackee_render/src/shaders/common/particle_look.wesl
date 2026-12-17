@@ -5,7 +5,8 @@ import package::common::depth::unpack_depth;
 
 struct View {
     view_proj: mat4x4<f32>,
-    // xyz: the camera's right and up in world space (for billboards)
+    // xyz: the camera's right and up in world space (for billboards); right's w: 1 in a thermal
+    // frame, where a particle's colour is what `thermal_particle` reads
     right: vec4<f32>,
     up: vec4<f32>,
     // x, y: the projection's depth scale and offset (z_clip = x * z_view + y), z: 1 for an
@@ -48,6 +49,19 @@ fn flipbook_uvs(uv: vec2<f32>, frame: f32, sheet: vec2<f32>) -> FlipbookCells {
     cells.next = select(uv, flipbook_cell(uv, b, columns, rows), has_sheet);
     cells.blend = select(0.0, frame - a, has_sheet);
     return cells;
+}
+
+// A particle as a thermal imager has it (thermal_view.rs). Its colour is not one in such a frame: x is
+// whether it adds to what is behind it, y its kelvin over the air, z how much of what is behind it
+// is lost to it, and the alpha is its own. The texture is its body.
+fn thermal_particle(texel: vec4<f32>, look: vec4<f32>) -> vec4<f32> {
+    let body = dot(texel.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let alpha = texel.a * look.a;
+    if look.x > 0.5 {
+        return vec4<f32>(vec3<f32>(look.y * 0.01 * body), alpha);
+    }
+    let signal = max(1.0 + look.y * 0.01 * (0.5 + 0.5 * body), 0.0);
+    return vec4<f32>(vec3<f32>(signal), alpha * look.z);
 }
 
 // The distance in front of the camera a depth buffer value stands for.

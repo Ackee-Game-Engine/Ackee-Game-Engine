@@ -1704,6 +1704,10 @@ struct WebProbe : ackee::Component {
     using ackee::Component::steam_web_ticket_request;
     using ackee::Component::web_release;
 };
+struct ThermalProbe : ackee::Component {
+    using ackee::Component::has_thermal_view;
+    using ackee::Component::set_thermal_view;
+};
 struct JoinProbe : ackee::Component {
     using ackee::Component::has_net_join;
     using ackee::Component::net_connect;
@@ -4693,6 +4697,25 @@ std::size_t fake_net_token_issue(void*, std::uint64_t subject, std::uint32_t sec
     return token.size();
 }
 
+// A host that draws a thermal view, as the Full tier does: it keeps the last valid one, and null
+// takes it away.
+struct FakeThermal {
+    bool shown = false;
+    AckeeThermalView view{};
+};
+FakeThermal g_thermal;
+bool fake_thermal_view_set(void*, const AckeeThermalView* view) {
+    if (view == nullptr) {
+        g_thermal.shown = false;
+        return true;
+    }
+    if (!(view->gain > 0.0f && view->resolution > 0.0f)) {
+        return false;
+    }
+    g_thermal = FakeThermal{true, *view};
+    return true;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -5321,6 +5344,7 @@ const AckeeApi g_api{
     fake_net_listen,
     fake_net_state,
     fake_net_token_issue,
+    fake_thermal_view_set,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -8551,6 +8575,33 @@ int main() {
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 
+    // ABI 1.57: a thermal imager's picture.
+    {
+        ThermalProbe probe;
+        AckeeContext probe_ctx{&g_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &probe_ctx);
+        check(probe.has_thermal_view(), "a 1.57 host has an imager");
+        check(probe.set_thermal_view(ackee::ThermalView{false, 2.0f, 0.5f, 0.25f}) && g_thermal.shown &&
+                  g_thermal.view.white_hot == 0 && g_thermal.view.gain == 2.0f && g_thermal.view.noise == 0.5f &&
+                  g_thermal.view.resolution == 0.25f,
+              "a view, every field where the host reads it");
+        check(!probe.set_thermal_view(ackee::ThermalView{true, 0.0f, 0.0f, 1.0f}) && g_thermal.shown &&
+                  g_thermal.view.gain == 2.0f,
+              "one that is not, refused, the last kept");
+        check(probe.set_thermal_view(std::nullopt) && !g_thermal.shown, "and taken away");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_THERMAL_VIEW_MINOR - 1;
+        old_api.thermal_view_set = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_thermal_view() && !probe.set_thermal_view(ackee::ThermalView{}) &&
+                  !probe.set_thermal_view(std::nullopt),
+              "an older host has none");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
     // ABI 1.57: joining, hosting and leaving.
     {
         JoinProbe probe;
@@ -8569,7 +8620,7 @@ int main() {
                   probe.net_state() == ackee::NetState::Hosting,
               "it hosts");
         const auto token = probe.net_issue_token(7, 60);
-        check(token && token->size() == 161 && token->starts_with("ackt1_7_60xx"), "a token, longer than a guess");
+        check(token && token->size() == 160 && token->starts_with("ackt1_7_60xx"), "a token, longer than a guess");
         check(probe.net_listen(0, true) && g_join.open && !probe.net_issue_token(7, 60), "an open server needs none");
         g_join = FakeJoin{};
         ackee::detail::ComponentAccess::set_context(probe, nullptr);

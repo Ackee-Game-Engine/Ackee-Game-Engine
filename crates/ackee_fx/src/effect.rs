@@ -278,6 +278,10 @@ pub enum Module {
     Lit,
     /// Drawn whole whatever the `particle_density` graphics setting says (ADR 0153).
     KeepDensity,
+    /// Kelvin hotter than the air, to a thermal imager (ADR 0159).
+    Heat(f32),
+    /// Hides what is behind it from a thermal imager too (ADR 0159).
+    BlocksThermal,
     Flipbook(FlipbookDesc),
     /// Metres of soft fade into the scene behind.
     Soft(f32),
@@ -325,6 +329,8 @@ impl Module {
             | Additive(_)
             | Lit
             | KeepDensity
+            | Heat(_)
+            | BlocksThermal
             | Flipbook(_)
             | Soft(_)
             | Mesh(_)
@@ -370,6 +376,8 @@ impl Module {
             Additive(_) => "Additive",
             Lit => "Lit",
             KeepDensity => "KeepDensity",
+            Heat(_) => "Heat",
+            BlocksThermal => "BlocksThermal",
             Flipbook(_) => "Flipbook",
             Soft(_) => "Soft",
             Mesh(_) => "Mesh",
@@ -421,6 +429,8 @@ pub const BUILT_IN_MODULES: &[(&str, Stage)] = &[
     ("Additive", Stage::Render),
     ("Lit", Stage::Render),
     ("KeepDensity", Stage::Render),
+    ("Heat", Stage::Render),
+    ("BlocksThermal", Stage::Render),
     ("Flipbook", Stage::Render),
     ("Soft", Stage::Render),
     ("Mesh", Stage::Render),
@@ -642,6 +652,12 @@ pub fn from_particles(name: &str, desc: &ParticlesDesc) -> EmitterDesc {
     if desc.keep_density {
         render.push(Module::KeepDensity);
     }
+    if let Some(kelvin) = desc.heat {
+        render.push(Module::Heat(kelvin));
+    }
+    if desc.blocks_thermal {
+        render.push(Module::BlocksThermal);
+    }
     if let Some(book) = &desc.flipbook {
         render.push(Module::Flipbook(*book));
     }
@@ -712,6 +728,8 @@ pub fn lower(emitter: &EmitterDesc, tier: Tier) -> LoweredEmitter {
             Module::Additive(additive) => desc.additive = *additive,
             Module::Lit => desc.lit = true,
             Module::KeepDensity => desc.keep_density = true,
+            Module::Heat(kelvin) => desc.heat = Some(*kelvin),
+            Module::BlocksThermal => desc.blocks_thermal = true,
             Module::Flipbook(book) => desc.flipbook = Some(*book),
             Module::Soft(soft) => desc.soft = *soft,
             Module::Mesh(mesh) => desc.mesh = Some((**mesh).clone()),
@@ -882,6 +900,8 @@ mod tests {
             stretch: 0.1,
             trail: Some(TrailDesc::default()),
             keep_density: true,
+            heat: Some(600.0),
+            blocks_thermal: true,
         };
         let stack = from_particles("all", &desc);
         assert_eq!(lower(&stack, Tier::Full).particles, desc);

@@ -185,6 +185,17 @@ pub(crate) struct TrailDraws {
 }
 
 impl TrailDraws {
+    /// Colours every trail by how hot it looks, for a thermal frame ([`crate::thermal_view`]).
+    pub(crate) fn heat(&mut self) {
+        for (_, additive, range) in &self.batches {
+            for segment in &mut self.segments[range.start as usize..range.end as usize] {
+                for end in [&mut segment.head, &mut segment.tail] {
+                    end.color = crate::thermal_view::particle(end.color, *additive, false, None);
+                }
+            }
+        }
+    }
+
     /// Adds a trail's segments, joining the last batch where they share a texture and blending.
     pub(crate) fn push(
         &mut self,

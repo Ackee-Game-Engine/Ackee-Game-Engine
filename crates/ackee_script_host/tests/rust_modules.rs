@@ -39,6 +39,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.AlarmReader",
             "probe_rust.Bolt",
             "probe_rust.Broadcaster",
+            "probe_rust.Caller",
             "probe_rust.Cartographer",
             "probe_rust.Choreographer",
             "probe_rust.Chronicler",
@@ -59,6 +60,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
             "probe_rust.Groundskeeper",
+            "probe_rust.Gunner",
             "probe_rust.Handheld",
             "probe_rust.Heard",
             "probe_rust.Inventory",
@@ -96,9 +98,11 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Ruler",
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
+            "probe_rust.Scoper",
             "probe_rust.Screener",
             "probe_rust.Scribe",
             "probe_rust.Shipper",
+            "probe_rust.Shopper",
             "probe_rust.Skywatcher",
             "probe_rust.Sparker",
             "probe_rust.Stall",
@@ -114,7 +118,8 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Wader",
             "probe_rust.Waiter",
             "probe_rust.Wayfarer",
-            "probe_rust.Weatherman"
+            "probe_rust.Weatherman",
+            "probe_rust.Woodsman"
         ]
     );
 
@@ -528,6 +533,21 @@ fn a_scope_view_from_gameplay_code() {
     common::check_scoper(&mut host, &mut world, "probe_rust.Scoper", false);
     if common::scope_world(&mut world) {
         common::check_scoper(&mut host, &mut world, "probe_rust.Scoper", true);
+    }
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.57 from gameplay code: a thermal sight, refused in a headless world and drawn where a
+/// Full-tier renderer is (ADR 0159).
+#[test]
+fn a_thermal_view_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_gunner(&mut host, &mut world, "probe_rust.Gunner", false);
+    if common::scope_world(&mut world) {
+        common::check_gunner(&mut host, &mut world, "probe_rust.Gunner", true);
     }
     host.unload_all(&mut world);
 }
@@ -1342,6 +1362,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.AlarmReader",
             "probe_rust.Bolt",
             "probe_rust.Broadcaster",
+            "probe_rust.Caller",
             "probe_rust.Cartographer",
             "probe_rust.Choreographer",
             "probe_rust.Chronicler",
@@ -1361,6 +1382,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
             "probe_rust.Groundskeeper",
+            "probe_rust.Gunner",
             "probe_rust.Handheld",
             "probe_rust.Heard",
             "probe_rust.Inventory",
@@ -1398,9 +1420,11 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Ruler",
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
+            "probe_rust.Scoper",
             "probe_rust.Screener",
             "probe_rust.Scribe",
             "probe_rust.Shipper",
+            "probe_rust.Shopper",
             "probe_rust.Skywatcher",
             "probe_rust.Sparker",
             "probe_rust.Stall",
@@ -1416,7 +1440,8 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Wader",
             "probe_rust.Waiter",
             "probe_rust.Wayfarer",
-            "probe_rust.Weatherman"
+            "probe_rust.Weatherman",
+            "probe_rust.Woodsman"
         ]
     );
     assert!(

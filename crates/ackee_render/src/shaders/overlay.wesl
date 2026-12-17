@@ -2,7 +2,9 @@
 // target. Sprites arrive as world-space vertices; particles are camera-facing billboards
 // built from per-instance data.
 
-import package::common::particle_look::{View, billboard_corner, flipbook_uvs, soft_fade};
+import package::common::particle_look::{
+    View, billboard_corner, flipbook_uvs, soft_fade, thermal_particle
+};
 import package::common::ribbon::ribbon_across;
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -111,7 +113,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let cells = flipbook_uvs(in.uv, in.look.x, in.look.yz);
     let first = textureSample(color_texture, color_sampler, cells.first);
     let next = textureSample(color_texture, color_sampler, cells.next);
-    var color = (first + (next - first) * cells.blend) * in.color;
+    let texel = first + (next - first) * cells.blend;
+    var color = texel * in.color;
+    if view.right.w > 0.5 {
+        color = thermal_particle(texel, in.color);
+    }
     color.a *= soft_fade(scene_depth, in.clip_position, in.look.w);
     if color.a <= 0.001 {
         discard;

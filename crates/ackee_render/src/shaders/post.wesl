@@ -16,6 +16,11 @@ struct Params {
     metered: f32,
     // Composite: 1 = the exposure debug view.
     debug_exposure: f32,
+    // Composite: a thermal imager's picture (thermal_view.rs). x: 1 for white hot, -1 for black hot, 0
+    // for none; y: gain; z: noise; w: the sensor's pixels as a share of the source's.
+    thermal: vec4<f32>,
+    // Composite: what the sensor's noise varies with from frame to frame.
+    thermal_seed: vec4<f32>,
 };
 
 struct VertexOut {
@@ -438,10 +443,52 @@ fn scene_with_aberration(uv: vec2<f32>) -> vec3<f32> {
     );
 }
 
+fn sensor_noise(cell: vec2<f32>, seed: f32) -> f32 {
+    return fract(sin(dot(cell, vec2<f32>(12.9898, 78.233)) + seed * 37.719) * 43758.5453) - 0.5;
+}
+
+// The picture a thermal imager makes of the signal in `source` (common/thermal.wesl: hundredths of
+// a kelvin over the air's, plus one): read by the sensor's own pixels, spread by its gain round
+// the air's temperature with room left for what is far hotter, and noisy.
+fn thermal_picture(uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(source));
+    let cells = max(floor(size * params.thermal.w), vec2<f32>(1.0));
+    let cell = floor(uv * cells);
+    let at = (cell + 0.5) / cells;
+    // What falls on one sensor pixel, from four places on it.
+    let o = vec2<f32>(0.25, -0.25) / cells;
+    let signal = 0.25 * (textureSampleLevel(source, linear_sampler, at + o.xx, 0.0).r
+        + textureSampleLevel(source, linear_sampler, at + o.xy, 0.0).r
+        + textureSampleLevel(source, linear_sampler, at + o.yx, 0.0).r
+        + textureSampleLevel(source, linear_sampler, at + o.yy, 0.0).r);
+    let kelvin = (signal - 1.0) * 100.0 * params.thermal.y;
+    let middle = 0.4;
+    // The two halves meet at the air's temperature with one slope, and neither ever clips.
+    var value = middle + (1.0 - middle) * (1.0 - exp(-max(kelvin, 0.0) * 0.032));
+    if kelvin < 0.0 {
+        value = middle * exp(kelvin * 0.048);
+    }
+    if params.thermal.x < 0.0 {
+        value = 1.0 - value;
+    }
+    // Noise of its own in every pixel of every frame, and a little that stays with its column and
+    // with the line being read out.
+    let seed = params.thermal_seed.x;
+    let noise = 0.09 * sensor_noise(cell, seed)
+        + 0.02 * sensor_noise(vec2<f32>(cell.x, 0.0), 0.0)
+        + 0.03 * sensor_noise(vec2<f32>(0.0, cell.y), seed);
+    value = clamp(value + noise * params.thermal.z, 0.0, 1.0);
+    // `value` is how bright the picture looks; the target takes light.
+    return vec3<f32>(pow(value, 2.2));
+}
+
 // Final image: scene + bloom, exposure, white balance, tonemap, grade, film. The output
 // target is sRGB, so the GPU applies the gamma encoding.
 @fragment
 fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
+    if params.thermal.x != 0.0 {
+        return vec4<f32>(encode_display(thermal_picture(in.uv)), 1.0);
+    }
     let scene = scene_with_aberration(in.uv);
     let glow = textureSample(bloom, linear_sampler, in.uv).rgb;
     var color = (scene + glow * params.intensity) * composite_exposure();

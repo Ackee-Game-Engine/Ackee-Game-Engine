@@ -98,6 +98,7 @@ pub mod text;
 mod texture_feedback;
 mod texture_streaming;
 pub mod thermal;
+pub mod thermal_view;
 pub mod toon;
 pub mod trails;
 pub mod two_d;
@@ -228,6 +229,7 @@ pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,
 };
+pub use thermal_view::{Heat, ThermalView};
 pub use toon::{OutlineSettings, ToonSettings};
 pub use trails::{Trail, TrailPoint, TrailRenderer};
 pub use vat::{GpuVat, VatImpostor, VatInstance, VatRenderer};

@@ -944,6 +944,10 @@ struct ShadowViewUniform {
     wind_time: [f32; 4],
 }
 
+/// The signal a thermal frame's sky is cleared to (`thermal_signal` in common/thermal.wesl): 65
+/// kelvin under the air's.
+const THERMAL_SKY: f64 = 0.35;
+
 /// How bright the star field is at its brightest, in the same units the sky-view table is in.
 ///
 /// Small: a star is a point of light against a sky that is not quite black, and the exposure
@@ -1077,10 +1081,14 @@ pub enum DebugView {
     /// reflections on for the frame, like the reflection views; black wherever Ray
     /// Reconstruction does not draw the frame.
     GuideBuffers,
+    /// What a thermal imager sees ([`crate::ThermalView`], ADR 0159): surfaces by how warm they
+    /// are, in the imager's own picture. A game asks for it with the resource, which says how the
+    /// picture is made; chosen here it is the default one. Full tier.
+    Thermal,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -1110,6 +1118,7 @@ impl DebugView {
         Self::MotionVectors,
         Self::ReactiveMask,
         Self::GuideBuffers,
+        Self::Thermal,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1143,6 +1152,7 @@ impl DebugView {
             Self::MotionVectors => "Motion vectors",
             Self::ReactiveMask => "Reactive mask",
             Self::GuideBuffers => "Guide buffers",
+            Self::Thermal => "Thermal",
         }
     }
 
@@ -1968,6 +1978,8 @@ pub(crate) struct FrameSettings {
     vsync: crate::VsyncMode,
     dynamic: DynamicRequest,
     debug_view: DebugView,
+    /// The picture [`DebugView::Thermal`] makes ([`crate::ThermalView`]).
+    thermal: crate::ThermalView,
     /// The pupil's override, and whether it was handed back to the light since the last frame
     /// (which starts the adaptation over).
     pupil: Option<f32>,
@@ -2163,6 +2175,8 @@ pub(crate) struct FrameContent {
     appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
     /// The highlights ([`crate::highlight`], ADR 0153): every highlighted entity's look.
     highlights: std::sync::Arc<crate::highlight::HighlightStyles>,
+    /// Every entity's heat in a thermal frame ([`crate::thermal_view`]); `None` in any other.
+    thermal_heat: Option<std::collections::HashMap<Entity, f32>>,
 }
 
 enum Target {
@@ -6002,6 +6016,7 @@ impl Renderer {
                 held: dynamic.held,
             },
             debug_view: DebugView::None,
+            thermal: Default::default(),
             pupil: None,
             pupil_reset: false,
             voxels: voxels
@@ -6352,6 +6367,32 @@ impl Renderer {
     /// What the GPU can do, as the tier features render for.
     pub fn caps(&self) -> &RenderCaps {
         &self.frame.published().caps
+    }
+
+    /// Whether this renderer draws a [`crate::ThermalView`] (ADR 0159): the Full tier.
+    pub fn has_thermal_view(&self) -> bool {
+        self.assets.caps.tier == Tier::Full
+    }
+
+    /// The frame as a thermal imager sees it, where the world asks for one: nothing that only
+    /// light makes is in it. A debug view someone is looking through stays.
+    fn take_thermal_view(&self, world: &World, settings: &mut FrameSettings) {
+        if let Some(view) = world.resource::<crate::ThermalView>()
+            && settings.debug_view == DebugView::None
+            && view.is_valid()
+        {
+            settings.debug_view = DebugView::Thermal;
+            settings.thermal = *view;
+        }
+        if settings.debug_view != DebugView::Thermal {
+            return;
+        }
+        if !self.has_thermal_view() {
+            settings.debug_view = DebugView::None;
+            return;
+        }
+        settings.precipitation = None;
+        settings.clouds = None;
     }
 
     /// Whether this renderer draws a [`crate::ScopeView`] (ADR 0154): the Full tier. The
@@ -14112,6 +14153,7 @@ impl Renderer {
         let extract_scope = ackee_core::profile::scope("render extract");
         let mut settings = self.take_frame_settings(frame_delta, frame_real_delta, physical_camera);
         settings.pipeline.camera = camera_pipeline;
+        self.take_thermal_view(world, &mut settings);
         let changes = std::mem::take(&mut self.assets.pending);
         // The size the frame half will draw at, which is what the camera's aspect follows. With
         // a render thread this frame is read while the frame before is still being drawn, so
@@ -14201,6 +14243,7 @@ impl RenderFrame {
             vsync,
             dynamic,
             debug_view,
+            thermal,
             pupil,
             pupil_reset,
             voxels,
@@ -14294,6 +14337,7 @@ impl RenderFrame {
         }
         self.apply_dynamic_request(dynamic);
         self.apply_debug_view(debug_view);
+        self.post.thermal = (debug_view == DebugView::Thermal).then_some(thermal);
         self.apply_pupil(pupil, pupil_reset);
         self.apply_gi_settings(voxels, probes);
         self.gpu_driven = gpu_driven;
@@ -15161,9 +15205,21 @@ impl Renderer {
             .resource::<crate::ScopeView>()
             .copied()
             .filter(crate::ScopeView::is_valid);
-        let flares = self.extract_flares(world, alpha);
+        let mut flares = self.extract_flares(world, alpha);
+        let mut appearances = self.assets.appearances.clone();
+        let mut sky_events = sky_events;
+        let thermal_heat = (settings.debug_view == DebugView::Thermal).then(|| {
+            let heats = crate::thermal_view::resolved(world);
+            appearances =
+                std::sync::Arc::new(crate::thermal_view::appearances(&appearances, &heats));
+            trails.heat();
+            flares.clear();
+            sky_events = None;
+            heats
+        });
         let mut content = FrameContent {
-            appearances: self.assets.appearances.clone(),
+            appearances,
+            thermal_heat,
             highlights: self.assets.highlights.clone(),
             meshes,
             virtual_meshes,
@@ -16200,6 +16256,12 @@ impl RenderFrame {
         };
         let (view_proj, camera_position, clear_color) =
             (camera.view_proj, camera.position, camera.clear_color);
+        // To a thermal imager the sky is cold, all of it, and nothing is drawn there.
+        let thermal = self.debug_view == DebugView::Thermal;
+        let clear_color = match thermal {
+            true => [THERMAL_SKY, THERMAL_SKY, THERMAL_SKY, 1.0],
+            false => clear_color,
+        };
         // The main light's cascades.
         let cascade_count = if light.shadows {
             self.shadow_maps.cascades
@@ -17127,7 +17189,8 @@ impl RenderFrame {
             0,
             bytemuck::bytes_of(&ViewUniform {
                 view_proj: draw_view_proj.to_cols_array_2d(),
-                right: camera.right.extend(0.0).to_array(),
+                // w: whether the particles are coloured by their heat.
+                right: camera.right.extend(f32::from(u8::from(thermal))).to_array(),
                 up: camera.up.extend(0.0).to_array(),
                 // What soft particles need to measure the gap to the scene behind them.
                 depth: [
@@ -19035,7 +19098,11 @@ impl RenderFrame {
             if let Some(compute) = self.particle_compute.as_mut() {
                 compute.poll_hits(&self.device);
             }
-            let upload = crate::overlay::build_particle_states(&content.particles, camera.position);
+            let upload = crate::overlay::build_particle_states(
+                &content.particles,
+                camera.position,
+                content.thermal_heat.as_ref(),
+            );
             self.overlay
                 .upload(&self.device, &self.queue, &sprite_vertices, &[]);
             self.overlay
@@ -19995,7 +20062,7 @@ impl RenderFrame {
         // Hair, before anything that reads it: the guides are stepped, the strands are grown
         // into the points every later pass draws ribbons over, and the main light's deep
         // opacity maps are built from the guides alone.
-        let hair_drawn = !hair.is_empty();
+        let hair_drawn = !hair.is_empty() && !thermal;
         let hair_points = graph.declare("hair points");
         let mut hair_reads: Vec<crate::graph::TextureId> = Vec::new();
         if hair_drawn && hair.has_strands() {
@@ -21592,7 +21659,7 @@ impl RenderFrame {
             draw_batches(pass, 0..first_blended, depth_reuse);
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
-            if environment.present() || atmosphere_sky {
+            if (environment.present() || atmosphere_sky) && !thermal {
                 match (atmosphere_sky, image_over_atmosphere) {
                     // An image under a computed sky (Phase 50d): the image, its ground and
                     // their shadows, then the air's clouds, haze and fog laid over it.
@@ -21609,7 +21676,9 @@ impl RenderFrame {
         // front, then the sprites and the particles.
         let draw_blended = |pass: &mut wgpu::RenderPass<'_>| {
             draw_batches(pass, first_blended..forward_batches.len(), false);
-            if !sprite_batches.is_empty() && lit_2d {
+            if thermal {
+                // Sprites are a picture's, and an imager sees none of it.
+            } else if !sprite_batches.is_empty() && lit_2d {
                 let lights = &overlay.lights_2d;
                 pass.set_pipeline(&lights.pipeline);
                 pass.set_bind_group(0, &overlay.view_bind_group, &[]);

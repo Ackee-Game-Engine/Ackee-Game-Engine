@@ -40,6 +40,7 @@ max_clients = 16
 rejoin_grace = 30   # seconds a dropped client's seat is kept for it to rejoin
 voice_chat = false  # open players' microphones for voice chat
 host_migration = false  # a listen server's clients carry the game on when its host leaves
+travel_timeout = 60 # seconds a client may take to load the scene the server moves to
 ```
 
 The tick rate sets the fixed step for every role, so a project that changes it changes how
@@ -348,6 +349,39 @@ health: i32,
 ACKEE_PROPERTY(std::int32_t, health, ackee::replicated, ackee::notify("on_health")) = 100;
 ```
 
+## Changing scenes
+
+When a server changes its scene, its clients go with it
+([ADR 0157](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0157-scene-travel.md)).
+Gameplay on the server calls `scene_change("maps/fulda.level.ron")` (or `scene_load`,
+`scene_reload`) as it would alone, and each client:
+
+1. is told the scene's path, and loads it as a scene change of its own: the scene it is in runs
+   on and draws its loading screen with `scene_change_progress`;
+2. stands in the new scene, passes the [terrain check](#the-terrain-check) for it and tells the
+   server;
+3. is sent what a client that has just joined is sent, and `on_client_connected` is called on the
+   *new* scene's scripts with the same client id it had before.
+
+So the code that gives a joining player a pawn gives every player one in the next map:
+
+```rust
+fn on_client_connected(&mut self, ctx: &mut Context<'_>, client: u32) {
+    ctx.net_spawn("prefabs/tank.ron", self.next_spawn(), NetOwner::Client(client));
+}
+```
+
+The server doesn't wait for anyone: it runs on in the new scene, and clients arrive as their disks
+let them. One that isn't there within `[net] travel_timeout` seconds (60) is disconnected. What the
+old scene held is gone everywhere: no entity, owner or id of it is met again in the new one. A
+scene changed to itself is a round that starts over, reloaded on every machine.
+
+A client that joins goes to the scene the server is in, whichever one it was started in
+(`--connect`, `join_udp`). It loads only a scene its own assets or pack have, by a plain path down
+from the asset directory. If it can't (no such scene, one that doesn't load, other terrain), the
+session ends and `net_refusal` says why. While a client is in a game, its own `scene_load`,
+`scene_reload` and `scene_change` are refused: the server decides.
+
 ## Weather
 
 [Weather and time of day](weather.md) is the chapter on the state itself; this is what happens to
@@ -515,7 +549,8 @@ ackee package my_game --server --target linux --server-exe linux/ackee_server
 
 A condition never changes a message's shape: a client that may not have a field keeps the
 type's zero (or what it first got), so the client needs to know nothing about it. The session
-protocol is 10 (10 added whether the host allows cheats to the welcome).
+protocol is 11 (10 added whether the host allows cheats to the welcome, 11 clients that follow
+the server's scene).
 
 From gameplay (ABI 1.51) a field takes a condition beside `replicated`:
 `#[property(replicated, owner_only)]` (or `skip_owner`, `initial_only`) in Rust,
@@ -595,7 +630,9 @@ the net arena sample's bots.
 
 `ackee_net::session` turns a transport connection into a client of the game. A `NetClient`
 sends a hello as soon as its transport connects, naming the protocol version, the
-replication schema hash of its build and the hash of the terrain it loaded. The `NetServer`
+replication schema hash of its build and the hash of the terrain it loaded (or saying that it
+follows the server's scene, whose terrain is checked [once it has loaded
+it](#changing-scenes)). The `NetServer`
 answers with a welcome (the client's id, the current tick, the rates) or a refusal: another
 protocol, another schema, another terrain, a full server, or a first message that was not a
 hello. A client that says nothing for five seconds is dropped. Both sides report

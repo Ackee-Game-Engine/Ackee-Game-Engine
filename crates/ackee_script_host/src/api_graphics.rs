@@ -718,14 +718,29 @@ pub(crate) fn setting_set(_: &mut HostState, world: &mut World, name: &str, valu
     settings.dirty |= changed;
 }
 
+/// Whether the world's scene is the server's to change (ADR 0157): on a networked client in a
+/// game. Loading another would leave it in a world its server knows nothing of.
+fn scene_is_the_servers(world: &World) -> bool {
+    let held = world.resource::<ackee_net::LocalClient>().is_some();
+    if held {
+        ackee_core::log::warn!(
+            "a networked client goes where its server goes; its own load is ignored"
+        );
+    }
+    held
+}
+
 pub(crate) fn scene_reload(_: &mut HostState, world: &mut World) {
+    if scene_is_the_servers(world) {
+        return;
+    }
     if let Some(requests) = world.resource_mut::<EngineRequests>() {
         requests.reload = true;
     }
 }
 
 pub(crate) fn scene_load(_: &mut HostState, world: &mut World, path: &str) -> AckeeStatus {
-    if path.is_empty() {
+    if path.is_empty() || scene_is_the_servers(world) {
         return ACKEE_ERROR;
     }
     match world.resource_mut::<EngineRequests>() {

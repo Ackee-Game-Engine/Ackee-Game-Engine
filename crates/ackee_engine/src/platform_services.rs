@@ -398,6 +398,10 @@ pub fn join_over_relay(world: &mut World) -> Result<(), String> {
             crate::netplay::start_client_rejoining(world, transport, connect)?;
         }
     }
+    // The host may be in another level than this machine was started in.
+    if let Some(session) = world.resource_mut::<crate::netplay::ClientSession>() {
+        session.session.follow();
+    }
     world.insert_resource(RelaySession::new(relay, host_now));
     Ok(())
 }

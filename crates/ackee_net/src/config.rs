@@ -12,6 +12,7 @@ use std::time::Duration;
 /// max_clients = 16
 /// rejoin_grace = 30
 /// host_migration = false
+/// travel_timeout = 60
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetConfig {
@@ -35,6 +36,9 @@ pub struct NetConfig {
     /// a game asks, since its gameplay must cope with a new host (the old host's player goes
     /// as a departed client's does, and values only the old host knew start again).
     pub host_migration: bool,
+    /// How long a client may take to load the scene the server tells it to, before the server
+    /// lets it go.
+    pub travel_timeout: Duration,
 }
 
 impl Default for NetConfig {
@@ -47,6 +51,7 @@ impl Default for NetConfig {
             rejoin_grace: Duration::from_secs(30),
             voice_chat: false,
             host_migration: false,
+            travel_timeout: Duration::from_secs(60),
         }
     }
 }

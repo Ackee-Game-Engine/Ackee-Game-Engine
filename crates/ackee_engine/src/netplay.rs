@@ -14,7 +14,9 @@
 //!   module): a server checks and runs what clients call, a client what the server calls;
 //! - the server owns the weather and sends it whole at every transition, on every bolt and
 //!   once a second (see the `weather` module), and a client advances the same simulation
-//!   between messages.
+//!   between messages;
+//! - a server that changes its scene takes its clients along, and one that joins goes to the
+//!   scene the server is in (see the `travel` module).
 //!
 //! A server holds clients to the protocol: a message of a kind clients do not send, over
 //! its kind's size limit ([`wire::max_from_client`]), malformed, over the RPC rate limit, or
@@ -101,11 +103,13 @@ mod replay;
 mod rpc;
 mod scenes;
 pub(crate) mod security;
+mod travel;
 mod weather;
 
 pub use data_layers::PendingDataLayers;
 pub use migration::{HostAgain, HostMigration, JoinSuccessor, OLD_HOST, Successor};
 pub use security::{NetCredential, NetSecurity, issue_token, server_audience};
+pub(crate) use travel::scene_replaced;
 
 pub use anti_cheat::{NetAntiCheat, anti_cheat, use_anti_cheat_client, use_anti_cheat_server};
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
@@ -287,6 +291,8 @@ pub struct ServerSession {
     recorder: Option<replay::NetRecorder>,
     /// Dormant entities' values as they froze, with the epoch they froze at (Phase 88c).
     dormant: HashMap<NetId, (u32, EntityValues)>,
+    /// The scene the server is in and the clients on their way to it (see the `travel` module).
+    travel: travel::ServerTravel,
 }
 
 impl ServerSession {
@@ -458,6 +464,8 @@ pub struct ClientSession {
     origins: Vec<OriginStamp>,
     /// What this client says hello with, kept to say it again when reconnecting (Phase 69c).
     credential: Credential,
+    /// The server's scene this client is in or on its way to (see the `travel` module).
+    travel: travel::ClientTravel,
 }
 
 /// Makes a new connection to the same server, for a client to rejoin with.
@@ -731,10 +739,7 @@ pub fn start_server_with(
         .schema_hash();
     // The level's entities may not have ids yet (the game assigns them in its first frame).
     ackee_net::assign_net_ids(world);
-    let level: HashSet<NetId> = world
-        .resource::<NetEntityMap>()
-        .map(|map| map.iter().map(|(id, _)| id).collect())
-        .unwrap_or_default();
+    let level = level_ids(world);
     let schema = input_schema(world);
     let rpcs = rpc::rpc_schema(world);
     let terrain_hash = crate::terrain_streaming::terrain_hash(world);
@@ -772,6 +777,7 @@ pub fn start_server_with(
         origin_since: 0,
         recorder: None,
         dormant: HashMap::new(),
+        travel: travel::ServerTravel::default(),
     });
     world.insert_resource(role);
     release_time(world);
@@ -780,6 +786,44 @@ pub fn start_server_with(
     set_input_source(world, true);
     rpc::set_function_router(world, true);
     Ok(())
+}
+
+/// Everything with a network id now: what a scene's clients have from their own load of it.
+fn level_ids(world: &World) -> HashSet<NetId> {
+    world
+        .resource::<NetEntityMap>()
+        .map(|map| map.iter().map(|(id, _)| id).collect())
+        .unwrap_or_default()
+}
+
+impl ServerSession {
+    /// Another scene is in the world: what the session knew of the one before goes, and the
+    /// clients are in none of it until each is let in again.
+    fn begin_level(&mut self, world: &World) {
+        for peer in self.session.joined() {
+            self.snapshots.remove_client(peer);
+        }
+        self.level = level_ids(world);
+        self.dynamic.clear();
+        self.last_snapshot_tick = None;
+        self.unspawnable.clear();
+        self.inputs.clear();
+        self.owners.clear();
+        self.hitboxes = PoseHistory::new(self.session.config().tick_step().as_secs_f64());
+        self.positions.clear();
+        self.teleport_marks.clear();
+        self.weather = Default::default();
+        self.scenes = Default::default();
+        self.data_layers = Default::default();
+        self.origin_since = self.session.tick() + 1;
+        self.dormant.clear();
+        // A recording is of one level: it ends here, kept for whoever asks for it.
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.end();
+            self.snapshots
+                .remove_client(ackee_net::replay::REPLAY_CLIENT);
+        }
+    }
 }
 
 /// Connects the current world to a server over `transport`. The level must be loaded (the
@@ -845,6 +889,7 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         server_scenes: Default::default(),
         origins: vec![OriginStamp::START],
         credential,
+        travel: travel::ClientTravel::in_its_level(),
     });
     world.insert_resource(NetRole::Client);
     release_time(world);
@@ -990,6 +1035,10 @@ pub fn join_udp(world: &mut World, server: SocketAddr) -> Result<u64, String> {
             .map_err(|e| format!("cannot connect to {server}: {e}"))
     });
     start_client_rejoining(world, client, connect)?;
+    // The server may have moved on from the level this machine was started in.
+    if let Some(session) = world.resource_mut::<ClientSession>() {
+        session.session.follow();
+    }
     Ok(id)
 }
 
@@ -997,7 +1046,7 @@ pub fn join_udp(world: &mut World, server: SocketAddr) -> Result<u64, String> {
 /// spawned on a client stay as they are.
 pub fn stop(world: &mut World) {
     if let Some(mut session) = world.remove_resource::<ServerSession>() {
-        for peer in session.session.clients() {
+        for peer in session.session.joined() {
             session.session.disconnect(peer);
         }
         session.session.flush();
@@ -1235,10 +1284,11 @@ fn server_receive(world: &mut World) {
     while let Some(event) = session.session.poll_event() {
         match event {
             SessionEvent::Joined(peer) => {
-                session.snapshots.add_client(peer);
-                session.inputs.insert(peer, InputBuffer::new());
-                joined.push(peer);
                 anti_cheat::joined(world, peer);
+                match session.session.follows(peer) {
+                    true => travel::tell(world, &mut session, peer),
+                    false => joined.push(peer),
+                }
             }
             SessionEvent::Away { peer, reason } => {
                 // The seat, its entities and their owner stay for the rejoin grace; nothing is
@@ -1252,15 +1302,17 @@ fn server_receive(world: &mut World) {
             }
             SessionEvent::Rejoined { old, new } => {
                 ackee_core::log::info!(%old, %new, "client rejoined its seat");
-                session.snapshots.add_client(new);
-                session.inputs.insert(new, InputBuffer::new());
+                session.travel.rename(old, new);
                 // What the client owned is the new connection's: the next send tells everyone.
                 for (_, replicated) in world.query::<(Entity, &mut Replicated)>() {
                     if replicated.owner == Owner::Client(old) {
                         replicated.owner = Owner::Client(new);
                     }
                 }
-                resync.push(new);
+                match session.session.follows(new) {
+                    true => travel::tell(world, &mut session, new),
+                    false => resync.push(new),
+                }
                 anti_cheat::left(world, old);
                 anti_cheat::joined(world, new);
                 // A seat adopted in a host migration came back from the id gameplay knew it
@@ -1278,7 +1330,9 @@ fn server_receive(world: &mut World) {
                 session.rpc_limiters.remove(&peer);
                 session.strikes.remove(&peer);
                 session.kicked.remove(&peer);
-                left.push(peer);
+                if session.travel.forget(peer) {
+                    left.push(peer);
+                }
                 anti_cheat::left(world, peer);
                 if let Some(voice) = world.resource_mut::<crate::voice_chat::VoiceChat>() {
                     voice.forget(peer.0 as u32);
@@ -1295,9 +1349,22 @@ fn server_receive(world: &mut World) {
             }
         }
     }
+    // And the clients that have loaded the server's scene by now: new ones, ones that came
+    // back, and after a change of scene all of them.
+    joined.extend(travel::arrivals(&mut session, delta));
     // A new client needs every dynamic entity that exists now, and so does one that came
     // back.
     let arrivals: Vec<PeerId> = joined.iter().chain(&resync).copied().collect();
+    for &peer in &arrivals {
+        session.snapshots.add_client(peer);
+        session.inputs.insert(peer, InputBuffer::new());
+    }
+    if !arrivals.is_empty() {
+        // The plan for a host that leaves is sent again: those that were away missed it.
+        session.migration_sent.clear();
+    }
+    // Gameplay hears of a client once in a scene, however often its connection comes back.
+    joined.retain(|&peer| session.travel.introduce(peer));
     if !arrivals.is_empty() {
         for (bytes, is_spawn) in entities_to_catch_up(world, &session) {
             for &peer in &arrivals {
@@ -1714,7 +1781,11 @@ fn server_send(world: &mut World) {
                 session.snapshots.set_link_loss(peer, stats.packet_loss);
             }
         }
-        let keyframe = session.recorder.as_ref().map(|r| r.keyframe_due(tick));
+        let keyframe = session
+            .recorder
+            .as_ref()
+            .filter(|recorder| recorder.is_recording())
+            .map(|recorder| recorder.keyframe_due(tick));
         if let Some(keyframe) = keyframe {
             if keyframe {
                 session
@@ -1857,6 +1928,9 @@ fn try_reconnect(session: &mut ClientSession, delta: Duration) {
                 session.terrain_hash,
                 session.credential.clone(),
             );
+            if session.session.follows() || session.travel.has_moved() {
+                client.follow();
+            }
             if let Some(ticket) = reconnect.ticket {
                 client = client.with_rejoin(ticket);
             }
@@ -1880,6 +1954,7 @@ fn resync_client_world(world: &mut World, session: &mut ClientSession) {
     session.server_tick = None;
     session.sender = InputSender::new();
     session.prediction = PredictionHistory::new();
+    session.physics_history = PhysicsHistory::default();
     session.replaying = None;
     session.interpolation.clear();
     for (entity, (_, ours)) in session.smoothing.drain() {
@@ -1935,18 +2010,7 @@ fn client_receive(world: &mut World) {
                 let half_rtt_ticks =
                     (rtt.as_secs_f64() / 2.0 / session.base_step.as_secs_f64()).round() as u64;
                 session.clock = Some(ClientClock::start(tick, half_rtt_ticks));
-                let interval = match session.session.state() {
-                    ClientState::Joined {
-                        tick_rate,
-                        snapshot_rate,
-                        ..
-                    } => tick_rate / (*snapshot_rate).max(1),
-                    _ => 2,
-                };
-                session.remote_clock = Some(RemoteClock::new(
-                    session.base_step.as_secs_f64(),
-                    interval.max(1),
-                ));
+                session.restart_remote_clock();
             }
             SessionEvent::Left { reason, .. } => {
                 ackee_core::log::info!(%reason, "left the server");
@@ -2027,6 +2091,7 @@ fn client_receive(world: &mut World) {
         Scenes(Vec<u8>),
         Fracture(Vec<u8>),
         Trees(Vec<u8>),
+        Travel(Vec<u8>),
     }
     let mut reliable = Vec::new();
     while let Some(bytes) = session
@@ -2059,6 +2124,7 @@ fn client_receive(world: &mut World) {
             Some(wire::SCENES) => reliable.push(Reliable::Scenes(bytes)),
             Some(wire::FRACTURE) => reliable.push(Reliable::Fracture(bytes)),
             Some(wire::TREES) => reliable.push(Reliable::Trees(bytes)),
+            Some(wire::TRAVEL) => reliable.push(Reliable::Travel(bytes)),
             Some(wire::ANTI_CHEAT) => anti_cheat::client_message(world, &bytes),
             Some(wire::DATA_LAYERS) => data_layers::receive(world, &bytes),
             Some(wire::MIGRATION) => match migration::decode_plan(&bytes) {
@@ -2095,6 +2161,7 @@ fn client_receive(world: &mut World) {
                     ackee_core::log::warn!("bad fracture message");
                 }
             }
+            Reliable::Travel(bytes) => travel::told(world, &mut session, &bytes),
             Reliable::Trees(bytes) => {
                 if let Err(error) = crate::terrain_trees::apply_message(world, &bytes) {
                     ackee_core::log::warn!(%error, "bad trees message");
@@ -2117,6 +2184,21 @@ fn client_receive(world: &mut World) {
                 }
             }
         }
+    }
+    travel::check(world, &mut session);
+    if session.travelling() {
+        // What else arrives is of the scene the server has left.
+        for channel in [Channel::Unreliable, Channel::UnreliableSequenced] {
+            while session
+                .session
+                .transport_mut()
+                .receive(PeerId::SERVER, channel)
+                .is_some()
+            {}
+        }
+        world.insert_resource(session);
+        world.insert_resource(registry);
+        return;
     }
     // Scenes this machine added itself go again: the server decides (Phase 43e).
     scenes::hold_to_server(world, &session);
@@ -2217,6 +2299,22 @@ fn client_receive(world: &mut World) {
 }
 
 impl ClientSession {
+    /// The clock remote entities are shown by, started again from the snapshots that follow.
+    fn restart_remote_clock(&mut self) {
+        let interval = match self.session.state() {
+            ClientState::Joined {
+                tick_rate,
+                snapshot_rate,
+                ..
+            } => tick_rate / (*snapshot_rate).max(1),
+            _ => 2,
+        };
+        self.remote_clock = Some(RemoteClock::new(
+            self.base_step.as_secs_f64(),
+            interval.max(1),
+        ));
+    }
+
     /// The server's world origin this client has followed to (Phase 55c).
     pub fn world_origin(&self) -> OriginStamp {
         self.origins.last().copied().unwrap_or(OriginStamp::START)
@@ -3106,7 +3204,7 @@ fn client_send(world: &mut World) {
     let Some(session) = world.resource_mut::<ClientSession>() else {
         return;
     };
-    if session.session.is_joined() {
+    if session.session.is_joined() && !session.travelling() {
         if let Some(tick) = session.snapshots.latest() {
             let ack = encode_ack(tick);
             if let Err(error) =

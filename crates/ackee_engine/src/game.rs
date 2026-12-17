@@ -2364,7 +2364,7 @@ pub fn process_requests(world: &mut World) {
     }
     if let Some(path) = &requests.load_scene {
         let path = assets.root.join(path);
-        if path.is_file() {
+        if ackee_vfs::is_file(&path) {
             note_scene(&path, &assets.root);
             warm_level_pipelines(world, &path);
             assets.scene = path;
@@ -2397,7 +2397,10 @@ pub fn process_requests(world: &mut World) {
                     .unwrap_or_default();
                 let started = std::time::Instant::now();
                 clear_scene(world);
-                match spawn_scene(world, &scene, &assets.root) {
+                let spawned = spawn_scene(world, &scene, &assets.root);
+                // A networked server's clients go with it, and a client is where it was sent.
+                crate::netplay::scene_replaced(world, spawned.is_ok());
+                match spawned {
                     Ok(_) => {
                         ackee_core::log::info!(path = %assets.scene.display(), "scene reloaded");
                         ackee_report::telemetry_scene_loaded(
@@ -2437,7 +2440,9 @@ pub fn process_requests(world: &mut World) {
                 // A save sets every module resource, the persistent ones too (Phase 87d).
                 crate::data_systems::reset_resources(world, true);
                 world.remove_resource::<crate::data_systems::PersistentResourcesSet>();
-                if let Err(error) = spawn_scene(world, &scene, &assets.root) {
+                let spawned = spawn_scene(world, &scene, &assets.root);
+                crate::netplay::scene_replaced(world, spawned.is_ok());
+                if let Err(error) = spawned {
                     ackee_core::log::error!(%error, "load failed");
                 } else {
                     ackee_core::log::info!(path = %path.display(), "game loaded");

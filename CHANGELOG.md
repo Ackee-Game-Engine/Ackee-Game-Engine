@@ -50,6 +50,12 @@ the Apple half of Phase 100 (100A) record it.
 - C++ games run on iPhone and iPad (Phase 100A27), from iOS 16.3, and C++ gameplay gives the
   Rust SDK's numbers to the last bit in debug and release builds on Apple's processors.
   `ackee parity --device` runs both languages there and compares their reports.
+- A server's clients go where it goes ([ADR 0157](docs/adr/0157-scene-travel.md)): `scene_change`,
+  `scene_load` and `scene_reload` on a server take every client along, with a loading screen, the
+  terrain check and the same client ids, and `on_client_connected` is called in the new scene as
+  each arrives. A client that joins goes to the scene the server is in. `[net] travel_timeout`
+  says how long one may take. A client's own `scene_load` and `scene_reload` are refused while it
+  is in a game.
 - Painted trees fall (ABI 1.57, [ADR 0156](docs/adr/0156-trees-that-fall.md)): a foliage layer's
   `fell: Some((momentum: ...))` gives way to a body heavy and fast enough without stopping it;
   `terrain_fell_trees` fells them from gameplay, `terrain_tree_at` tells a tree from the ground
@@ -270,6 +276,8 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
+- A packaged game loads another scene out of its pack: `scene_load` and `scene_change` looked for
+  the file on the disk only.
 - A game whose `[window]` mode is fullscreen shows on an iPhone or iPad: it ran with the screen
   black, in a window of the desktop's size.
 - A Rust game that takes the SDK from git links into an iPhone, iPad or Mac app: the player had a

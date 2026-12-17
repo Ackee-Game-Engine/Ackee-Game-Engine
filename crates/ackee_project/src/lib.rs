@@ -632,6 +632,7 @@ impl PhysicsLayersSection {
 /// rejoin_grace = 30   # seconds a dropped client's seat is kept for it to rejoin
 /// voice_chat = false  # open players' microphones for voice chat
 /// host_migration = false  # a listen server's clients carry on when its host leaves
+/// travel_timeout = 60 # seconds a client may take to load the scene the server moves to
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -648,6 +649,8 @@ pub struct NetSection {
     /// Whether a listen server's clients carry the game on when its host leaves, the one with
     /// the lowest id taking over (Phase 61b).
     pub host_migration: bool,
+    /// Seconds a client may take to load the scene the server moves to before it is let go.
+    pub travel_timeout: u32,
 }
 
 impl Default for NetSection {
@@ -660,6 +663,7 @@ impl Default for NetSection {
             rejoin_grace: 30,
             voice_chat: false,
             host_migration: false,
+            travel_timeout: 60,
         }
     }
 }
@@ -686,6 +690,9 @@ impl NetSection {
                 "[net] max_clients must be between 1 and {}",
                 Self::MAX_CLIENTS
             ));
+        }
+        if self.travel_timeout == 0 {
+            return Err("[net] travel_timeout must be at least a second".into());
         }
         Ok(())
     }
@@ -2305,6 +2312,7 @@ compressor = { ratio = 3 }
                 rejoin_grace: 30,
                 voice_chat: false,
                 host_migration: false,
+                travel_timeout: 60,
             }
         );
         let migrating = Manifest::parse(&format!("{base}[net]\nhost_migration = true\n")).unwrap();

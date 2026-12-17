@@ -264,6 +264,7 @@ pub(super) fn promote(world: &mut World, mut session: ClientSession) {
         ackee_net::Credential::None => ackee_net::Admission::Open,
         _ => super::security::network_admission(world, "the successor's"),
     };
+    let scene_count = session.scene_count();
     drop(session);
     if let Err(error) = super::start_server_with(world, transport, NetRole::ListenServer, admission)
     {
@@ -286,10 +287,14 @@ pub(super) fn promote(world: &mut World, mut session: ClientSession) {
     let mut session = world
         .remove_resource::<ServerSession>()
         .expect("started above");
+    // The others are in the scene the old host took them to, and need not load it again.
+    session.travel.count = scene_count;
     for seat in plan.iter().filter(|seat| seat.id != me) {
         let placeholder = adopted(seat.id);
         session.session.adopt_seat(seat.id, seat.hash, placeholder);
         session.adopted.insert(placeholder, PeerId(seat.id));
+        // Gameplay here knows them, as the old host's did.
+        session.travel.introduce(placeholder);
         set_owners(
             world,
             Owner::Client(PeerId(seat.id)),

@@ -178,7 +178,7 @@ fn a_udp_host_takes_only_tokens_unless_insecure() {
             .resource::<ServerSession>()
             .unwrap()
             .session
-            .clients()
+            .joined()
             .len(),
         2
     );

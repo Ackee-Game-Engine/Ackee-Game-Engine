@@ -680,6 +680,7 @@ max_clients = 16
 rejoin_grace = 30
 voice_chat = false
 host_migration = false
+travel_timeout = 60
 
 [ui]
 fonts = ["fonts/NotoSansJP.otf"]

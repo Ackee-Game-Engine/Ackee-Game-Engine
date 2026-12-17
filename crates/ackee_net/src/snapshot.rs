@@ -1133,6 +1133,8 @@ pub struct SnapshotUpdate {
 pub struct SnapshotClient {
     ring: VecDeque<SnapshotRecord>,
     latest: Option<u64>,
+    /// Snapshots up to this tick are of a scene the server has left.
+    after: Option<u64>,
 }
 
 /// Why a client could not use a snapshot.
@@ -1170,6 +1172,15 @@ impl std::fmt::Display for SnapshotError {
 impl SnapshotClient {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A client that takes only snapshots newer than `tick`: the server moved to another scene
+    /// then, and what it sent of the one before may still arrive.
+    pub fn after(tick: u64) -> Self {
+        Self {
+            after: Some(tick),
+            ..Self::default()
+        }
     }
 
     /// The newest tick applied, to acknowledge.
@@ -1218,7 +1229,7 @@ impl SnapshotClient {
             _ => return Err(SnapshotError::NotASnapshot),
         };
         let tick = reader.read_varint()?;
-        if let Some(latest) = self.latest
+        if let Some(latest) = self.latest.max(self.after)
             && tick <= latest
         {
             return Err(SnapshotError::Stale { tick, latest });

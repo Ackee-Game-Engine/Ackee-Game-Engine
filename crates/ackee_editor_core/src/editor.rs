@@ -1521,6 +1521,7 @@ impl Editor {
             rejoin_grace: std::time::Duration::from_secs(u64::from(section.rejoin_grace)),
             voice_chat: section.voice_chat,
             host_migration: section.host_migration,
+            travel_timeout: std::time::Duration::from_secs(u64::from(section.travel_timeout)),
         }
     }
 

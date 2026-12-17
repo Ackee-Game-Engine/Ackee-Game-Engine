@@ -77,6 +77,16 @@ pub const TREES: u8 = 25;
 /// The most trees one message names; more go in several.
 pub const MAX_FELLED_TREES: usize = 512;
 
+/// The scene the server is in, for a client to load: a count of the server's scenes, its tick,
+/// the scene's terrain hash and its path in the assets (reliable ordered). Nothing else of the
+/// game follows until the client is [`READY`].
+pub const TRAVEL: u8 = 26;
+/// A client has the scene a [`TRAVEL`] named: its count, and the terrain it loaded (reliable
+/// ordered).
+pub const READY: u8 = 27;
+/// The longest path of a scene a [`TRAVEL`] names.
+pub const MAX_SCENE_PATH_BYTES: usize = 255;
+
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {
     bytes.first().copied()
@@ -98,6 +108,7 @@ pub fn max_from_client(kind: u8) -> Option<usize> {
         VOICE => Some(403),
         VOICE_MUTE => Some(6),
         ANTI_CHEAT => Some(1 + MAX_ANTI_CHEAT_BYTES),
+        READY => Some(13),
         _ => None,
     }
 }
@@ -132,6 +143,7 @@ pub fn max_from_server(kind: u8) -> Option<usize> {
         DATA_LAYERS => Some(16 + 66 * MAX_DATA_LAYERS),
         // An id, a flag and an end; a tree takes up to 5 bytes, and 5 more when it starts a tile.
         TREES => Some(16 + 10 * MAX_FELLED_TREES),
+        TRAVEL => Some(21 + MAX_SCENE_PATH_BYTES),
         _ => None,
     }
 }
@@ -156,7 +168,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_direction_and_a_limit() {
-        for kind in [HELLO, ACK, INPUT, RPC, VOICE, VOICE_MUTE, ANTI_CHEAT] {
+        for kind in [HELLO, ACK, INPUT, RPC, VOICE, VOICE_MUTE, ANTI_CHEAT, READY] {
             assert!(max_from_client(kind).is_some(), "clients send {kind}");
         }
         for kind in [
@@ -180,6 +192,7 @@ mod tests {
             ANTI_CHEAT,
             DATA_LAYERS,
             TREES,
+            TRAVEL,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }
@@ -202,6 +215,7 @@ mod tests {
             PACKED,
             DATA_LAYERS,
             TREES,
+            TRAVEL,
         ] {
             assert!(
                 max_from_client(kind).is_none(),
@@ -209,6 +223,7 @@ mod tests {
             );
         }
         assert!(max_from_server(HELLO).is_none() && max_from_server(ACK).is_none());
+        assert!(max_from_server(READY).is_none());
         assert!(max_from_server(VOICE).is_none() && max_from_server(VOICE_MUTE).is_none());
     }
 

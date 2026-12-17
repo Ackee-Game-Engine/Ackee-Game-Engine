@@ -2,7 +2,8 @@
 //! a connection into a client of the game.
 //!
 //! A client sends a *hello* as soon as its transport connects: the protocol version, the
-//! replication schema hash of its build and the hash of the terrain it loaded. The server
+//! replication schema hash of its build and the hash of the terrain it loaded, or that it has
+//! loaded nothing yet and goes where the server is ([`NetClient::follow`]). The server
 //! answers with a *welcome* (the client's id, the current tick and the rates it runs at) or a
 //! *refusal* (another protocol, another schema, another terrain, no room, or a hello it could
 //! not read), and drops a refused client once the refusal has had time to arrive. A client
@@ -43,9 +44,11 @@ use crate::transport::{Channel, DisconnectReason, PeerId, Transport, TransportEv
 /// 9: Phase 88's servers at scale (a changed array may come element by element, packed
 /// messages, [`crate::wire::PACKED`], and anti-cheat messages, [`crate::wire::ANTI_CHEAT`]); a
 /// session that replicates no arrays and does not compress sends the bytes 8 did.
+/// 11: a hello may say that the client follows the server's scene, and the server tells clients
+/// which scene that is ([`crate::wire::TRAVEL`], [`crate::wire::READY`]).
 /// 10: ABI 1.51's welcome says whether the host allows cheats (a byte after the rejoin), so a
 /// client's console runs cheats only where the host allows them.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// How long a server waits for the store to check a client's auth ticket.
 pub const TICKET_TIMEOUT: Duration = Duration::from_secs(10);
@@ -159,6 +162,9 @@ enum Handshake {
         protocol: u32,
         schema_hash: u64,
         terrain_hash: u64,
+        /// The client loads the server's scene after the welcome, and its terrain is checked
+        /// then rather than here.
+        follows: bool,
         rejoin: Option<Rejoin>,
         /// Who the client is (Phase 69c).
         credential: Credential,
@@ -191,6 +197,7 @@ impl Handshake {
                 protocol,
                 schema_hash,
                 terrain_hash,
+                follows,
                 rejoin,
                 credential,
             } => {
@@ -198,13 +205,10 @@ impl Handshake {
                 bytes.extend_from_slice(&protocol.to_le_bytes());
                 bytes.extend_from_slice(&schema_hash.to_le_bytes());
                 bytes.extend_from_slice(&terrain_hash.to_le_bytes());
-                match rejoin {
-                    Some(rejoin) => {
-                        bytes.push(1);
-                        bytes.extend_from_slice(&rejoin.client_id.to_le_bytes());
-                        bytes.extend_from_slice(&rejoin.token.to_le_bytes());
-                    }
-                    None => bytes.push(0),
+                bytes.push(u8::from(rejoin.is_some()) | (u8::from(*follows) << 1));
+                if let Some(rejoin) = rejoin {
+                    bytes.extend_from_slice(&rejoin.client_id.to_le_bytes());
+                    bytes.extend_from_slice(&rejoin.token.to_le_bytes());
                 }
                 credential.encode_into(&mut bytes);
             }
@@ -257,21 +261,28 @@ impl Handshake {
     fn decode(bytes: &[u8]) -> Option<Handshake> {
         let mut reader = Reader(bytes);
         let message = match reader.u8()? {
-            HELLO => Handshake::Hello {
-                protocol: reader.u32()?,
-                schema_hash: reader.u64()?,
-                terrain_hash: reader.u64()?,
-                rejoin: match reader.u8()? {
+            HELLO => {
+                let protocol = reader.u32()?;
+                let schema_hash = reader.u64()?;
+                let terrain_hash = reader.u64()?;
+                let flags = reader.u8().filter(|flags| *flags < 4)?;
+                let rejoin = match flags & 1 {
                     0 => None,
-                    1 => Some(Rejoin {
+                    _ => Some(Rejoin {
                         client_id: reader.u64()?,
                         token: reader.u64()?,
                     }),
-                    _ => return None,
-                },
-                // The credential is the rest of the message.
-                credential: Credential::decode(std::mem::take(&mut reader.0))?,
-            },
+                };
+                Handshake::Hello {
+                    protocol,
+                    schema_hash,
+                    terrain_hash,
+                    follows: flags & 2 != 0,
+                    rejoin,
+                    // The credential is the rest of the message.
+                    credential: Credential::decode(std::mem::take(&mut reader.0))?,
+                }
+            }
             ISSUED => Handshake::Issued(JoinToken::decode(std::mem::take(&mut reader.0))?),
             WELCOME => Handshake::Welcome {
                 client_id: reader.u64()?,
@@ -352,6 +363,7 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
             protocol: PROTOCOL_VERSION,
             schema_hash: 0x0123_4567_89ab_cdef,
             terrain_hash: 0xfedc_ba98_7654_3210,
+            follows: false,
             rejoin: None,
             credential: Credential::None,
         },
@@ -359,6 +371,7 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
             protocol: PROTOCOL_VERSION,
             schema_hash: 1,
             terrain_hash: 2,
+            follows: true,
             rejoin: Some(Rejoin {
                 client_id: 3,
                 token: 0xdead_beef,
@@ -369,6 +382,7 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
             protocol: PROTOCOL_VERSION,
             schema_hash: 1,
             terrain_hash: 2,
+            follows: true,
             rejoin: None,
             credential: Credential::Token(
                 JoinToken::decode(&crate::auth::token_seeds()[0]).expect("a seed token"),
@@ -378,6 +392,7 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
             protocol: PROTOCOL_VERSION,
             schema_hash: 1,
             terrain_hash: 2,
+            follows: true,
             rejoin: None,
             credential: Credential::Ticket {
                 user: 76_561_198_000_000_001,
@@ -480,6 +495,12 @@ pub struct NetServer {
     ticket_users: HashMap<PeerId, u64>,
     /// Whether the welcome tells clients this host allows cheats (ABI 1.51).
     allow_cheats: bool,
+    /// The joined clients that were not checked for the server's terrain.
+    followers: std::collections::HashSet<PeerId>,
+    /// The joined clients that are loading the server's scene.
+    held: std::collections::HashSet<PeerId>,
+    /// Whether the server has changed its level since it started.
+    moved: bool,
 }
 
 /// Whom a server lets in (Phase 69c): see the module's documentation.
@@ -591,6 +612,9 @@ impl NetServer {
             admission: Admission::Open,
             ticket_users: HashMap::new(),
             allow_cheats: false,
+            followers: Default::default(),
+            held: Default::default(),
+            moved: false,
         }
     }
 
@@ -711,6 +735,31 @@ impl NetServer {
         self
     }
 
+    /// The server has moved to another level, with this terrain: no client loaded it before
+    /// joining, so from now on every one of them is taken as one that follows.
+    pub fn move_to(&mut self, terrain_hash: u64) {
+        self.terrain_hash = terrain_hash;
+        self.moved = true;
+    }
+
+    /// Whether a joined client has yet to be told which scene the server is in: its hello said
+    /// it goes where the server is ([`NetClient::follow`]), or the server has moved since it
+    /// started ([`move_to`](Self::move_to)). Its terrain was not checked.
+    pub fn follows(&self, peer: PeerId) -> bool {
+        self.followers.contains(&peer)
+    }
+
+    /// Keeps a joined client out of the game until [`release`](Self::release): it is loading the
+    /// server's scene, and [`clients`](Self::clients) leaves it out.
+    pub fn hold(&mut self, peer: PeerId) {
+        self.held.insert(peer);
+    }
+
+    /// Lets a held client into the game.
+    pub fn release(&mut self, peer: PeerId) {
+        self.held.remove(&peer);
+    }
+
     pub fn config(&self) -> &NetConfig {
         &self.config
     }
@@ -742,8 +791,16 @@ impl NetServer {
         self.tick
     }
 
-    /// The clients that finished the handshake, by id.
+    /// The clients in the game, by id: those that finished the handshake and are not held
+    /// ([`hold`](Self::hold)).
     pub fn clients(&self) -> Vec<PeerId> {
+        let mut clients = self.joined();
+        clients.retain(|peer| !self.held.contains(peer));
+        clients
+    }
+
+    /// Every client that finished the handshake, held ones too, by id.
+    pub fn joined(&self) -> Vec<PeerId> {
         let mut clients: Vec<PeerId> = self
             .peers
             .iter()
@@ -789,6 +846,8 @@ impl NetServer {
                 }
                 TransportEvent::Disconnected { peer, reason } => {
                     self.end_ticket(peer);
+                    self.followers.remove(&peer);
+                    self.held.remove(&peer);
                     if self.peers.remove(&peer) == Some(PeerState::Joined) {
                         // A connection that went quiet keeps its seat; a client that left, or
                         // that this side dropped, does not.
@@ -942,6 +1001,7 @@ impl NetServer {
                 protocol,
                 schema_hash,
                 terrain_hash,
+                follows,
                 rejoin,
                 credential,
             }) => {
@@ -962,10 +1022,14 @@ impl NetServer {
                         Err(refusal) => return self.refuse(peer, refusal),
                     }
                 }
-                (
-                    self.check(protocol, schema_hash, terrain_hash, seat.is_some()),
-                    seat,
-                )
+                // One that follows has its terrain checked when it has loaded the scene.
+                let follows = follows || self.moved;
+                let terrain_hash = (!follows).then_some(terrain_hash);
+                let outcome = self.check(protocol, schema_hash, terrain_hash, seat.is_some());
+                if follows && outcome.is_ok() {
+                    self.followers.insert(peer);
+                }
+                (outcome, seat)
             }
             _ => match Handshake::hello_protocol(bytes) {
                 Some(client) if client != PROTOCOL_VERSION => (
@@ -1031,7 +1095,7 @@ impl NetServer {
         &self,
         protocol: u32,
         schema_hash: u64,
-        terrain_hash: u64,
+        terrain_hash: Option<u64>,
         rejoining: bool,
     ) -> Result<(), Refusal> {
         if protocol != PROTOCOL_VERSION {
@@ -1046,10 +1110,10 @@ impl NetServer {
                 client: schema_hash,
             });
         }
-        if terrain_hash != self.terrain_hash {
+        if let Some(client) = terrain_hash.filter(|hash| *hash != self.terrain_hash) {
             return Err(Refusal::Terrain {
                 server: self.terrain_hash,
-                client: terrain_hash,
+                client,
             });
         }
         // Seats kept for clients that are away count: a client rejoining takes its own.
@@ -1123,6 +1187,7 @@ pub struct NetClient {
     transport: Box<dyn Transport>,
     schema_hash: u64,
     terrain_hash: u64,
+    follows: bool,
     protocol: u32,
     state: ClientState,
     events: VecDeque<SessionEvent>,
@@ -1149,6 +1214,7 @@ impl NetClient {
             transport,
             schema_hash,
             terrain_hash: 0,
+            follows: false,
             protocol: PROTOCOL_VERSION,
             state: ClientState::Connecting,
             events: VecDeque::new(),
@@ -1178,6 +1244,7 @@ impl NetClient {
             protocol: self.protocol,
             schema_hash: self.schema_hash,
             terrain_hash: self.terrain_hash,
+            follows: self.follows,
             rejoin: self.rejoin,
             credential: self.credential.clone(),
         };
@@ -1200,6 +1267,7 @@ impl NetClient {
             transport: Box::new(transport),
             schema_hash,
             terrain_hash: 0,
+            follows: false,
             protocol,
             state: ClientState::Connecting,
             events: VecDeque::new(),
@@ -1230,6 +1298,17 @@ impl NetClient {
     pub fn with_terrain_hash(mut self, terrain_hash: u64) -> Self {
         self.terrain_hash = terrain_hash;
         self
+    }
+
+    /// Says hello as a client that goes where the server is: it loads the scene the server
+    /// names after the welcome, and its terrain is checked then.
+    pub fn follow(&mut self) {
+        self.follows = true;
+    }
+
+    /// Whether this client goes where the server is.
+    pub fn follows(&self) -> bool {
+        self.follows
     }
 
     /// The terrain hash this client says hello with.
@@ -1380,6 +1459,7 @@ mod tests {
                 protocol: 1,
                 schema_hash: 0xDEAD_BEEF_0000_0001,
                 terrain_hash: 0x0000_0002_FEED_FACE,
+                follows: false,
                 rejoin: None,
                 credential: Credential::None,
             },
@@ -1387,6 +1467,7 @@ mod tests {
                 protocol: 1,
                 schema_hash: 2,
                 terrain_hash: 3,
+                follows: true,
                 rejoin: Some(Rejoin {
                     client_id: 4,
                     token: 5,
@@ -1400,6 +1481,7 @@ mod tests {
                 protocol: 1,
                 schema_hash: 2,
                 terrain_hash: 3,
+                follows: true,
                 rejoin: None,
                 credential: Credential::Token(crate::auth::TokenKey::generate().issue(
                     1,

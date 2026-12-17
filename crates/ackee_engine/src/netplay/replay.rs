@@ -21,9 +21,20 @@ pub(super) struct NetRecorder {
     last_keyframe: Option<u64>,
     /// Keep only the last this many ticks (a killcam's window); `None` keeps everything.
     window: Option<u64>,
+    /// The level it records is gone: nothing more is taken.
+    ended: bool,
 }
 
 impl NetRecorder {
+    /// The server left the level: what is recorded stays as it is, for whoever asks for it.
+    pub(super) fn end(&mut self) {
+        self.ended = true;
+    }
+
+    pub(super) fn is_recording(&self) -> bool {
+        !self.ended
+    }
+
     /// Whether the next snapshot should be whole.
     pub(super) fn keyframe_due(&self, tick: u64) -> bool {
         self.last_keyframe
@@ -45,7 +56,9 @@ impl NetRecorder {
     }
 
     pub(super) fn reliable(&mut self, tick: u64, channel: Channel, bytes: &[u8]) {
-        self.recording.push(tick, channel, bytes.to_vec());
+        if !self.ended {
+            self.recording.push(tick, channel, bytes.to_vec());
+        }
     }
 }
 
@@ -103,6 +116,7 @@ pub fn start_recording(
         keyframe_interval: settings.keyframe_interval.max(1),
         last_keyframe: None,
         window: settings.window,
+        ended: false,
     });
     Ok(())
 }

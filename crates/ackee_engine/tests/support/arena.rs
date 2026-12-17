@@ -60,6 +60,7 @@ pub fn project_net() -> NetConfig {
         rejoin_grace: std::time::Duration::from_secs(u64::from(net.rejoin_grace)),
         voice_chat: net.voice_chat,
         host_migration: net.host_migration,
+        travel_timeout: std::time::Duration::from_secs(u64::from(net.travel_timeout)),
     }
 }
 

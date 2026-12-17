@@ -123,6 +123,18 @@ impl NetEntityMap {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+
+    /// Starts over after a scene was replaced: entities that are gone are forgotten and their
+    /// ids are free again, so the next ones are numbered as in a world that has just started.
+    /// What is still there keeps its id.
+    pub fn begin_again(&mut self, world: &World) {
+        let before = std::mem::take(self);
+        for (id, entity) in before.iter() {
+            if before.entity(world, id).is_some() {
+                self.insert(id, entity);
+            }
+        }
+    }
 }
 
 /// Gives `entity` a [`NetId`] (derived from its authored scene id, or allocated) and returns
@@ -267,5 +279,15 @@ mod tests {
         world.despawn(a);
         let map = world.resource::<NetEntityMap>().unwrap();
         assert_eq!(map.entity(&world, NetId(9)), None);
+
+        // Over a scene change what is left keeps its id, and the rest begin again.
+        let mut map = map.clone();
+        map.begin_again(&world);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.allocate(), NetId(ALLOCATED_IDS_START + 1));
+        world.despawn(b);
+        map.begin_again(&world);
+        assert!(map.is_empty());
+        assert_eq!(map.allocate(), NetId(ALLOCATED_IDS_START));
     }
 }

@@ -4156,6 +4156,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         );
     }
     if let Some(terrain) = &desc.terrain {
+        let felled = &terrain.felled;
         let terrain = ackee_terrain::Terrain {
             asset: asset_root.join(&terrain.asset),
             world_size: terrain.world_size,
@@ -4192,6 +4193,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                     asset_root,
                     |world, mesh| foliage_lod(world, asset_root, mesh),
                 );
+                let mut trees = ackee_terrain::TerrainTrees::new(foliage.trees.clone());
+                crate::terrain_trees::lay_down(&mut trees, felled);
+                let _ = world.insert(entity, trees);
                 let _ = world.insert(entity, foliage);
                 if let Some(generated) = ackee_terragen::runtime::load(&terrain.asset, &manifest) {
                     let _ = world.insert(entity, generated);
@@ -7798,6 +7802,7 @@ pub fn capture_scene(world: &World) -> SceneFile {
             }
             crate::gameplay::capture(world, entity, &mut desc);
             crate::destruction::capture(world, entity, &mut desc);
+            crate::terrain_trees::capture(world, entity, &mut desc);
             if let Some(host) = host {
                 for component in &mut desc.components {
                     let Ok(name) = host.resolve_type(&component.type_name) else {

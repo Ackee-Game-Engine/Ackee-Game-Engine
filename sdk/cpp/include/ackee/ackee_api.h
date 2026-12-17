@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 56
+#define ACKEE_API_VERSION_MINOR 57
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -525,6 +525,11 @@
 // Steam id ([`AckeeApi::net_client_steam_id`]). Modules check [`AckeeApi::abi_minor`] against
 // it; the SDKs do it for you.
 #define ACKEE_WEB_MINOR 56
+
+// The first minor version with painted trees that fall ([`AckeeApi::terrain_tree_at`],
+// [`AckeeApi::terrain_fell_trees`], [`AckeeApi::terrain_tree_felled`], ADR 0156). Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_TERRAIN_TREES_MINOR 57
 
 // [`AckeeApi::web_poll`]: still being asked for.
 #define ACKEE_WEB_PENDING 0
@@ -1838,6 +1843,9 @@
 // The size of [`AckeeApi`] as ABI 1.55 laid it out, which is where the 1.56 entries begin.
 #define ACKEE_API_1_55_SIZE 4856
 
+// The size of [`AckeeApi`] as ABI 1.56 laid it out, which is where the 1.57 entries begin.
+#define ACKEE_API_1_56_SIZE 4920
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -2779,6 +2787,23 @@ typedef struct {
     // The width of the soft edge, as a share of the radius (0 for a hard edge).
     float feather;
 } AckeeScopeView;
+
+// A painted tree of a terrain ([`AckeeApi::terrain_tree_at`], ABI 1.57).
+typedef struct {
+    // The terrain entity it is painted on.
+    AckeeEntity terrain;
+    // Its tile, and its place in the tile's list: the same tree on every machine.
+    uint32_t tile_x;
+    uint32_t tile_z;
+    uint32_t index;
+    // Which of the terrain manifest's `trees` it is.
+    uint32_t layer;
+    // Where it stands, or stood, in the world.
+    AckeeVec3 position;
+    float scale;
+    // The way it falls, a horizontal unit vector; zero for a tree that stands.
+    AckeeVec3 direction;
+} AckeeTerrainTree;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5857,6 +5882,24 @@ typedef struct {
     // a client not joined, on a client, and over any transport but the Steam relay: the
     // loopback, UDP, a stand-in store's relay.
     uint64_t (*net_client_steam_id)(void *host, uint32_t client);
+    // The standing painted tree whose trunk is nearest `point`, at most `radius` metres from
+    // it. A ray that hits a terrain hit a tree where this answers for its point, and the ground
+    // where it does not. Trees that were felled have nothing to hit and are never the answer.
+    bool (*terrain_tree_at)(void *host, const AckeeVec3 *point, float radius, AckeeTerrainTree *out);
+    // Fells the painted trees within `radius` metres of `center`: each loses its collider at
+    // the end of the tick and topples along `direction`'s horizontal part, or away from the
+    // centre where it has none. A foliage layer with `fell` stands up to a `strength` (kg·m/s,
+    // as its `momentum` is) under that; a layer without falls to any above 0. How many fell; 0 on
+    // a networked client, whose trees are the server's to fell. Refused in a parallel tick.
+    uint32_t (*terrain_fell_trees)(void *host,
+                                   const AckeeVec3 *center,
+                                   float radius,
+                                   const AckeeVec3 *direction,
+                                   float strength);
+    // The trees that started to fall this frame, whatever felled them, on every machine of a
+    // networked game: read from 0 until it answers false. One felled during the fixed steps is
+    // there for the same frame's update.
+    bool (*terrain_tree_felled)(void *host, uint32_t index, AckeeTerrainTree *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

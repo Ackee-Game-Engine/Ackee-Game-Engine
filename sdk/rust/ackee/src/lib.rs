@@ -198,7 +198,7 @@ pub use sound::{Rolloff, Spatial};
 pub use splines::SplineFrame;
 pub use streaming::{AddedScene, SceneHandle};
 pub use synth::SynthHandle;
-pub use terrain::TerrainLayer;
+pub use terrain::{TerrainLayer, TerrainTree};
 pub use terrain_gen::{Biome, ScatterPoint};
 pub use text::Font;
 pub use text_extras::TextStyle;
@@ -227,7 +227,7 @@ pub mod prelude {
         LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkInfo, NavLinkKind, NavPath,
         NavPoint, NetMode, NetOwner, Observe, Pad, PadAxis, PadButton, PadFamily, PadStick,
         Precipitation, Quat, RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing,
-        Sound, Spatial, SynthHandle, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4,
+        Sound, Spatial, SynthHandle, TerrainLayer, TerrainTree, Transform, Value, Vec2, Vec3, Vec4,
         VehicleInput, VehicleState, VehicleWheel, Weather, WeatherEvent, WeatherSample, WindowMode,
         WindowState,
     };

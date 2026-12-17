@@ -1002,9 +1002,12 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.terrain_fell_trees` | `center`: vec3, `radius`: f32, `direction`: vec3, `strength`: f32 | `Result`: i32 | `terrain_fell_trees` |
 | `native.terrain_height` (pure) | `x`: f32, `z`: f32 | `found`: bool, `height`: f32 | `terrain_height_at` |
 | `native.terrain_layer` (pure) | `x`: f32, `z`: f32 | `index`: i32, `name`: string | `terrain_layer_at` |
 | `native.terrain_normal` (pure) | `x`: f32, `z`: f32 | `found`: bool, `normal`: vec3 | `terrain_normal_at` |
+| `native.terrain_tree_at` (pure) | `point`: vec3, `radius`: f32 | `found`: bool, `layer`: i32, `position`: vec3, `scale`: f32, `direction`: vec3 | `terrain_tree_at` |
+| `native.terrain_tree_felled` (pure) | `index`: i32 | `found`: bool, `layer`: i32, `position`: vec3, `scale`: f32, `direction`: vec3 | `terrain_tree_felled` |
 
 ## Terrain / Biomes
 

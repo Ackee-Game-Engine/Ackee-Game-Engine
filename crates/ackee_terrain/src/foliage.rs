@@ -20,8 +20,8 @@
 //!   derives every instance from a hash of the tile, the cell and the grass layer, so every
 //!   machine grows the same blades.
 //! - **Trees** (`trees`) are painted: each tile stores its trees ([`TreeInstance`]), and
-//!   [`place_trees`] stands them on the ground. A tree layer with a `collider` gets a capsule
-//!   per tree.
+//!   [`place_trees`] stands them on the ground, and [`crate::felled`] lays them down. A tree
+//!   layer with a `collider` gets a capsule per tree.
 
 use std::path::Path;
 
@@ -94,6 +94,39 @@ pub struct FoliageLayer {
     /// the levels and an impostor for a wood of palms (`docs/perf.md`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub virtual_geometry: bool,
+    /// What knocks an instance down (see [`crate::felled`]): a body with more than this
+    /// momentum fells it before they touch. `None`, and its collider stops everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fell: Option<FoliageFell>,
+}
+
+/// How hard a painted tree is to knock down, at scale 1; the square of an instance's scale
+/// multiplies both.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoliageFell {
+    /// The momentum, in kg·m/s, a body has to bring: 60,000 is a 60 t tank at walking pace.
+    pub momentum: f32,
+    /// The momentum, in kg·m/s, a tree takes from the body that fells it: a tenth of
+    /// `momentum` when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss: Option<f32>,
+}
+
+impl FoliageFell {
+    /// The momentum a tree of this `scale` falls to.
+    pub fn threshold(&self, scale: f32) -> f32 {
+        self.momentum * scale * scale
+    }
+
+    /// The momentum a tree of this `scale` takes: never more than it falls to.
+    pub fn taken(&self, scale: f32) -> f32 {
+        self.loss
+            .unwrap_or(self.momentum * 0.1)
+            .clamp(0.0, self.momentum)
+            * scale
+            * scale
+    }
 }
 
 /// A foliage layer's impostor: from `distance` out to the cull distance the layer is drawn as
@@ -209,6 +242,7 @@ impl FoliageLayer {
             tint_parameter: None,
             impostor: None,
             virtual_geometry: false,
+            fell: None,
         }
     }
 
@@ -311,6 +345,12 @@ impl FoliageLayer {
                 "a collider needs a positive radius and a height of at least twice it, not ({}, {})",
                 collider.radius, collider.height
             ));
+        }
+        if let Some(fell) = self.fell {
+            let fine = |value: f32| value.is_finite() && value >= 0.0;
+            if !(fine(fell.momentum) && fell.loss.is_none_or(fine)) {
+                return Err("fell needs a momentum and a loss of zero or more".into());
+            }
         }
         Ok(())
     }
@@ -522,6 +562,29 @@ pub fn place_trees(
     layer: &FoliageLayer,
     out: &mut Vec<FoliageInstance>,
 ) {
+    for (i, tree) in tile_data.trees().iter().enumerate() {
+        if usize::from(tree.layer) == index {
+            out.extend(place_tree(layout, tile_data, tile, i as u32, layer));
+        }
+    }
+}
+
+/// Tree `index` of a tile's own list (drawing `layer`), standing on the ground: `None` where
+/// there is no such tree, over a hole or off the layer's rules.
+pub fn place_tree(
+    layout: &TerrainLayout,
+    tile_data: &TileData,
+    tile: (u32, u32),
+    index: u32,
+    layer: &FoliageLayer,
+) -> Option<FoliageInstance> {
+    let TreeInstance {
+        column,
+        row,
+        yaw,
+        scale,
+        ..
+    } = *tile_data.trees().get(index as usize)?;
     let source = OneTile {
         tiles: layout.tiles,
         at: tile,
@@ -532,31 +595,15 @@ pub fn place_trees(
     let [min_x, min_z] = layout.tile_min(tile.0, tile.1);
     // Just inside the tile, so trees on its far edge still find its ground.
     let limit = CELL_RESOLUTION as f32 - 1e-3;
-    for (i, tree) in tile_data
-        .trees()
-        .iter()
-        .enumerate()
-        .filter(|(_, tree)| usize::from(tree.layer) == index)
-    {
-        let TreeInstance {
-            column,
-            row,
-            yaw,
-            scale,
-            ..
-        } = *tree;
-        let x = min_x + column.min(limit) * cell_size;
-        let z = min_z + row.min(limit) * cell_size;
-        let Some((position, normal)) = ground(&query, layer, x, z) else {
-            continue;
-        };
-        let mut mix = Mix::new(&[u64::from(tile.0), u64::from(tile.1), i as u64]);
-        out.push(FoliageInstance {
-            position,
-            rotation: orient(layer, normal, yaw, &mut mix),
-            scale,
-        });
-    }
+    let x = min_x + column.min(limit) * cell_size;
+    let z = min_z + row.min(limit) * cell_size;
+    let (position, normal) = ground(&query, layer, x, z)?;
+    let mut mix = Mix::new(&[u64::from(tile.0), u64::from(tile.1), u64::from(index)]);
+    Some(FoliageInstance {
+        position,
+        rotation: orient(layer, normal, yaw, &mut mix),
+        scale,
+    })
 }
 
 #[cfg(test)]

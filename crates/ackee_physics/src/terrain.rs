@@ -8,6 +8,7 @@
 
 use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::Entity;
+use rapier3d::parry::query::{ShapeCastOptions, cast_shapes};
 use rapier3d::parry::shape::{HeightField, HeightFieldCellStatus, HeightFieldFlags};
 use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::*;
@@ -60,12 +61,36 @@ pub struct TreeCapsule {
     pub height: f32,
 }
 
+/// A body on the move, for what it is about to run into ([`Physics::moving_bodies`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovingBody {
+    pub entity: Entity,
+    pub mass: f32,
+    /// The velocity of its centre of mass, and radians a second about each world axis.
+    pub velocity: Vec3,
+    pub spin: Vec3,
+    pub center: Vec3,
+    /// A box round its solid colliders, in the world.
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl MovingBody {
+    /// How fast the body's point at `point` moves.
+    pub fn velocity_at(&self, point: Vec3) -> Vec3 {
+        self.velocity + self.spin.cross(point - self.center)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TerrainTileRecord {
     pub collider: ColliderHandle,
     pub layer: String,
     /// The tile's trees, when it has any with colliders.
     pub trees: Option<ColliderHandle>,
+    /// Which state of the tile's trees the collider was made from
+    /// ([`Physics::set_terrain_trees_revision`]).
+    pub trees_revision: u32,
     /// The friction its colliders currently have. Kept here so the weather can ask what a tile
     /// is wearing without reaching into rapier, and so that a tick which changes nothing costs
     /// one comparison.
@@ -148,6 +173,7 @@ impl Physics {
                 collider: handle,
                 layer: surface.layer.clone(),
                 trees: None,
+                trees_revision: 0,
                 friction: surface.friction,
             },
         );
@@ -216,6 +242,101 @@ impl Physics {
             record.trees = Some(handle);
         }
         Ok(())
+    }
+
+    /// The number the engine gave the state of a tile's trees its collider was made from; 0 for
+    /// trees as they were painted, or a tile that is not there.
+    pub fn terrain_trees_revision(&self, terrain: Entity, tile: (u32, u32)) -> u32 {
+        self.terrain_tiles
+            .get(&(terrain, tile))
+            .map_or(0, |record| record.trees_revision)
+    }
+
+    /// Notes which state of a tile's trees [`Physics::insert_terrain_trees`] was last given.
+    pub fn set_terrain_trees_revision(&mut self, terrain: Entity, tile: (u32, u32), revision: u32) {
+        if let Some(record) = self.terrain_tiles.get_mut(&(terrain, tile)) {
+            record.trees_revision = revision;
+        }
+    }
+
+    /// The bodies that are not fixed or asleep and carry more than `momentum` (kg·m/s) at some
+    /// point of them, in entity order.
+    pub fn moving_bodies(&self, momentum: f32) -> Vec<MovingBody> {
+        let mut entities: Vec<Entity> = self.movable.iter().copied().collect();
+        entities.sort_unstable_by_key(|e| e.to_bits());
+        entities
+            .into_iter()
+            .filter_map(|entity| {
+                let body = self.body(entity)?;
+                let (velocity, spin) = (body.linvel(), body.angvel());
+                if body.is_sleeping() || (velocity == Vec3::ZERO && spin == Vec3::ZERO) {
+                    return None;
+                }
+                let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for (_, collider) in self.solid_colliders(entity) {
+                    let bounds = collider.compute_aabb();
+                    min = min.min(bounds.mins);
+                    max = max.max(bounds.maxs);
+                }
+                let center = body.center_of_mass();
+                let reach = (max - center).max(center - min).length();
+                let speed = velocity.length() + spin.length() * reach;
+                (min.x <= max.x && body.mass() * speed > momentum).then(|| MovingBody {
+                    entity,
+                    mass: body.mass(),
+                    velocity,
+                    spin,
+                    center,
+                    min,
+                    max,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether a body moving at `velocity` touches a tree within `seconds`, or comes within a
+    /// few centimetres of it: the solver starts pushing before shapes meet, so a tree that is to
+    /// give way has to be gone by then.
+    pub fn will_touch_tree(
+        &self,
+        entity: Entity,
+        velocity: Vec3,
+        tree: &TreeCapsule,
+        seconds: f32,
+    ) -> bool {
+        let half = tree.height / 2.0;
+        let trunk = SharedShape::capsule_y((half - tree.radius).max(0.0), tree.radius);
+        let stands = Pose::from_parts(tree.base + Vec3::Y * half, Quat::IDENTITY);
+        let options = ShapeCastOptions {
+            max_time_of_impact: seconds,
+            target_distance: 0.08,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: false,
+        };
+        self.solid_colliders(entity).any(|(_, collider)| {
+            cast_shapes(
+                collider.position(),
+                velocity,
+                collider.shape(),
+                &stands,
+                Vec3::ZERO,
+                &*trunk,
+                options,
+            )
+            .is_ok_and(|hit| hit.is_some())
+        })
+    }
+
+    /// The colliders of an entity's body that are not sensors.
+    fn solid_colliders(
+        &self,
+        entity: Entity,
+    ) -> impl Iterator<Item = (ColliderHandle, &rapier3d::geometry::Collider)> {
+        self.body(entity)
+            .into_iter()
+            .flat_map(|body| body.colliders())
+            .filter_map(|&handle| Some((handle, self.world.colliders.get(handle)?)))
+            .filter(|(_, collider)| !collider.is_sensor())
     }
 
     /// The friction a terrain tile's colliders are wearing.

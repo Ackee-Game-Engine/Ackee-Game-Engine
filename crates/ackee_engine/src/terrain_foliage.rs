@@ -9,7 +9,9 @@
 //!   ([`ackee_terrain::foliage::scatter_grass`]) and uploaded, nearest first, at most
 //!   [`MAX_PATCHES_PER_FRAME`] a frame; patches farther than the cull distance plus
 //!   [`PATCH_HYSTERESIS`], or on tiles that were evicted, are dropped;
-//! - each loaded tile's painted trees are placed per tree layer the same way;
+//! - each loaded tile's painted trees are placed per tree layer the same way, the standing ones
+//!   in one patch and the felled ones ([`TerrainTrees`]) in another, so that a tree on its way
+//!   down costs its few neighbours on the ground and not the whole wood;
 //! - the wind's time advances.
 //!
 //! Tree colliders come with the tile's height field (see `terrain_physics`).
@@ -21,7 +23,7 @@
 //! wind it feeds is the same wind the foliage sways in, the rain leans in and the clouds
 //! travel on.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ackee_core::math::Vec3;
@@ -31,10 +33,13 @@ use ackee_render::{
     FoliageRenderer, GpuImpostor, GpuMesh, ImpostorSettings, Material, Renderer,
 };
 use ackee_scene::hierarchy::world_transform;
+use ackee_terrain::felled::fallen_pose;
 use ackee_terrain::foliage::{
-    FoliageInstance, FoliageLayer, PATCH_CELLS, place_trees, scatter_grass,
+    FoliageInstance, FoliageLayer, PATCH_CELLS, place_tree, scatter_grass,
 };
-use ackee_terrain::{CELL_RESOLUTION, Terrain, TerrainLayout, TerrainManifest};
+use ackee_terrain::{
+    CELL_RESOLUTION, Terrain, TerrainLayout, TerrainManifest, TerrainQuery, TerrainTrees, TreeId,
+};
 
 use crate::terrain_physics::streaming_sources;
 use crate::terrain_streaming::TerrainStream;
@@ -59,6 +64,11 @@ pub struct TerrainFoliage {
     pub(crate) impostors: Vec<ackee_core::Handle<GpuImpostor>>,
     /// Uploaded patches by key.
     uploaded: HashSet<u64>,
+    /// The tree patches that were uploaded after a tree of their tile was felled, with the
+    /// [`TerrainTrees::revision`] they show. One that is not here shows the tile as painted.
+    revisions: HashMap<u64, u32>,
+    /// Patches of felled trees drawn while one was still falling.
+    moving: HashSet<u64>,
 }
 
 type Handle = ackee_core::Handle<Material>;
@@ -243,6 +253,10 @@ pub(crate) fn create_foliage_renderer(
     let handle = renderer.create_foliage(&desc);
     let _ = world.insert(entity, FoliageRenderer { foliage: handle });
 }
+
+/// The patch of a tile's standing trees, and that of its felled ones.
+const STANDING: (u32, u32) = (0, 0);
+const FELLED: (u32, u32) = (0, 1);
 
 /// A patch's key: grass (0) or trees (1), the layer, the tile and the patch in it.
 fn patch_key(trees: bool, layer: usize, tile: (u32, u32), patch: (u32, u32)) -> u64 {
@@ -614,6 +628,7 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
                     renderer,
                     handle,
                     &mut foliage,
+                    world.get::<TerrainTrees>(entity),
                     &stream.0,
                     &layout,
                     origin,
@@ -666,6 +681,8 @@ pub fn regrow_tiles(world: &mut World, entity: Entity, tiles: &[(u32, u32)]) -> 
     }
     for key in &stale {
         foliage.uploaded.remove(key);
+        foliage.revisions.remove(key);
+        foliage.moving.remove(key);
     }
     let _ = world.insert(entity, foliage);
     stale.len()
@@ -675,6 +692,7 @@ fn grow(
     renderer: &mut Renderer,
     handle: ackee_core::Handle<ackee_render::GpuFoliage>,
     foliage: &mut TerrainFoliage,
+    trees: Option<&TerrainTrees>,
     stream: &ackee_terrain::TerrainStreamer,
     layout: &TerrainLayout,
     origin: Vec3,
@@ -742,12 +760,15 @@ fn grow(
         }
         for &(tx, tz) in &loaded {
             let distance = nearest(layout.tile_min(tx, tz), layout.tile_size());
-            let key = patch_key(true, index, (tx, tz), (0, 0));
-            if distance <= layer.cull_distance + PATCH_HYSTERESIS {
-                keep.insert(key);
-            }
-            if distance <= layer.cull_distance {
-                wanted.push((distance, key));
+            let felled = trees.is_some_and(|trees| trees.felled_in((tx, tz)) > 0);
+            for patch in [STANDING, FELLED].into_iter().take(1 + usize::from(felled)) {
+                let key = patch_key(true, index, (tx, tz), patch);
+                if distance <= layer.cull_distance + PATCH_HYSTERESIS {
+                    keep.insert(key);
+                }
+                if distance <= layer.cull_distance {
+                    wanted.push((distance, key));
+                }
             }
         }
     }
@@ -762,31 +783,70 @@ fn grow(
     for key in stale {
         renderer.remove_foliage_patch(handle, key);
         foliage.uploaded.remove(&key);
+        foliage.revisions.remove(&key);
+        foliage.moving.remove(&key);
     }
     // Grow the nearest missing patches.
     wanted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut generated = 0;
     let mut instances: Vec<FoliageInstance> = Vec::new();
     for (_, key) in wanted {
-        if foliage.uploaded.contains(&key) {
+        let of_trees = key >> 48 == 1;
+        let tile = key_tile(key);
+        let (revision, falling) = match trees.filter(|_| of_trees) {
+            Some(trees) => (
+                trees.revision(tile),
+                key & 0xffff != 0 && trees.is_falling_in(tile),
+            ),
+            None => (0, false),
+        };
+        // Drawn again while one of its trees falls, and once more when the last has landed.
+        let shown = foliage.uploaded.contains(&key)
+            && foliage.revisions.get(&key).copied().unwrap_or(0) == revision
+            && !falling
+            && !foliage.moving.contains(&key);
+        if shown {
             continue;
         }
-        if generated == MAX_PATCHES_PER_FRAME {
-            break;
+        // A patch to grow waits its turn; one that has changed shows it now.
+        if generated == MAX_PATCHES_PER_FRAME && !foliage.uploaded.contains(&key) {
+            continue;
         }
-        let trees = key >> 48 == 1;
         let index = ((key >> 40) & 0xff) as usize;
-        let tile = key_tile(key);
         let patch = (((key >> 8) & 0xff) as u32, (key & 0xff) as u32);
         let Some(tile_data) = stream.tile_data(tile.0, tile.1) else {
             continue;
         };
         instances.clear();
-        let render_layer = if trees {
+        let render_layer = if of_trees {
             let Some(layer) = foliage.trees[index].as_ref() else {
                 continue;
             };
-            place_trees(layout, tile_data, tile, index, layer, &mut instances);
+            let of_layer = |i: usize| usize::from(tile_data.trees()[i].layer) == index;
+            let place = |id: TreeId| place_tree(layout, tile_data, tile, id.index, layer);
+            if patch == STANDING {
+                let standing = (0..tile_data.trees().len())
+                    .filter(|&i| of_layer(i))
+                    .map(|i| TreeId {
+                        tile,
+                        index: i as u32,
+                    })
+                    .filter(|&id| trees.is_none_or(|trees| trees.fall(id).is_none()));
+                instances.extend(standing.filter_map(place));
+            } else if let Some(trees) = trees {
+                let query = TerrainQuery::new(*layout, stream);
+                instances.extend(
+                    trees
+                        .felled_of(tile)
+                        .filter(|(id, _)| {
+                            (id.index as usize) < tile_data.trees().len()
+                                && of_layer(id.index as usize)
+                        })
+                        .filter_map(|(id, fall)| {
+                            Some(fallen_pose(&query, &place(id)?, layer, &fall))
+                        }),
+                );
+            }
             foliage.render_layers[grass_count + index]
         } else {
             let (layer, splat) = &foliage.grass[index];
@@ -814,8 +874,16 @@ fn grow(
             })
             .collect();
         renderer.set_foliage_patch(handle, key, render_layer, &world_instances);
-        foliage.uploaded.insert(key);
-        generated += 1;
+        if foliage.uploaded.insert(key) {
+            generated += 1;
+        }
+        if revision > 0 {
+            foliage.revisions.insert(key, revision);
+        }
+        match falling {
+            true => foliage.moving.insert(key),
+            false => foliage.moving.remove(&key),
+        };
     }
 }
 

@@ -71,6 +71,12 @@ pub const DATA_LAYERS: u8 = 24;
 /// Data layers one message may name.
 pub const MAX_DATA_LAYERS: usize = 64;
 
+/// Painted trees the server felled: the terrain's network id, whether they lie already, then
+/// each tile's trees and the way they fall (reliable ordered).
+pub const TREES: u8 = 25;
+/// The most trees one message names; more go in several.
+pub const MAX_FELLED_TREES: usize = 512;
+
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {
     bytes.first().copied()
@@ -124,6 +130,8 @@ pub fn max_from_server(kind: u8) -> Option<usize> {
         ANTI_CHEAT => Some(1 + MAX_ANTI_CHEAT_BYTES),
         // A tick and a count, then at most `MAX_DATA_LAYERS` names of at most 64 bytes.
         DATA_LAYERS => Some(16 + 66 * MAX_DATA_LAYERS),
+        // An id, a flag and an end; a tree takes up to 5 bytes, and 5 more when it starts a tile.
+        TREES => Some(16 + 10 * MAX_FELLED_TREES),
         _ => None,
     }
 }
@@ -171,6 +179,7 @@ mod tests {
             PACKED,
             ANTI_CHEAT,
             DATA_LAYERS,
+            TREES,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }
@@ -192,6 +201,7 @@ mod tests {
             SNAPSHOT_FAR,
             PACKED,
             DATA_LAYERS,
+            TREES,
         ] {
             assert!(
                 max_from_client(kind).is_none(),

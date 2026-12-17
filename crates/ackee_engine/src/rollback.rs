@@ -39,6 +39,8 @@ pub fn restore_simulation(world: &mut World, snapshot: &SimulationSnapshot) {
         return;
     }
     world.resource_scope::<Physics, _>(|world, physics| physics.restore(world, &snapshot.physics));
+    // Trees felled since stay down: the snapshot's colliders lose them again.
+    crate::terrain_physics::replant(world);
     restore_destruction(world, &snapshot.destruction);
     restore_soft_bodies(world, &snapshot.soft_bodies);
 }

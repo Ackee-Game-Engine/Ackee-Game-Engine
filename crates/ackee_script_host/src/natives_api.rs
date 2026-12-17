@@ -255,6 +255,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(follow_ups());
     natives.extend(mobile());
     natives.extend(scope_view());
+    natives.extend(terrain_trees());
     natives
 }
 
@@ -8697,5 +8698,91 @@ fn scope_view() -> Vec<Native> {
             },
         )
         .at("Rendering|Camera", &["scope_view_set"]),
+    ]
+}
+
+// ----- Painted trees that fall (ABI 1.57, ADR 0156) --------------------------------------------
+
+fn terrain_trees() -> Vec<Native> {
+    use crate::api_terrain_trees::{TerrainTree, fell_trees, tree_at, trees_felled};
+    use crate::natives_abi151::{host as host_mode, parallel as parallel_mode};
+    const TREE: [(&str, TypeDesc); 5] = [
+        ("found", TypeDesc::Bool),
+        ("layer", TypeDesc::I32),
+        ("position", TypeDesc::Vec3),
+        ("scale", TypeDesc::F32),
+        ("direction", TypeDesc::Vec3),
+    ];
+    fn outputs(tree: Option<TerrainTree>) -> PropertyValue {
+        let raw = tree.map(|tree| crate::api_terrain_trees::to_abi(&tree));
+        let found = raw.is_some();
+        let raw = raw.unwrap_or_default();
+        results(vec![
+            ("found", PropertyValue::Bool(found)),
+            (
+                "layer",
+                PropertyValue::I32(if found { raw.layer as i32 } else { -1 }),
+            ),
+            ("position", out_v3(raw.position)),
+            ("scale", PropertyValue::F32(raw.scale)),
+            ("direction", out_v3(raw.direction)),
+        ])
+    }
+    fn point(value: &PropertyValue) -> ackee_core::math::Vec3 {
+        let [x, y, z, _] = vec(value);
+        ackee_core::math::Vec3::new(x, y, z)
+    }
+    vec![
+        context(
+            "terrain_tree_at",
+            PURE,
+            &[("point", TypeDesc::Vec3), ("radius", TypeDesc::F32)],
+            Some(crate::natives::outputs_struct("terrain_tree_at", &TREE)),
+            |host, _, args| {
+                let tree = parallel_mode(host, None, |_, world| {
+                    tree_at(world, point(&args[0]), float(&args[1]))
+                });
+                Ok(Some(outputs(tree)))
+            },
+        )
+        .at("Terrain", &["terrain_tree_at"]),
+        context(
+            "terrain_fell_trees",
+            IMPURE,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("direction", TypeDesc::Vec3),
+                ("strength", TypeDesc::F32),
+            ],
+            Some(TypeDesc::I32),
+            |host, _, args| {
+                let felled = host_mode(host, 0, |_, world| {
+                    fell_trees(
+                        world,
+                        point(&args[0]),
+                        float(&args[1]),
+                        point(&args[2]),
+                        float(&args[3]),
+                    )
+                });
+                Ok(Some(PropertyValue::I32(felled as i32)))
+            },
+        )
+        .at("Terrain", &["terrain_fell_trees"]),
+        context(
+            "terrain_tree_felled",
+            PURE,
+            &[("index", TypeDesc::I32)],
+            Some(crate::natives::outputs_struct("terrain_tree_felled", &TREE)),
+            |host, _, args| {
+                let tree = parallel_mode(host, None, |_, world| {
+                    let index = usize::try_from(int(&args[0])).ok()?;
+                    trees_felled(world).get(index).copied()
+                });
+                Ok(Some(outputs(tree)))
+            },
+        )
+        .at("Terrain", &["terrain_tree_felled"]),
     ]
 }

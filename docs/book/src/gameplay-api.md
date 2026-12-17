@@ -425,6 +425,10 @@ See [Networking](networking.md).
 | `ctx.terrain_normal_at(x, z)` | `terrain_normal_at(x, z)` | The ground's upward normal |
 | `ctx.terrain_layer_at(x, z)` | `terrain_layer_at(x, z)` | The splat layer painted most there: `index` and `name` |
 
+| `ctx.terrain_tree_at(point, radius)` | `terrain_tree_at(point, radius)` | The standing painted tree there: a ray's hit on a tree rather than the ground |
+| `ctx.terrain_fell_trees(center, radius, direction, strength)` | `terrain_fell_trees(...)` | [Fells painted trees](terrain.md#felling-trees); how many fell |
+| `ctx.terrain_trees_felled()` | `terrain_trees_felled()` | The trees that started to fall this frame |
+
 They answer nothing off the terrain, over holes, or where a tile hasn't streamed in. See
 [Terrain](terrain.md).
 

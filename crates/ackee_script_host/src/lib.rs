@@ -73,6 +73,7 @@ pub use api_storefront::TestState;
 mod api_sky;
 mod api_terrain;
 mod api_terrain_gen;
+mod api_terrain_trees;
 mod api_text;
 mod api_time;
 mod api_two_d;
@@ -130,6 +131,7 @@ use ackee_script_api::{ACKEE_OK, AckeeEntity, AckeeInvokeFn, AckeeValue};
 
 pub use ackee_script_api as ffi;
 pub use api_terrain::{TerrainSample, terrain_sample};
+pub use api_terrain_trees::{TerrainTree, fell_trees, tree_at, trees_felled};
 pub use bindings::{DESTROYED_EVENT, ENTITY_COMPONENT, EventBinding, NET_COMPONENT};
 pub use error::ScriptError;
 pub use module::{Language, ModuleInfo, ModuleTest};

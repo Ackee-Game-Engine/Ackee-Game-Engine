@@ -21,6 +21,7 @@
 //! Instances are vertex attributes (slot 1), so the Downlevel tier needs no storage buffers.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ackee_core::Handle;
 use ackee_core::math::{Mat4, Quat, Vec3, Vec4};
@@ -107,6 +108,13 @@ pub(crate) struct InstanceGpu {
     rotation: [f32; 4],
 }
 
+impl InstanceGpu {
+    /// The way its trunk points: up, but for one that leans or lies.
+    fn up(&self) -> Vec3 {
+        Quat::from_array(self.rotation) * Vec3::Y
+    }
+}
+
 const INSTANCE_SIZE: u64 = size_of::<InstanceGpu>() as u64;
 
 #[repr(C)]
@@ -135,7 +143,8 @@ struct CullUniform {
 #[derive(Debug, Clone)]
 struct Patch {
     layer: usize,
-    instances: Vec<InstanceGpu>,
+    /// Shared, so that changing one patch while a frame holds the set copies no other's.
+    instances: Arc<[InstanceGpu]>,
     /// A sphere around every instance's base.
     center: Vec3,
     radius: f32,
@@ -265,7 +274,7 @@ impl GpuFoliage {
             if patch.center.distance(camera) > distance + patch.radius {
                 continue;
             }
-            for instance in &patch.instances {
+            for instance in patch.instances.iter() {
                 let base = Vec3::from_slice(&instance.placement[..3]);
                 if base.distance(camera) > distance {
                     continue;
@@ -1112,7 +1121,7 @@ impl FoliageGpu {
                     for instance in &candidates {
                         let scale = instance.placement[3];
                         let base = Vec3::from_slice(&instance.placement[..3]);
-                        let center = base + Vec3::Y * center_height * scale;
+                        let center = base + instance.up() * (center_height * scale);
                         if !sphere_in(&planes, center, radius * scale) {
                             continue;
                         }
@@ -1184,7 +1193,7 @@ impl FoliageGpu {
                             if !sphere_in(planes, patch.center, patch.radius + radius * 4.0) {
                                 continue;
                             }
-                            for instance in &patch.instances {
+                            for instance in patch.instances.iter() {
                                 if !kept(instance) {
                                     continue;
                                 }
@@ -1192,7 +1201,7 @@ impl FoliageGpu {
                                 let base = Vec3::from_slice(&instance.placement[..3]);
                                 if !sphere_in(
                                     planes,
-                                    base + Vec3::Y * center_height * scale,
+                                    base + instance.up() * (center_height * scale),
                                     radius * scale,
                                 ) {
                                     continue;
@@ -1540,7 +1549,7 @@ pub(crate) fn set_patch(
     if layer >= foliage.desc.layers.len() {
         return;
     }
-    let gpu: Vec<InstanceGpu> = instances
+    let gpu: Arc<[InstanceGpu]> = instances
         .iter()
         .map(|instance| InstanceGpu {
             placement: instance.position.extend(instance.scale).to_array(),
@@ -1596,7 +1605,7 @@ impl GpuFoliage {
             if patch.center.distance(camera) - patch.radius > reach {
                 continue;
             }
-            for instance in &patch.instances {
+            for instance in patch.instances.iter() {
                 let position = Vec3::from_slice(&instance.placement[..3]);
                 if position.distance(camera) > reach || !keeps(position.to_array()) {
                     continue;

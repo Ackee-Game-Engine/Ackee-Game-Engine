@@ -394,6 +394,12 @@ because the two would be walking on different ground. Weather is deliberately in
 client that loaded the scene an hour after the server did has an hour-old weather, and the right
 answer is to send it the current one, not to refuse it. Convergence, not agreement up front.
 
+## Felled trees
+
+The [painted trees](terrain.md#felling-trees) a server fells fall on every client, over the
+reliable ordered channel (`TREES`, two or three bytes a tree), and a client that joins is sent all
+that are down. They are not part of the terrain check: the tiles never change.
+
 ## Ragdolls
 
 Ragdolls on replicated entities replicate their mode and are either cosmetic (clients repeat

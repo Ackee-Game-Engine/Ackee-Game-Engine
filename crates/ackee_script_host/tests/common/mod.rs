@@ -26,6 +26,7 @@ mod timekeeper;
 mod two_d;
 mod ui;
 mod weather;
+mod woodsman;
 mod world_origin;
 
 #[allow(unused_imports)]
@@ -79,6 +80,8 @@ pub use two_d::check_two_d;
 pub use ui::{check_typing, check_ui, check_widgets, draw_ui};
 #[allow(unused_imports)]
 pub use weather::{check_weather, check_weather_map};
+#[allow(unused_imports)]
+pub use woodsman::check_woodsman;
 #[allow(unused_imports)]
 pub use world_origin::check_world_origin;
 
@@ -2003,6 +2006,28 @@ pub fn probe_abi_1_50() -> PathBuf {
         target_dir
             .join("debug")
             .join(library_file_name("probe_abi_1_50"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.56 probe module and returns its path.
+pub fn probe_abi_1_56() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_56");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_56", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_56 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_56"))
     })
     .clone()
 }

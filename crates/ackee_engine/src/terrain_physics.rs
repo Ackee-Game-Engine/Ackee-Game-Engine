@@ -13,20 +13,26 @@
 //! it every step. Streaming loads every tile within that distance before physics runs (see
 //! `terrain_streaming`). On a server there are no cameras: its players' character controllers
 //! are the sources.
+//!
+//! A tile's tree capsules are made again whenever one of its trees is felled (see
+//! `terrain_trees`, which runs first).
 
 use ackee_core::math::Vec3;
-use ackee_ecs::{Entity, WorldView};
+use ackee_ecs::{Entity, World, WorldView};
 use ackee_physics::{
     BodyKind, CharacterController, Physics, RigidBody, TerrainSurface, TerrainTileShape,
     TreeCapsule,
 };
 use ackee_render::Camera;
 use ackee_scene::hierarchy::{Hierarchy, world_transform};
-use ackee_terrain::foliage::place_trees;
+use ackee_terrain::felled::{TerrainTrees, TreeId, trunk};
+use ackee_terrain::foliage::place_tree;
 use ackee_terrain::streaming::tile_distance;
-use ackee_terrain::{DEFAULT_COLLIDER_RADIUS, StreamingSource, Terrain, VERTEX_RESOLUTION};
+use ackee_terrain::{
+    DEFAULT_COLLIDER_RADIUS, StreamingSource, Terrain, TerrainLayout, TerrainStreamer, TileData,
+    VERTEX_RESOLUTION,
+};
 
-use crate::terrain_foliage::TerrainFoliage;
 use crate::terrain_streaming::TerrainStream;
 
 /// How far around a dynamic body terrain gets colliders.
@@ -91,14 +97,18 @@ pub fn terrain_collider_access() -> ackee_ecs::SystemAccess {
     ackee_ecs::SystemAccess::new()
         .reads::<Terrain>()
         .reads::<TerrainStream>()
-        .reads::<TerrainFoliage>()
+        .writes::<TerrainTrees>()
         .reads::<StreamingSource>()
         .reads::<Camera>()
         .reads::<CharacterController>()
         .reads::<RigidBody>()
         .reads::<ackee_scene::Transform>()
         .reads::<ackee_scene::Parent>()
+        .reads::<ackee_net::Replicated>()
         .resource::<crate::surface::SurfaceGrid>()
+        .resource::<ackee_core::FixedTime>()
+        .resource::<ackee_net::NetRole>()
+        .resource::<ackee_net::LocalClient>()
         .resource_mut::<Physics>()
 }
 
@@ -135,6 +145,7 @@ fn tile_friction(
 
 /// Adds and removes terrain tile colliders for the current streaming sources.
 pub fn update_terrain_colliders(world: &mut (impl WorldView + Hierarchy)) {
+    crate::terrain_trees::update_trees(world);
     if world.resource::<Physics>().is_none() {
         return;
     }
@@ -176,11 +187,8 @@ pub fn update_terrain_colliders(world: &mut (impl WorldView + Hierarchy)) {
                     physics.remove_terrain_tile(entity, (x, z));
                 }
             }
-            let surface = TerrainSurface {
-                friction: terrain.friction,
-                restitution: 0.0,
-                layer: terrain.layer.clone(),
-            };
+            let surface = surface_of(terrain);
+            let trees = world.get::<TerrainTrees>(entity);
             for (x, z) in stream.loaded_tiles() {
                 if current.contains(&(x, z)) || !reach(x, z, 0.0) {
                     continue;
@@ -201,31 +209,21 @@ pub fn update_terrain_colliders(world: &mut (impl WorldView + Hierarchy)) {
                     ackee_core::log::warn!(%error, x, z, "cannot build a terrain tile collider");
                     continue;
                 }
-                // The tile's trees, for tree layers with colliders.
-                let Some(foliage) = world.get::<TerrainFoliage>(entity) else {
-                    continue;
-                };
-                let mut capsules = Vec::new();
-                let mut instances = Vec::new();
-                for (index, layer) in foliage.trees.iter().enumerate() {
-                    let Some((layer, collider)) = layer
-                        .as_ref()
-                        .and_then(|layer| Some((layer, layer.collider?)))
-                    else {
-                        continue;
-                    };
-                    instances.clear();
-                    place_trees(layout, tile, (x, z), index, layer, &mut instances);
-                    capsules.extend(instances.iter().map(|tree| TreeCapsule {
-                        base: origin + tree.position,
-                        radius: collider.radius * tree.scale,
-                        height: collider.height * tree.scale,
-                    }));
+                if let Some(trees) = trees {
+                    plant(
+                        physics,
+                        entity,
+                        (x, z),
+                        tile,
+                        layout,
+                        trees,
+                        origin,
+                        &surface,
+                    );
                 }
-                if let Err(error) = physics.insert_terrain_trees(entity, (x, z), &capsules, &surface)
-                {
-                    ackee_core::log::warn!(%error, x, z, "cannot build a terrain tile's tree colliders");
-                }
+            }
+            if let Some(trees) = trees {
+                replant_tiles(physics, entity, stream, trees, origin, &surface);
             }
 
             // And the weather's share of it: every tile the terrain has, re-surfaced when the
@@ -241,4 +239,104 @@ pub fn update_terrain_colliders(world: &mut (impl WorldView + Hierarchy)) {
             }
         }
     });
+}
+
+fn surface_of(terrain: &Terrain) -> TerrainSurface {
+    TerrainSurface {
+        friction: terrain.friction,
+        restitution: 0.0,
+        layer: terrain.layer.clone(),
+    }
+}
+
+/// Makes the tree colliders of every tile that lost a tree since they were made again: what
+/// [`update_terrain_colliders`] does each step, for physics put back to an earlier one.
+pub(crate) fn replant(world: &mut World) {
+    world.resource_scope::<Physics, _>(|world, physics| {
+        for (entity, terrain, stream, trees) in
+            world.query_ref::<(Entity, &Terrain, &TerrainStream, &TerrainTrees)>()
+        {
+            if let Some(origin) = world_transform(world, entity).map(|t| t.translation) {
+                replant_tiles(
+                    physics,
+                    entity,
+                    &stream.0,
+                    trees,
+                    origin,
+                    &surface_of(terrain),
+                );
+            }
+        }
+    });
+}
+
+fn replant_tiles(
+    physics: &mut Physics,
+    entity: Entity,
+    stream: &TerrainStreamer,
+    trees: &TerrainTrees,
+    origin: Vec3,
+    surface: &TerrainSurface,
+) {
+    if trees.is_untouched() {
+        return;
+    }
+    for tile in physics.terrain_tiles(entity) {
+        if physics.terrain_trees_revision(entity, tile) != trees.revision(tile)
+            && let Some(data) = stream.tile_data(tile.0, tile.1)
+        {
+            plant(
+                physics,
+                entity,
+                tile,
+                data,
+                stream.layout(),
+                trees,
+                origin,
+                surface,
+            );
+        }
+    }
+}
+
+/// Gives a tile the capsules of its trees that still stand, for tree layers with colliders.
+#[allow(clippy::too_many_arguments)]
+fn plant(
+    physics: &mut Physics,
+    entity: Entity,
+    tile: (u32, u32),
+    data: &TileData,
+    layout: &TerrainLayout,
+    trees: &TerrainTrees,
+    origin: Vec3,
+    surface: &TerrainSurface,
+) {
+    let mut capsules = Vec::new();
+    for index in 0..trees.layer_count() {
+        let Some(layer) = trees.layer(index).filter(|layer| layer.collider.is_some()) else {
+            continue;
+        };
+        let (radius, height) = trunk(layer);
+        for (i, tree) in data.trees().iter().enumerate() {
+            let id = TreeId {
+                tile,
+                index: i as u32,
+            };
+            if usize::from(tree.layer) != index || trees.fall(id).is_some() {
+                continue;
+            }
+            if let Some(placed) = place_tree(layout, data, tile, id.index, layer) {
+                capsules.push(TreeCapsule {
+                    base: origin + placed.position,
+                    radius: radius * placed.scale,
+                    height: height * placed.scale,
+                });
+            }
+        }
+    }
+    if let Err(error) = physics.insert_terrain_trees(entity, tile, &capsules, surface) {
+        let (x, z) = tile;
+        ackee_core::log::warn!(%error, x, z, "cannot build a terrain tile's tree colliders");
+    }
+    physics.set_terrain_trees_revision(entity, tile, trees.revision(tile));
 }

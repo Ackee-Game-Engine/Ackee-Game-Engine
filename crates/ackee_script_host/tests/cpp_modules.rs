@@ -93,9 +93,11 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppRig",
             "probe_cpp20.CppRubble",
             "probe_cpp20.CppRuler",
+            "probe_cpp20.CppScoper",
             "probe_cpp20.CppScreener",
             "probe_cpp20.CppScribe",
             "probe_cpp20.CppShipper",
+            "probe_cpp20.CppShopper",
             "probe_cpp20.CppSkywatcher",
             "probe_cpp20.CppSparker",
             "probe_cpp20.CppStall",
@@ -112,6 +114,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppWaiter",
             "probe_cpp20.CppWayfarer",
             "probe_cpp20.CppWeather",
+            "probe_cpp20.CppWoodsman",
             "probe_cpp23.CppActor",
             "probe_cpp23.CppAgent",
             "probe_cpp23.CppAlarmWriter",
@@ -168,9 +171,11 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppRig",
             "probe_cpp23.CppRubble",
             "probe_cpp23.CppRuler",
+            "probe_cpp23.CppScoper",
             "probe_cpp23.CppScreener",
             "probe_cpp23.CppScribe",
             "probe_cpp23.CppShipper",
+            "probe_cpp23.CppShopper",
             "probe_cpp23.CppSkywatcher",
             "probe_cpp23.CppSparker",
             "probe_cpp23.CppStall",
@@ -186,7 +191,8 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppWader",
             "probe_cpp23.CppWaiter",
             "probe_cpp23.CppWayfarer",
-            "probe_cpp23.CppWeather"
+            "probe_cpp23.CppWeather",
+            "probe_cpp23.CppWoodsman"
         ]
     );
 
@@ -474,6 +480,21 @@ fn cpp_touch_and_the_phone_from_gameplay_code() {
                 _ => assert_eq!(a, b, "{target}.{name}"),
             }
         }
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.57: a painted tree told from the ground and felled from C++ gameplay code, through the
+/// check the Rust probe runs.
+#[test]
+fn cpp_painted_trees_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_woodsman(&mut host, &mut world, &format!("{target}.CppWoodsman"));
         host.unload_all(&mut world);
     }
 }

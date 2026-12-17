@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 56;
+pub const ACKEE_API_VERSION_MINOR: u32 = 57;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -453,6 +453,10 @@ pub const ACKEE_SCOPE_VIEW_MINOR: u32 = 55;
 /// Steam id ([`AckeeApi::net_client_steam_id`]). Modules check [`AckeeApi::abi_minor`] against
 /// it; the SDKs do it for you.
 pub const ACKEE_WEB_MINOR: u32 = 56;
+/// The first minor version with painted trees that fall ([`AckeeApi::terrain_tree_at`],
+/// [`AckeeApi::terrain_fell_trees`], [`AckeeApi::terrain_tree_felled`], ADR 0156). Modules check
+/// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+pub const ACKEE_TERRAIN_TREES_MINOR: u32 = 57;
 /// [`AckeeApi::web_poll`]: still being asked for.
 pub const ACKEE_WEB_PENDING: u32 = 0;
 /// Finished: a web ticket, or a server's answer (whatever its status).
@@ -6209,6 +6213,53 @@ pub struct AckeeApi {
     /// a client not joined, on a client, and over any transport but the Steam relay: the
     /// loopback, UDP, a stand-in store's relay.
     pub net_client_steam_id: unsafe extern "C" fn(host: *mut c_void, client: u32) -> u64,
+
+    // ----- ABI 1.57: painted trees that fall (ADR 0156). `ACKEE_TERRAIN_TREES_MINOR`. ------
+    /// The standing painted tree whose trunk is nearest `point`, at most `radius` metres from
+    /// it. A ray that hits a terrain hit a tree where this answers for its point, and the ground
+    /// where it does not. Trees that were felled have nothing to hit and are never the answer.
+    pub terrain_tree_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        point: *const AckeeVec3,
+        radius: f32,
+        out: *mut AckeeTerrainTree,
+    ) -> bool,
+    /// Fells the painted trees within `radius` metres of `center`: each loses its collider at
+    /// the end of the tick and topples along `direction`'s horizontal part, or away from the
+    /// centre where it has none. A foliage layer with `fell` stands up to a `strength` (kg·m/s,
+    /// as its `momentum` is) under that; a layer without falls to any above 0. How many fell; 0 on
+    /// a networked client, whose trees are the server's to fell. Refused in a parallel tick.
+    pub terrain_fell_trees: unsafe extern "C" fn(
+        host: *mut c_void,
+        center: *const AckeeVec3,
+        radius: f32,
+        direction: *const AckeeVec3,
+        strength: f32,
+    ) -> u32,
+    /// The trees that started to fall this frame, whatever felled them, on every machine of a
+    /// networked game: read from 0 until it answers false. One felled during the fixed steps is
+    /// there for the same frame's update.
+    pub terrain_tree_felled:
+        unsafe extern "C" fn(host: *mut c_void, index: u32, out: *mut AckeeTerrainTree) -> bool,
+}
+
+/// A painted tree of a terrain ([`AckeeApi::terrain_tree_at`], ABI 1.57).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTerrainTree {
+    /// The terrain entity it is painted on.
+    pub terrain: AckeeEntity,
+    /// Its tile, and its place in the tile's list: the same tree on every machine.
+    pub tile_x: u32,
+    pub tile_z: u32,
+    pub index: u32,
+    /// Which of the terrain manifest's `trees` it is.
+    pub layer: u32,
+    /// Where it stands, or stood, in the world.
+    pub position: AckeeVec3,
+    pub scale: f32,
+    /// The way it falls, a horizontal unit vector; zero for a tree that stands.
+    pub direction: AckeeVec3,
 }
 
 /// A scope's lens ([`AckeeApi::scope_view_set`], ABI 1.55).
@@ -7549,7 +7600,14 @@ const _: () = {
     // `net_client_steam_id`.
     assert!(std::mem::offset_of!(AckeeApi, steam_web_ticket_request) == ACKEE_API_1_55_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, net_client_steam_id) == ACKEE_API_1_55_SIZE + 7 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_55_SIZE + 8 * 8);
+    assert!(ACKEE_API_1_56_SIZE == ACKEE_API_1_55_SIZE + 8 * 8);
+    // ABI 1.57: painted trees that fall (ADR 0156), `terrain_tree_at` to `terrain_tree_felled`.
+    assert!(std::mem::offset_of!(AckeeApi, terrain_tree_at) == ACKEE_API_1_56_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, terrain_tree_felled) == ACKEE_API_1_56_SIZE + 2 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_56_SIZE + 3 * 8);
+    assert!(size_of::<AckeeTerrainTree>() == 52);
+    assert!(std::mem::offset_of!(AckeeTerrainTree, position) == 24);
+    assert!(std::mem::offset_of!(AckeeTerrainTree, direction) == 40);
     assert!(size_of::<AckeeScopeView>() == 20);
     assert!(std::mem::offset_of!(AckeeScopeView, center) == 4);
     assert!(std::mem::offset_of!(AckeeScopeView, radius) == 12);
@@ -7784,6 +7842,10 @@ pub const ACKEE_API_1_54_SIZE: usize = 4848;
 /// The size of [`AckeeApi`] as ABI 1.55 laid it out, which is where the 1.56 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_55_SIZE: usize = 4856;
+
+/// The size of [`AckeeApi`] as ABI 1.56 laid it out, which is where the 1.57 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_56_SIZE: usize = 4920;
 
 #[cfg(test)]
 mod tests {

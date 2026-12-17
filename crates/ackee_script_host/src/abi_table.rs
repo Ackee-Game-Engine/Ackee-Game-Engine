@@ -1066,4 +1066,10 @@ ackee_abi_core::abi_table! {
     web_headers(id: u64, out: TextOut) -> usize = 0; host => crate::api_web::web_headers;
     web_release(id: u64) -> bool = false; host => crate::api_web::web_release;
     net_client_steam_id(client: u32) -> u64 = 0; host => crate::api_web::net_client_steam_id;
+    terrain_tree_at(point: In<AckeeVec3>, radius: f32, out: OptOut<AckeeTerrainTree>) -> bool = false;
+        parallel => crate::api_terrain_trees::terrain_tree_at;
+    terrain_fell_trees(center: In<AckeeVec3>, radius: f32, direction: In<AckeeVec3>, strength: f32) -> u32 = 0;
+        host => crate::api_terrain_trees::terrain_fell_trees;
+    terrain_tree_felled(index: u32, out: OptOut<AckeeTerrainTree>) -> bool = false; parallel =>
+        crate::api_terrain_trees::terrain_tree_felled;
 }

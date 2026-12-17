@@ -139,6 +139,7 @@ pub mod take_recorder;
 pub mod terrain_foliage;
 pub mod terrain_physics;
 pub mod terrain_streaming;
+pub mod terrain_trees;
 pub mod testing;
 pub mod texture_settings;
 pub mod touch_controls;

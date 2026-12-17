@@ -75,8 +75,17 @@ fn impostor_vertex_seen(index: u32, instance: ImpostorInstance, view_proj: mat4x
     let inverse = vec4<f32>(-rotation.xyz, rotation.w);
     let frames = impostor.info.x;
     let hemisphere = impostor.info.y > 0.5;
-    let picked = impostor_frames(rotate_by(inverse, toward), frames, hemisphere);
-    let local = rotate_by(inverse, world - center) / max(abs(scale), 1e-6);
+    var seen = rotate_by(inverse, toward);
+    var local = rotate_by(inverse, world - center) / max(abs(scale), 1e-6);
+    // A felled tree seen from its roots' end is seen from under itself, which a hemisphere of
+    // views has no picture of. It is shown end for end instead: as long, as wide, and lying
+    // where it lies, its crown where its foot is.
+    let standing = 1.0 - 2.0 * (rotation.x * rotation.x + rotation.z * rotation.z);
+    if hemisphere && standing < 0.5 && seen.y < -0.35 {
+        seen.y = -seen.y;
+        local.y = -local.y;
+    }
+    let picked = impostor_frames(seen, frames, hemisphere);
     var out: ImpostorOut;
     out.clip_position = view_proj * vec4<f32>(world, 1.0);
     out.world_position = world;

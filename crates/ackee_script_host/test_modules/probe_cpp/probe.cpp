@@ -758,6 +758,44 @@ public:
 };
 ACKEE_REGISTER(CppScoper);
 
+// Painted trees from gameplay code (ABI 1.57), like `Woodsman` in the Rust probe. Must be
+// answered the same, in the same order.
+class CppWoodsman : public ackee::Component {
+    ACKEE_COMPONENT(CppWoodsman)
+public:
+    ACKEE_PROPERTY(bool, has_trees) = false;
+    ACKEE_PROPERTY(std::int32_t, found) = -1;
+    ACKEE_PROPERTY(ackee::Vec3, at) = {};
+    ACKEE_PROPERTY(bool, beside) = false;
+    ACKEE_PROPERTY(std::int32_t, stands) = 0;
+    ACKEE_PROPERTY(std::int32_t, fell) = 0;
+    ACKEE_PROPERTY(std::int32_t, told) = 0;
+    ACKEE_PROPERTY(ackee::Vec3, way) = {};
+    ACKEE_PROPERTY(bool, gone) = false;
+
+    void work() {
+        const ackee::Vec3 point{8.2f, 3.0f, 0.0f};
+        const ackee::Vec3 along{0.0f, 0.0f, 1.0f};
+        has_trees = has_terrain_trees();
+        if (const auto tree = terrain_tree_at(point, 0.5f)) {
+            found = static_cast<std::int32_t>(tree->index);
+            at = tree->position;
+        }
+        beside = terrain_tree_at(ackee::Vec3{4.0f, 3.0f, 0.0f}, 0.5f).has_value();
+        stands = static_cast<std::int32_t>(terrain_fell_trees(point, 1.0f, along, 50.0f));
+        fell = static_cast<std::int32_t>(terrain_fell_trees(point, 1.0f, along, 150.0f));
+        const auto felled = terrain_trees_felled();
+        told = static_cast<std::int32_t>(felled.size());
+        if (!felled.empty()) {
+            way = felled.front().direction;
+        }
+        gone = !terrain_tree_at(point, 0.5f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(work))
+};
+ACKEE_REGISTER(CppWoodsman);
+
 // Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
 // give the same report as it does on the same mesh, in the same order.
 class CppNavigator : public ackee::Component {

@@ -1083,6 +1083,7 @@ ackee::module!(
         Handheld,
         Shopper,
         Scoper,
+        Woodsman,
         Mixer,
         Screener,
         Steward,
@@ -1173,6 +1174,7 @@ ackee::module!(
         Handheld,
         Shopper,
         Scoper,
+        Woodsman,
         Mixer,
         Screener,
         Steward,
@@ -2275,6 +2277,57 @@ impl Scoper {
 }
 
 impl Behaviour for Scoper {}
+
+/// Painted trees from gameplay code (ABI 1.57, ADR 0156). `CppWoodsman` in the C++ probe does
+/// exactly the same, in the same order, and is answered the same.
+#[derive(Component, Debug, Default)]
+pub struct Woodsman {
+    /// The engine has the calls.
+    #[property]
+    has_trees: bool,
+    /// The index of the tree nearest (8.2, 3, 0), and where it stands.
+    #[property]
+    found: i32,
+    #[property]
+    at: Vec3,
+    /// Whether there is one at (4, 3, 0).
+    #[property]
+    beside: bool,
+    /// How many a blow of 50 fells, and one of 150.
+    #[property]
+    stands: i32,
+    #[property]
+    fell: i32,
+    /// How many it is told of, and the way the first goes.
+    #[property]
+    told: i32,
+    #[property]
+    way: Vec3,
+    /// Nothing stands there any more.
+    #[property]
+    gone: bool,
+}
+
+#[ackee::functions]
+impl Woodsman {
+    #[function]
+    fn work(&mut self, ctx: &mut Context<'_>) {
+        let point = Vec3::new(8.2, 3.0, 0.0);
+        self.has_trees = ctx.has_terrain_trees();
+        let tree = ctx.terrain_tree_at(point, 0.5);
+        self.found = tree.map_or(-1, |tree| tree.index as i32);
+        self.at = tree.map_or(Vec3::ZERO, |tree| tree.position);
+        self.beside = ctx.terrain_tree_at(Vec3::new(4.0, 3.0, 0.0), 0.5).is_some();
+        self.stands = ctx.terrain_fell_trees(point, 1.0, Vec3::Z, 50.0) as i32;
+        self.fell = ctx.terrain_fell_trees(point, 1.0, Vec3::Z, 150.0) as i32;
+        let felled = ctx.terrain_trees_felled();
+        self.told = felled.len() as i32;
+        self.way = felled.first().map_or(Vec3::ZERO, |tree| tree.direction);
+        self.gone = ctx.terrain_tree_at(point, 0.5).is_none();
+    }
+}
+
+impl Behaviour for Woodsman {}
 
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.

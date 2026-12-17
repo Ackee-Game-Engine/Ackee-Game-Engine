@@ -220,6 +220,7 @@ using ackee::RagdollState;
 using ackee::Shape;
 using ackee::ShapeHit;
 using ackee::TerrainLayer;
+using ackee::TerrainTree;
 
 // Gameplay frameworks, local players, connections, destruction, crowds, synths and reactivity
 // (ABI 1.37 to 1.48).

@@ -89,7 +89,7 @@ impl Drop for InStep {
         IN_STEP.set(self.0);
     }
 }
-pub use terrain::{TerrainSurface, TerrainTileShape, TreeCapsule};
+pub use terrain::{MovingBody, TerrainSurface, TerrainTileShape, TreeCapsule};
 pub use vehicle::{Vehicle, VehicleDesc, VehicleInput, VehicleState, WheelState};
 
 /// Whether this build uses cross-platform deterministic floating point (the `deterministic`

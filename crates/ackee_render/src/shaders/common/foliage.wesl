@@ -63,6 +63,10 @@ fn foliage_world(v: FoliageVertex, seconds: f32) -> vec3<f32> {
         }
         amplitude *= clamp(speed / max(foliage.direction.w, 0.5), 0.0, 3.0);
     }
+    // A tree that lies on the ground does not sway: all of it up to sixty degrees of lean,
+    // none of it past seventy-five.
+    let up = 1.0 - 2.0 * (v.rotation.x * v.rotation.x + v.rotation.z * v.rotation.z);
+    amplitude *= clamp((up - 0.25) * 4.0, 0.0, 1.0);
     let sway = sin(seconds * foliage.wind.y * 6.2831855 + phase) * amplitude * height;
     return v.placement.xyz + local + vec3<f32>(direction.x, 0.0, direction.y) * sway;
 }

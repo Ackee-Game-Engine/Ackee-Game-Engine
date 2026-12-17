@@ -3674,6 +3674,11 @@ pub struct TerrainDesc {
     /// Tiles loaded at once, at most (each about 0.7 MB, up to 64 on the GPU).
     #[reflect(range(1.0, 64.0))]
     pub tile_budget: u32,
+    /// The painted trees felled so far, as `ackee_terrain::felled` lists them: a save writes
+    /// them, and a load lays them down again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[reflect(skip)]
+    pub felled: Vec<u32>,
 }
 
 impl Default for TerrainDesc {
@@ -3687,6 +3692,7 @@ impl Default for TerrainDesc {
             layer_friction: Vec::new(),
             load_radius: 500.0,
             tile_budget: 36,
+            felled: Vec::new(),
         }
     }
 }

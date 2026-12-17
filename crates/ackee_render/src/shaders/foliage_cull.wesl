@@ -66,7 +66,14 @@ const WORKGROUP: u32 = 64u;
 fn level_of(instance: Instance) -> u32 {
     let scale = instance.placement.w;
     let base = instance.placement.xyz;
-    let center = base + vec3<f32>(0.0, cull.bounds.y * scale, 0.0);
+    // Up the way it stands: a felled tree's is over the ground it lies on.
+    let q = instance.rotation;
+    let up = vec3<f32>(
+        2.0 * (q.x * q.y - q.w * q.z),
+        1.0 - 2.0 * (q.x * q.x + q.z * q.z),
+        2.0 * (q.y * q.z + q.w * q.x),
+    );
+    let center = base + up * (cull.bounds.y * scale);
     let radius = cull.bounds.x * scale;
     for (var p = 0u; p < 6u; p++) {
         let plane = cull.planes[p];

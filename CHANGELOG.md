@@ -50,6 +50,11 @@ the Apple half of Phase 100 (100A) record it.
 - C++ games run on iPhone and iPad (Phase 100A27), from iOS 16.3, and C++ gameplay gives the
   Rust SDK's numbers to the last bit in debug and release builds on Apple's processors.
   `ackee parity --device` runs both languages there and compares their reports.
+- Painted trees fall (ABI 1.57, [ADR 0156](docs/adr/0156-trees-that-fall.md)): a foliage layer's
+  `fell: Some((momentum: ...))` gives way to a body heavy and fast enough without stopping it;
+  `terrain_fell_trees` fells them from gameplay, `terrain_tree_at` tells a tree from the ground
+  and `terrain_trees_felled` says which started to fall. They topple, lie where they fell, and are
+  the same on every machine of a networked game and in saves. In Rust, C++ and graphs.
 - A game's own web server (ABI 1.56, [ADR 0155](docs/adr/0155-a-games-own-web-server.md)):
   `steam_web_ticket_request` and `steam_web_ticket_poll` give Steam's ticket for the Web API
   (`GetAuthTicketForWebApi`) as hex, for a server to check with `AuthenticateUserTicket`;

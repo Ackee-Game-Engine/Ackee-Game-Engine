@@ -1704,6 +1704,12 @@ struct WebProbe : ackee::Component {
     using ackee::Component::steam_web_ticket_request;
     using ackee::Component::web_release;
 };
+struct TreeProbe : ackee::Component {
+    using ackee::Component::has_terrain_trees;
+    using ackee::Component::terrain_fell_trees;
+    using ackee::Component::terrain_tree_at;
+    using ackee::Component::terrain_trees_felled;
+};
 struct NavProbe : ackee::Component {
     using ackee::Component::has_navigation;
     using ackee::Component::nav_agent;
@@ -4603,6 +4609,42 @@ std::uint64_t fake_net_client_steam_id(void*, std::uint32_t client) {
     return client == 2 ? 76'561'198'000'000'042ull : 0;
 }
 
+// A host with one tree standing at (3, 1, 4), which falls once and stays down.
+struct FakeTree {
+    bool down = false;
+    AckeeVec3 direction{};
+    float strength = 0.0f;
+};
+FakeTree g_tree;
+AckeeTerrainTree fake_tree() {
+    return AckeeTerrainTree{AckeeEntity{5, 1}, 2, 3, 41, 1, AckeeVec3{3.0f, 1.0f, 4.0f}, 1.5f, g_tree.direction};
+}
+bool fake_terrain_tree_at(void*, const AckeeVec3* point, float radius, AckeeTerrainTree* out) {
+    const float dx = point->x - 3.0f;
+    const float dz = point->z - 4.0f;
+    if (g_tree.down || dx * dx + dz * dz > radius * radius) {
+        return false;
+    }
+    *out = fake_tree();
+    return true;
+}
+std::uint32_t fake_terrain_fell_trees(void* host, const AckeeVec3* center, float radius, const AckeeVec3* direction,
+                                      float strength) {
+    AckeeTerrainTree at{};
+    if (!fake_terrain_tree_at(host, center, radius, &at)) {
+        return 0;
+    }
+    g_tree = FakeTree{true, *direction, strength};
+    return 1;
+}
+bool fake_terrain_tree_felled(void*, std::uint32_t index, AckeeTerrainTree* out) {
+    if (!g_tree.down || index > 0) {
+        return false;
+    }
+    *out = fake_tree();
+    return true;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -5223,6 +5265,9 @@ const AckeeApi g_api{
     fake_web_headers,
     fake_web_release,
     fake_net_client_steam_id,
+    fake_terrain_tree_at,
+    fake_terrain_fell_trees,
+    fake_terrain_tree_felled,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -8450,6 +8495,44 @@ int main() {
                   probe.http_request("GET", "https://x/").value == 0 && !probe.net_client_steam_id(2).has_value() &&
                   !probe.web_release(ackee::RequestId{1}),
               "an older host has no web requests");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.57: painted trees that fall.
+    {
+        TreeProbe probe;
+        AckeeContext probe_ctx{&g_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &probe_ctx);
+        check(probe.has_terrain_trees(), "a 1.57 host has trees that fall");
+        const auto tree = probe.terrain_tree_at(ackee::Vec3{3.1f, 1.0f, 4.0f}, 0.2f);
+        check(tree && tree->terrain == ackee::Entity{AckeeEntity{5, 1}} && tree->tile_x == 2 && tree->tile_z == 3 &&
+                  tree->index == 41 && tree->layer == 1 && tree->position == ackee::Vec3{3.0f, 1.0f, 4.0f} &&
+                  tree->scale == 1.5f && tree->direction == ackee::Vec3{0.0f, 0.0f, 0.0f},
+              "a standing tree, every field where the host writes it");
+        check(!probe.terrain_tree_at(ackee::Vec3{9.0f, 1.0f, 4.0f}, 0.2f), "and the ground beside it");
+        check(probe.terrain_trees_felled().empty(), "nothing has fallen");
+        check(probe.terrain_fell_trees(ackee::Vec3{3.0f, 1.0f, 4.0f}, 1.0f, ackee::Vec3{0.0f, 0.0f, -1.0f}, 5000.0f) ==
+                      1 &&
+                  g_tree.strength == 5000.0f,
+              "it falls");
+        const auto felled = probe.terrain_trees_felled();
+        check(felled.size() == 1 && felled[0].index == 41 && felled[0].direction == ackee::Vec3{0.0f, 0.0f, -1.0f},
+              "and is told of, the way it went");
+        check(!probe.terrain_tree_at(ackee::Vec3{3.0f, 1.0f, 4.0f}, 0.2f), "there is no tree there now");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        // A host from before 1.57 has none, and the calls never reach it.
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_TERRAIN_TREES_MINOR - 1;
+        old_api.terrain_tree_at = nullptr;
+        old_api.terrain_fell_trees = nullptr;
+        old_api.terrain_tree_felled = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_terrain_trees() && !probe.terrain_tree_at(ackee::Vec3{3.0f, 1.0f, 4.0f}, 1.0f) &&
+                  probe.terrain_fell_trees(ackee::Vec3{3.0f, 1.0f, 4.0f}, 1.0f, ackee::Vec3{}, 1.0f) == 0 &&
+                  probe.terrain_trees_felled().empty(),
+              "an older host's trees stand");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

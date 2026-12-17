@@ -21,6 +21,7 @@
 
 pub mod asset;
 pub mod biome;
+pub mod felled;
 pub mod foliage;
 pub mod lod;
 pub mod manifest;
@@ -38,6 +39,7 @@ pub use asset::{
     SaveReport, TerrainAsset, decode_stored_tile, decode_tile, load_stored_tile, load_tile,
 };
 pub use biome::{BiomeMap, biome_path};
+pub use felled::{Fall, TerrainTrees, TreeId, TreeNear};
 pub use foliage::{FOLIAGE_SUFFIX, FoliageInstance, FoliageLayer, GrassLayer};
 pub use manifest::{
     MANIFEST_SUFFIX, MANIFEST_VERSION, MAX_TILES, TILE_EXTENSION, TerrainLayer, TerrainManifest,

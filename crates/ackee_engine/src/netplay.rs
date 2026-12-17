@@ -1031,6 +1031,7 @@ fn frame_delta(world: &World) -> Duration {
 /// Pre-update: reads the network. A server admits clients and takes their
 /// acknowledgements; a client applies spawns, despawns and snapshots.
 pub fn net_receive(world: &mut World) {
+    crate::terrain_trees::begin_frame(world);
     server_receive(world);
     replay::feed(world, frame_delta(world).as_secs_f64());
     client_receive(world);
@@ -1323,6 +1324,12 @@ fn server_receive(world: &mut World) {
                 }
             }
         }
+        // And the trees that are down.
+        for bytes in crate::terrain_trees::joined_messages(world) {
+            for &peer in &arrivals {
+                send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
+            }
+        }
     }
     world.insert_resource(events);
     let mut calls = Vec::new();
@@ -1487,6 +1494,7 @@ fn catch_up_messages(world: &World) -> Vec<Vec<u8>> {
     for (id, broken) in crate::destruction::all_broken(world) {
         out.extend(crate::destruction::encode_breaks(id, &broken));
     }
+    out.extend(crate::terrain_trees::joined_messages(world));
     out
 }
 
@@ -1777,6 +1785,13 @@ fn server_send(world: &mut World) {
             session.record_reliable(Channel::ReliableOrdered, &bytes);
         }
     }
+    // And which trees were felled.
+    for bytes in crate::terrain_trees::unsent_messages(world) {
+        for &peer in &clients {
+            send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
+        }
+        session.record_reliable(Channel::ReliableOrdered, &bytes);
+    }
     // Who plays here, for a client to take over if the host leaves (Phase 61b).
     migration::send_plan(world, &mut session);
     // Voices, to whoever should hear them (Phase 61c).
@@ -2011,6 +2026,7 @@ fn client_receive(world: &mut World) {
         Weather(Vec<u8>),
         Scenes(Vec<u8>),
         Fracture(Vec<u8>),
+        Trees(Vec<u8>),
     }
     let mut reliable = Vec::new();
     while let Some(bytes) = session
@@ -2042,6 +2058,7 @@ fn client_receive(world: &mut World) {
             Some(wire::WEATHER) => reliable.push(Reliable::Weather(bytes)),
             Some(wire::SCENES) => reliable.push(Reliable::Scenes(bytes)),
             Some(wire::FRACTURE) => reliable.push(Reliable::Fracture(bytes)),
+            Some(wire::TREES) => reliable.push(Reliable::Trees(bytes)),
             Some(wire::ANTI_CHEAT) => anti_cheat::client_message(world, &bytes),
             Some(wire::DATA_LAYERS) => data_layers::receive(world, &bytes),
             Some(wire::MIGRATION) => match migration::decode_plan(&bytes) {
@@ -2076,6 +2093,11 @@ fn client_receive(world: &mut World) {
             Reliable::Fracture(bytes) => {
                 if !crate::destruction::apply_message(world, &bytes) {
                     ackee_core::log::warn!("bad fracture message");
+                }
+            }
+            Reliable::Trees(bytes) => {
+                if let Err(error) = crate::terrain_trees::apply_message(world, &bytes) {
+                    ackee_core::log::warn!(%error, "bad trees message");
                 }
             }
             Reliable::Rpc(bytes) => {

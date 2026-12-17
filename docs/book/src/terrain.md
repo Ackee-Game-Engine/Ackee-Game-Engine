@@ -206,6 +206,7 @@ Grass and trees are *foliage layers*, each described by a `*.foliage.ron` file:
   the layer further.
 - `shadows`: whether the layer casts shadows (costly for dense grass; good for trees).
 - `collider`: an upright capsule (`radius`, `height`) per painted instance, scaled with it.
+- `fell`: what knocks a painted instance down (see [Felling trees](#felling-trees)).
 - `tint_parameter`: a global material parameter whose rgb multiplies the layer's colour, such as
   a [season](weather-map.md#seasons)'s tint.
 - `impostor`: distant instances drawn as
@@ -232,6 +233,57 @@ The terrain manifest names its foliage:
 - **Trees** are painted: each tile stores its trees (position, rotation, scale and which entry of
   `trees` they are). They stand on the ground wherever it is, so sculpting under a tree moves it
   with the ground. Trees with a `collider` block characters and bodies.
+
+### Felling trees
+A tree with a `collider` stops everything, until its layer says what it falls to:
+
+```ron
+    collider: Some((radius: 0.25, height: 9.0)),
+    fell: Some((momentum: 40000.0)),
+```
+
+- `momentum` (kg·m/s): a body that brings more fells the tree. 40,000 is a 60 t tank at 2.4 km/h,
+  or a car of 1.5 t at 96 km/h.
+- `loss` (kg·m/s): what the tree takes from the body, a tenth of `momentum` unless set.
+
+Both are for a tree of scale 1 and grow with the square of its scale. The tree is felled in the
+step before the body would touch it, so the body is never stopped: it slows by `loss` and no
+more. Dynamic bodies fell trees, and kinematic ones that have a mass. A layer with `fell` and no
+`collider` (a hedge, say) is flattened by what drives over it, as if it had a trunk two metres
+tall and 15 cm thick.
+
+A felled tree loses its collider and topples the way it was pushed, in 1.5 to 2.5 seconds by its
+height, then lies where it fell. Nothing of the tile changes, so the [terrain
+check](#terrain-in-a-networked-game) doesn't either. Saves keep which trees are down (the `felled`
+list they write into the `terrain` section), and a load has them lying.
+
+Gameplay fells trees too, and tells them from the ground (scripting API 1.57). Both languages
+have these, and graphs under **Terrain**:
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.terrain_tree_at(point, radius)` | `terrain_tree_at(point, radius)` | The standing tree whose trunk is nearest, within `radius`: its `layer`, `position`, `scale`, tile and index |
+| `ctx.terrain_fell_trees(center, radius, direction, strength)` | the same | Fells the trees in a sphere, along `direction` or (for zero) away from the centre; `strength` in kg·m/s against each layer's `fell`. How many fell |
+| `ctx.terrain_trees_felled()` | the same | The trees that started to fall this frame, whatever felled them, with the `direction` each goes |
+
+```rust
+// A shell that hit something.
+if let Some(tree) = ctx.terrain_tree_at(hit.point, 0.2) {
+    ctx.terrain_fell_trees(hit.point, 0.3, shell.direction, shell.mass * shell.speed);
+} else {
+    // The ground: a crater.
+}
+
+// In on_update, on every machine: what it sounds like.
+for tree in ctx.terrain_trees_felled() {
+    ctx.play_sound_at("sounds/tree_fall.ogg", tree.position, 1.0, Spatial::default());
+}
+```
+
+In a networked game the server's trees are everyone's: `terrain_fell_trees` answers 0 on a client,
+which sees the server's trees fall, and one that joins later finds them lying. A client fells what
+its own predicted body runs into at once, and stands a tree up again if the server does not agree
+within two seconds. The navigation mesh keeps its hole where a felled tree stood.
 
 Foliage grows around the camera as tiles stream in, a few patches of grass a frame, and is
 dropped again behind it. The Full tier culls every instance on the GPU; the Downlevel tier

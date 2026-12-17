@@ -227,6 +227,35 @@ struct TerrainLayer {
     std::string name;
 };
 
+/// A painted tree of a terrain (ABI 1.57).
+struct TerrainTree {
+    /// The terrain entity it is painted on.
+    Entity terrain;
+    /// Its tile, and its place in the tile's list: the same tree on every machine.
+    std::uint32_t tile_x = 0;
+    std::uint32_t tile_z = 0;
+    std::uint32_t index = 0;
+    /// Which of the terrain manifest's `trees` it is.
+    std::uint32_t layer = 0;
+    /// Where it stands, or stood, in the world.
+    Vec3 position;
+    float scale = 1.0f;
+    /// The way it falls, a horizontal unit vector; zero for a tree that stands.
+    Vec3 direction;
+
+    /// From the host's struct.
+    static TerrainTree from_raw(const AckeeTerrainTree& raw) {
+        return TerrainTree{Entity{raw.terrain},
+                           raw.tile_x,
+                           raw.tile_z,
+                           raw.index,
+                           raw.layer,
+                           Vec3{raw.position.x, raw.position.y, raw.position.z},
+                           raw.scale,
+                           Vec3{raw.direction.x, raw.direction.y, raw.direction.z}};
+    }
+};
+
 /// An agent type of the scene's navigation (ABI 1.18), looked up by name with `nav_agent`.
 class NavAgent {
 public:
@@ -8277,6 +8306,48 @@ protected:
             api().terrain_layer_at(context().host, x, z, name.data(), length, nullptr);
         }
         return TerrainLayer{static_cast<std::uint32_t>(index), std::move(name)};
+    }
+
+    // ----- ABI 1.57: painted trees that fall (ADR 0156) -----------------------------------
+
+    /// Whether the engine's painted trees fall (ABI 1.57).
+    [[nodiscard]] bool has_terrain_trees() const { return api().abi_minor >= ACKEE_TERRAIN_TREES_MINOR; }
+    /// The standing painted tree whose trunk is nearest `point`, at most `radius` metres from
+    /// it. Tells a tree from the ground for a ray that hit a terrain: `terrain_tree_at(hit.point,
+    /// 0.2f)` is the tree it hit, or nothing for the ground. Always nothing on an engine older
+    /// than 1.57.
+    [[nodiscard]] std::optional<TerrainTree> terrain_tree_at(Vec3 point, float radius) const {
+        const AckeeVec3 at{point.x, point.y, point.z};
+        AckeeTerrainTree out{};
+        if (!has_terrain_trees() || !api().terrain_tree_at(context().host, &at, radius, &out)) {
+            return std::nullopt;
+        }
+        return TerrainTree::from_raw(out);
+    }
+    /// Fells the painted trees within `radius` metres of `center`: they lose their colliders and
+    /// topple along `direction`, or away from the centre for a zero one. A foliage layer with
+    /// `fell` stands up to a `strength` (kg·m/s) under its `momentum`; a layer without falls to
+    /// any, and infinity fells everything. How many fell. The server's and standalone play's to
+    /// call: 0 on a networked client, which sees the server's trees fall.
+    std::uint32_t terrain_fell_trees(Vec3 center, float radius, Vec3 direction, float strength) {
+        if (!has_terrain_trees()) {
+            return 0;
+        }
+        const AckeeVec3 at{center.x, center.y, center.z};
+        const AckeeVec3 way{direction.x, direction.y, direction.z};
+        return api().terrain_fell_trees(context().host, &at, radius, &way, strength);
+    }
+    /// The trees that started to fall this frame, whatever felled them, on every machine of a
+    /// networked game. Read it in `on_update`, which sees what the same frame's fixed steps
+    /// felled.
+    [[nodiscard]] std::vector<TerrainTree> terrain_trees_felled() const {
+        std::vector<TerrainTree> felled;
+        AckeeTerrainTree out{};
+        while (has_terrain_trees() &&
+               api().terrain_tree_felled(context().host, static_cast<std::uint32_t>(felled.size()), &out)) {
+            felled.push_back(TerrainTree::from_raw(out));
+        }
+        return felled;
     }
 
     // ----- ABI 1.7: networking ------------------------------------------------------------

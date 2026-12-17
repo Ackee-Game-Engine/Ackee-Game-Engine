@@ -12,7 +12,7 @@ use ackee_script_host::ScriptHost;
 pub fn check_caller(host: &mut ScriptHost, world: &mut World, type_name: &str) {
     let entity = world.spawn_bundle(Transform::default());
     host.add_script(world, entity, type_name).unwrap();
-    let mut call = |host: &mut ScriptHost, world: &mut World, function: &str| {
+    let call = |host: &mut ScriptHost, world: &mut World, function: &str| {
         host.call_function(world, entity, type_name, function, &[])
             .unwrap_or_else(|error| panic!("{type_name}.{function}: {error}"));
         world.remove_resource::<NetRequest>()

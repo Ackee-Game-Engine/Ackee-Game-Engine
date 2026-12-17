@@ -346,8 +346,10 @@ fn draw(world: &mut World) -> Vec<u8> {
 
 /// Pixels that differ by more than a little between two frames.
 fn changed(a: &[u8], b: &[u8]) -> usize {
-    a.chunks_exact(4)
-        .zip(b.chunks_exact(4))
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0.iter())
         .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 12))
         .count()
 }

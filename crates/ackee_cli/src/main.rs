@@ -234,7 +234,7 @@ USAGE:
         Read a translator's PO or XLIFF file into strings/<locale>.ron, the locale its
         header names: each translation in it replaces the table's.
     ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify] [--full]
-               [--small-textures]
+               [--small-textures] [--if-changed]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
         --small-textures is [cook] small_textures for this cook: BC4 and BC1 wherever
@@ -242,6 +242,8 @@ USAGE:
         The cook is incremental: what each asset cooked to is kept in a derived-data cache
         (target/ackee-cook-cache/ddc, and [cook] shared_cache behind it) under a key of
         everything it read, so only what changed is cooked again; --full cooks everything.
+        --if-changed does nothing when the pack is newer than every asset (but the saves),
+        ackee.toml and the cook itself.
         References that cannot be followed fail it with the file and line, and the
         [assets] rules warn.
     ackee assets find|references|dependents|size|unused|validate|move|fix-redirects|
@@ -784,15 +786,19 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let pack = match parsed.has("--pack") {
         true => {
             let out = package::default_dist(&project).join(package::pack_file_name(&project));
-            let started = std::time::Instant::now();
-            let report = package::cook(&project, &out)?;
-            println!(
-                "cooked {} in {:.1} s ({} cooked, {} from the cache)",
-                out.display(),
-                started.elapsed().as_secs_f64(),
-                report.cache.misses,
-                report.cache.hits
-            );
+            if package::pack_is_current(&project, &out) {
+                println!("{} is newer than every asset", out.display());
+            } else {
+                let started = std::time::Instant::now();
+                let report = package::cook(&project, &out)?;
+                println!(
+                    "cooked {} in {:.1} s ({} cooked, {} from the cache)",
+                    out.display(),
+                    started.elapsed().as_secs_f64(),
+                    report.cache.misses,
+                    report.cache.hits
+                );
+            }
             Some(out)
         }
         false => None,
@@ -1754,7 +1760,14 @@ fn cmd_strings(args: &[String]) -> Result<(), String> {
 fn cmd_cook(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--gpu", "--cpu", "--verify", "--full", "--small-textures"],
+        &[
+            "--gpu",
+            "--cpu",
+            "--verify",
+            "--full",
+            "--small-textures",
+            "--if-changed",
+        ],
         &["--out"],
     )?;
     let mut project = Project::load(&parsed.project_dir()?)?;
@@ -1770,6 +1783,13 @@ fn cmd_cook(args: &[String]) -> Result<(), String> {
         Some(out) => PathBuf::from(out),
         None => package::default_dist(&project).join(package::pack_file_name(&project)),
     };
+    if parsed.has("--if-changed") && package::pack_is_current(&project, &out) {
+        println!(
+            "{} is newer than every asset; nothing to cook",
+            out.display()
+        );
+        return Ok(());
+    }
     let started = std::time::Instant::now();
     let report = package::cook(&project, &out)?;
     println!("cooked {}", package::summary(&report, &out));

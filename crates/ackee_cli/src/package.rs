@@ -110,6 +110,53 @@ pub(crate) fn game_files(project: &Project) -> Result<GameFiles, String> {
     Ok(GameFiles { root, scene, input })
 }
 
+/// Whether the pack at `out` is newer than everything a cook of `project` reads: every file
+/// under its asset directory (but the saves, which the cook leaves out and a game writes as it
+/// plays), its manifest, and the cook itself. What `ackee cook --if-changed` and
+/// `ackee run --pack` check before they cook at all: an incremental cook of a large project
+/// that changed nothing still reads its cache and writes the pack again, which takes minutes.
+pub fn pack_is_current(project: &Project, out: &Path) -> bool {
+    fn newer(dir: &Path, root: &Path, than: std::time::SystemTime) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                return true;
+            };
+            if kind.is_dir() {
+                if dir == root && entry.file_name() == "saves" {
+                    continue;
+                }
+                if newer(&path, root, than) {
+                    return true;
+                }
+            } else if entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .map_or(true, |modified| modified > than)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let Some(pack) = modified(out) else {
+        return false;
+    };
+    let Ok(files) = game_files(project) else {
+        return false;
+    };
+    let tools = [Some(project.manifest_path()), std::env::current_exe().ok()];
+    tools
+        .iter()
+        .flatten()
+        .all(|file| modified(file).is_some_and(|m| m <= pack))
+        && !newer(&files.root, &files.root, pack)
+}
+
 /// `[tools] device`, as the cook takes it.
 pub fn tool_device(project: &Project) -> ackee_gpu_jobs::ToolDevice {
     match project.manifest.tools.device {

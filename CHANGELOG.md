@@ -327,6 +327,8 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
+- A game playing from its pack has its particle effects: effect files (`*.fx.ron`) and effect
+  graphs were read from the disk, not the pack.
 - A `--gpu` cook no longer hangs: a GPU tool job's CPU half could pick up another task that
   waited for the GPU the job held. `ackee_core::tasks::inline` runs a body's parallel work on
   the calling thread, and GPU tool jobs run inside it.

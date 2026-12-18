@@ -464,6 +464,7 @@ dependencies = [
  "ackee_material",
  "ackee_render",
  "ackee_scene",
+ "ackee_vfs",
  "bytemuck",
  "naga",
  "pollster",

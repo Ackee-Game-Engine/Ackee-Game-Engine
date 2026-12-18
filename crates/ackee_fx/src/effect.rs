@@ -788,7 +788,9 @@ impl EffectDesc {
     /// Reads an effect file. A `*.particles.ron` is read as the one-emitter effect it converts to
     /// (76a), so anything that names an effect can name either.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Through the VFS, so an effect in a mounted pack loads as a loose one does.
+        let text =
+            ackee_vfs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -844,6 +846,21 @@ impl EffectDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An effect in a mounted pack loads as a loose one does: a packaged game's muzzle flashes
+    /// were read from the disk, where there is no file.
+    #[test]
+    fn an_effect_loads_out_of_a_mounted_pack() {
+        let text = r#"(emitters: [(name: "light", spawn: [Burst(1)], update: [], render: [])])"#;
+        let mut pack = ackee_vfs::PackWriter::new();
+        pack.add("effects/flash.fx.ron", text.as_bytes().to_vec(), true)
+            .unwrap();
+        let root = std::env::temp_dir().join(format!("ackee_fx_packed_{}", std::process::id()));
+        ackee_vfs::mount(&root, ackee_vfs::Pack::from_bytes(pack.to_bytes()).unwrap());
+        let loaded = EffectDesc::load(&root.join("effects/flash.fx.ron")).unwrap();
+        assert_eq!(loaded, EffectDesc::parse(text).unwrap());
+        assert!(EffectDesc::load(&root.join("effects/missing.fx.ron")).is_err());
+    }
 
     #[test]
     fn a_default_emitter_converts_and_lowers_back() {

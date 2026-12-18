@@ -352,7 +352,7 @@ impl GpuModule {
     /// Reads and compiles a module from its file.
     pub fn load(asset_root: &std::path::Path, graph: &str) -> Result<Self, String> {
         let path = asset_root.join(graph);
-        let text = std::fs::read_to_string(&path).map_err(|e| refuse(graph, e))?;
+        let text = ackee_vfs::read_to_string(&path).map_err(|e| refuse(graph, e))?;
         let asset = GraphAsset::parse(&text, &path).map_err(|e| e.to_string())?;
         Self::compile(&asset, graph)
     }

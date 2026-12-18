@@ -31,7 +31,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use ackee_asset::{ColorSpace, ImageData, ModelData};
+use ackee_asset::{ColorSpace, ImageData};
 use ackee_ecs::World;
 use ackee_scene::format::{EntityDesc, MaterialDesc, SceneFile};
 use ackee_scene::{AssetPreloads, PreloadState};
@@ -61,7 +61,7 @@ pub(crate) enum Dependency {
 /// What a dependency's job hands back.
 pub(crate) enum Decoded {
     /// Boxed: a model's data is most of a kilobyte of vectors' headers, the others a few words.
-    Model(Result<Box<ModelData>, ackee_asset::AssetError>),
+    Model(Result<Box<crate::game::DeferredModel>, ackee_asset::AssetError>),
     Texture(Result<LoadedTexture, ackee_asset::AssetError>),
     Image(Result<ImageData, ackee_asset::AssetError>),
 }
@@ -242,8 +242,36 @@ fn advance(world: &mut World, only: Option<&str>, block: bool) {
             }
         }
         for (dependency, decoded) in finished {
+            // A model's images in files of their own are material textures (ADR 0161), decoded
+            // here as jobs of their own, which the preloads that waited for the model wait for
+            // too.
+            let images = match (&dependency, &decoded) {
+                (Dependency::Model(_), Decoded::Model(Ok(model))) => {
+                    crate::game::model_image_dependencies(world, &model.0, &model.1)
+                }
+                _ => Vec::new(),
+            };
             if !store(world, &dependency, decoded) {
                 jobs.failed.insert(dependency);
+                continue;
+            }
+            for image in images {
+                if crate::game::is_cached(world, &image) {
+                    continue;
+                }
+                if !jobs.decoding.contains_key(&image) {
+                    let job = image.clone();
+                    jobs.decoding.insert(
+                        image.clone(),
+                        ackee_vfs::spawn_blocking(move || decode(&job)),
+                    );
+                }
+                for entry in &mut jobs.in_flight {
+                    if entry.waiting.contains(&dependency) && !entry.waiting.contains(&image) {
+                        entry.waiting.push(image.clone());
+                        entry.total += 1;
+                    }
+                }
             }
         }
         // The preloads with nothing left to wait for.
@@ -356,7 +384,9 @@ fn store(world: &mut World, dependency: &Dependency, decoded: Decoded) -> bool {
 /// Decodes one dependency, on an I/O worker.
 fn decode(dependency: &Dependency) -> Decoded {
     match dependency {
-        Dependency::Model(path) => Decoded::Model(ackee_asset::load_gltf(path).map(Box::new)),
+        Dependency::Model(path) => {
+            Decoded::Model(ackee_asset::load_gltf_deferred(path).map(Box::new))
+        }
         Dependency::Texture(path, space, downlevel) => Decoded::Texture(
             crate::texture_settings::load_material_texture(path, *space, *downlevel),
         ),

@@ -28,24 +28,101 @@ use crate::mesh::{
 /// Files in a mounted pack are usually cooked models (see [`crate::cooked`]); a packed `.glb`
 /// or self-contained `.gltf` also works.
 pub fn load_gltf(path: impl AsRef<Path>) -> Result<ModelData, AssetError> {
+    load(path.as_ref(), false).map(|(model, _)| model)
+}
+
+/// [`load_gltf`], leaving unread the images a loose glTF keeps in files of their own beside it
+/// (a relative `uri`): what wants the model's geometry or materials, and reads an image file
+/// itself only if and when it needs one.
+///
+/// Returns the model and, for each of its images, the file it is in where it was left unread,
+/// in which case the model's image at that index is an empty placeholder (0 × 0, no texels).
+/// Images inside the file (a `.glb`'s binary chunk, a `data:` URI) are decoded as
+/// [`load_gltf`] decodes them, as is every image of a packed or cooked model, whose list is all
+/// `None`.
+///
+/// A model's images are most of what it weighs: a vehicle's 4096-pixel sheets are 64 MiB each
+/// decoded, against a few MiB of triangles, and every level of detail beside it names the same
+/// sheets. A cache of models that decodes them per model holds each sheet once per file that
+/// names it, and after the GPU has them nothing reads them again (ADR 0161).
+pub fn load_gltf_deferred(
+    path: impl AsRef<Path>,
+) -> Result<(ModelData, Vec<Option<std::path::PathBuf>>), AssetError> {
+    load(path.as_ref(), true)
+}
+
+/// The files a loose glTF keeps its images in, each image's or `None` where it is inside the
+/// file: what [`load_gltf_deferred`] would name, read from the file's JSON alone. For a cook
+/// that wants to know which images only models use.
+pub fn gltf_image_files(
+    path: impl AsRef<Path>,
+) -> Result<Vec<Option<std::path::PathBuf>>, AssetError> {
     let path = path.as_ref();
+    let base = path.parent().unwrap_or_else(|| Path::new("./"));
+    let bytes = std::fs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let document =
+        gltf::Gltf::from_slice_without_validation(&bytes).map_err(|source| AssetError::Gltf {
+            path: path.to_owned(),
+            source,
+        })?;
+    Ok(document
+        .images()
+        .map(|image| match image.source() {
+            gltf::image::Source::Uri { uri, .. } if !uri.contains(':') => {
+                Some(base.join(&*percent_decoded(uri)))
+            }
+            _ => None,
+        })
+        .collect())
+}
+
+/// Whether `image` is the placeholder [`load_gltf_deferred`] leaves for an image it did not
+/// read.
+pub fn is_deferred_image(image: &crate::TextureData) -> bool {
+    matches!(image, crate::TextureData::Image(image) if image.width == 0 && image.rgba8.is_empty())
+}
+
+fn load(
+    path: &Path,
+    defer: bool,
+) -> Result<(ModelData, Vec<Option<std::path::PathBuf>>), AssetError> {
     let gltf_error = |source| AssetError::Gltf {
         path: path.to_owned(),
         source,
     };
-    let (document, buffers, images) = match ackee_vfs::read_packed(path) {
+    let packed = ackee_vfs::read_packed(path);
+    if defer && packed.is_none() {
+        let (document, buffers, images, files) = import_deferred(path)
+            .map_err(|e| refused_extensions(path, None, &e).unwrap_or_else(|| gltf_error(e)))?;
+        let mut model = import_document(path, &document, &buffers, Vec::new())?;
+        model.images = images
+            .into_iter()
+            .map(|image| match image {
+                Some(image) => convert_image(path, image).map(Into::into),
+                None => Ok(crate::TextureData::Image(ImageData::default())),
+            })
+            .collect::<Result<_, _>>()?;
+        return Ok((model, files));
+    }
+    let (document, buffers, images) = match packed {
         Some(bytes) => {
             let bytes = bytes.map_err(|source| AssetError::Io {
                 path: path.to_owned(),
                 source,
             })?;
             if crate::cooked::is_cooked_model(&bytes) {
-                return crate::cooked::decode_model_at(&bytes, &path.to_string_lossy()).map_err(
-                    |reason| AssetError::Unsupported {
+                return crate::cooked::decode_model_at(&bytes, &path.to_string_lossy())
+                    .map(|model| {
+                        let files = vec![None; model.images.len()];
+                        (model, files)
+                    })
+                    .map_err(|reason| AssetError::Unsupported {
                         path: path.to_owned(),
                         reason,
-                    },
-                );
+                    });
             }
             gltf::import_slice(&bytes).map_err(|e| {
                 refused_extensions(path, Some(&bytes), &e).unwrap_or_else(|| gltf_error(e))
@@ -54,7 +131,72 @@ pub fn load_gltf(path: impl AsRef<Path>) -> Result<ModelData, AssetError> {
         None => gltf::import(path)
             .map_err(|e| refused_extensions(path, None, &e).unwrap_or_else(|| gltf_error(e)))?,
     };
-    import_document(path, &document, &buffers, images)
+    let files = vec![None; images.len()];
+    import_document(path, &document, &buffers, images).map(|model| (model, files))
+}
+
+/// Images read by [`load_gltf_deferred`], by index: decoded where the image is inside the file
+/// or a URI other than a relative path, `None` where it is a file of its own, which is then
+/// named in the second list.
+type DeferredImport = (
+    gltf::Document,
+    Vec<gltf::buffer::Data>,
+    Vec<Option<gltf::image::Data>>,
+    Vec<Option<std::path::PathBuf>>,
+);
+
+/// `gltf::import` for a loose file, but for its images in files of their own, which are named
+/// rather than read. A relative URI is percent-decoded and joined to the glTF's folder, as the
+/// importer would have read it.
+fn import_deferred(path: &Path) -> Result<DeferredImport, gltf::Error> {
+    let base = path.parent().unwrap_or_else(|| Path::new("./"));
+    let file = std::fs::File::open(path).map_err(gltf::Error::Io)?;
+    let gltf::Gltf { document, blob } = gltf::Gltf::from_reader(std::io::BufReader::new(file))?;
+    let buffers = gltf::import_buffers(&document, Some(base), blob)?;
+    let mut images = Vec::new();
+    let mut files = Vec::new();
+    for image in document.images() {
+        match image.source() {
+            gltf::image::Source::Uri { uri, .. } if !uri.contains(':') => {
+                images.push(None);
+                files.push(Some(base.join(&*percent_decoded(uri))));
+            }
+            source => {
+                images.push(Some(gltf::image::Data::from_source(
+                    source,
+                    Some(base),
+                    &buffers,
+                )?));
+                files.push(None);
+            }
+        }
+    }
+    Ok((document, buffers, images, files))
+}
+
+/// A URI's path with its `%XX` escapes decoded, as glTF's relative URIs are written. An escape
+/// that is not two hex digits, or bytes that are not UTF-8 once decoded, leave the URI as it is.
+fn percent_decoded(uri: &str) -> std::borrow::Cow<'_, str> {
+    if !uri.contains('%') {
+        return uri.into();
+    }
+    let bytes = uri.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(hex) = bytes.get(i + 1..i + 3)
+            && let Ok(hex) = std::str::from_utf8(hex)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_or(uri.into(), Into::into)
 }
 
 /// A glTF refused for requiring an extension the loader does not read — meshopt, Draco,
@@ -1099,5 +1241,96 @@ mod tests {
             ]
         };
         assert_eq!(mul_mat4(t(1.0), t(2.0))[3][0], 3.0);
+    }
+
+    /// `glb` with each of its images moved out to the file `uri` names, as a modeller's
+    /// export with its textures beside it is: the image's bufferView is left unused.
+    fn with_image_file(glb: &[u8], uri: &str) -> Vec<u8> {
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let mut json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        for image in json["images"].as_array_mut().unwrap() {
+            *image = serde_json::json!({ "uri": uri });
+        }
+        let mut text = serde_json::to_vec(&json).unwrap();
+        while text.len() % 4 != 0 {
+            text.push(b' ');
+        }
+        let bin = &glb[20 + json_len..];
+        let mut out = Vec::new();
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&((12 + 8 + text.len() + bin.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"JSON");
+        out.extend_from_slice(&text);
+        out.extend_from_slice(bin);
+        out
+    }
+
+    /// A textured cube: one material whose base colour samples image 0.
+    fn textured_cube(image: &ImageData) -> ModelData {
+        ModelData {
+            images: vec![image.clone().into()],
+            materials: vec![MaterialData {
+                base_color_texture: Some(TextureRef::new(0)),
+                ..Default::default()
+            }],
+            primitives: vec![crate::mesh::Primitive::new(
+                MeshData::cube(1.0),
+                Some(0),
+                IDENTITY,
+            )],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_deferred_import_names_image_files_and_reads_nothing_else_differently() {
+        let dir = std::env::temp_dir().join(format!("ackee_deferred_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = ImageData {
+            width: 4,
+            height: 2,
+            rgba8: (0..32).map(|i| i * 8).collect(),
+        };
+        image.save_png(dir.join("hull base.png")).unwrap();
+        let glb = crate::export_glb(&textured_cube(&image));
+        std::fs::write(dir.join("embedded.glb"), &glb).unwrap();
+        std::fs::write(
+            dir.join("apart.glb"),
+            with_image_file(&glb, "hull%20base.png"),
+        )
+        .unwrap();
+
+        // An image inside the file is decoded either way, and named by no file.
+        let (inside, files) = load_gltf_deferred(dir.join("embedded.glb")).unwrap();
+        assert_eq!(files, vec![None]);
+        assert_eq!(inside, load_gltf(dir.join("embedded.glb")).unwrap());
+
+        // One in a file of its own: decoded by `load_gltf`, named and left by the deferred
+        // import, which is otherwise the same model.
+        let whole = load_gltf(dir.join("apart.glb")).unwrap();
+        assert_eq!(*whole.images[0].image(), image);
+        let (deferred, files) = load_gltf_deferred(dir.join("apart.glb")).unwrap();
+        assert_eq!(files, vec![Some(dir.join("hull base.png"))]);
+        assert!(is_deferred_image(&deferred.images[0]));
+        assert_eq!(deferred.image_bytes(), 0);
+        assert_eq!(deferred.primitives, whole.primitives);
+        assert_eq!(deferred.materials, whole.materials);
+        assert!(whole.image_bytes() >= 32);
+
+        // A missing file fails the whole import but only the image's read when deferred.
+        std::fs::remove_file(dir.join("hull base.png")).unwrap();
+        assert!(load_gltf(dir.join("apart.glb")).is_err());
+        assert!(load_gltf_deferred(dir.join("apart.glb")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn percent_escapes_are_decoded_and_broken_ones_kept() {
+        assert_eq!(percent_decoded("a%20b%2Fc.png"), "a b/c.png");
+        assert_eq!(percent_decoded("plain.png"), "plain.png");
+        assert_eq!(percent_decoded("100%.png"), "100%.png");
+        assert_eq!(percent_decoded("%zz.png"), "%zz.png");
     }
 }

@@ -334,3 +334,98 @@ fn models_with_the_same_picture_share_one_texture() {
         "another picture, another texture"
     );
 }
+
+/// `glb` with each of its images moved out to the file `uri` names, as a modeller's export with
+/// its textures beside it is.
+fn with_image_file(glb: &[u8], uri: &str) -> Vec<u8> {
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let mut json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    for image in json["images"].as_array_mut().unwrap() {
+        *image = serde_json::json!({ "uri": uri });
+    }
+    let mut text = serde_json::to_vec(&json).unwrap();
+    while text.len() % 4 != 0 {
+        text.push(b' ');
+    }
+    let bin = &glb[20 + json_len..];
+    let mut out = b"glTF".to_vec();
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&((12 + 8 + text.len() + bin.len()) as u32).to_le_bytes());
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&text);
+    out.extend_from_slice(bin);
+    out
+}
+
+/// Models that name one image file -- a vehicle's parts and their levels of detail, which share
+/// their sheets -- draw it as one texture, as a material naming the file would, and the cache
+/// keeps their meshes but none of the image's texels (ADR 0161).
+#[test]
+fn models_naming_one_image_file_share_its_texture_and_keep_no_texels() {
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ackee-test-scratch/lods/image_files");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let picture = |seed: u8| ackee_engine::asset::ImageData {
+        width: 64,
+        height: 64,
+        rgba8: (0..64 * 64 * 4)
+            .map(|i| (i as u8).wrapping_mul(seed))
+            .collect(),
+    };
+    picture(3).save_png(dir.join("models/sheet.png")).unwrap();
+    picture(7).save_png(dir.join("models/other.png")).unwrap();
+    let glb = textured(&picture(1));
+    for (file, uri) in [
+        ("a.glb", "sheet.png"),
+        ("b.glb", "sheet.png"),
+        ("c.glb", "other.png"),
+    ] {
+        std::fs::write(dir.join("models").join(file), with_image_file(&glb, uri)).unwrap();
+    }
+    let scene = r#"(entities: [
+        (name: Some("A"), mesh: Some(Gltf("models/a.glb"))),
+        (name: Some("B"), mesh: Some(Gltf("models/b.glb"))),
+        (name: Some("C"), mesh: Some(Gltf("models/c.glb"))),
+        (name: Some("Sheet"), mesh: Some(Cube),
+         material: Some((texture: Some("models/sheet.png")))),
+    ])"#;
+    let file = SceneFile::parse(scene, &dir.join("level.ron")).unwrap();
+    let mut world = World::new();
+    ackee_engine::render::insert_renderer(&mut world, renderer);
+    spawn_scene(&mut world, &file, &dir).unwrap();
+    let texture = |name: &str| {
+        let entity = world
+            .query_ref::<(Entity, &ackee_engine::scene::Name)>()
+            .find(|(_, n)| n.0 == name)
+            .map(|(e, _)| e)
+            .unwrap();
+        let material = world.get::<MeshRenderer>(entity).unwrap().material;
+        world
+            .resource::<Renderer>()
+            .unwrap()
+            .material_desc(material)
+            .unwrap()
+            .base_color_texture
+            .expect("the sheet")
+            .texture
+    };
+    assert_eq!(texture("A"), texture("B"), "one file, one texture");
+    assert_eq!(
+        texture("A"),
+        texture("Sheet"),
+        "the file's own material texture"
+    );
+    assert_ne!(texture("A"), texture("C"), "another file, another texture");
+    let cache = ackee_engine::game::render_cache_memory(&world);
+    assert_eq!(cache.models, 3);
+    assert!(
+        cache.model_mesh_bytes > 0,
+        "the meshes stay for the next spawn"
+    );
+    assert_eq!(cache.model_image_bytes, 0, "the texels are the GPU's alone");
+}

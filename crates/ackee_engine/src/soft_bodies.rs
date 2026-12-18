@@ -80,8 +80,10 @@ fn cpu_mesh(world: &World, desc: Option<&MeshDesc>) -> Option<MeshData> {
         } => MeshData::capsule(*radius, *half_height, 16, 6),
         MeshDesc::Gltf(path) => {
             let root = world.resource::<GameAssets>()?.root.clone();
-            ackee_asset::load_gltf(root.join(path))
+            // The triangles only: its image files are not read.
+            ackee_asset::load_gltf_deferred(root.join(path))
                 .ok()?
+                .0
                 .primitives
                 .first()?
                 .mesh

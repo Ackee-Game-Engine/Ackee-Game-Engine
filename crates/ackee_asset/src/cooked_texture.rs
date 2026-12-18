@@ -165,7 +165,7 @@ impl TextureEncoding {
 }
 
 /// What a texture is used for, gathered from every material (and sprite) that uses it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct TextureUsage {
     /// A base color or emissive map (sRGB).
     pub color: bool,
@@ -1157,13 +1157,25 @@ pub enum MipSource {
     /// The levels already in memory, level 0 first: a texture cooked at load time, or one a
     /// test made. Streaming one still saves the GPU memory; it costs the CPU's instead.
     Memory(std::sync::Arc<[Vec<u8>]>),
+    /// The levels made again, all of them, each time some are read: a loose image file decoded
+    /// and its chain built as it was at load (ADR 0161). Nothing above the tail is kept between
+    /// reads, so a texture streamed from a loose file costs the CPU no more than one from a
+    /// pack; a read costs a decode instead. What it makes is checked against the hashes taken
+    /// at load like any other source's, so a file changed on disk since is refused, not drawn.
+    Rebuild(RebuildLevels),
 }
+
+/// Makes a streamed texture's streamed levels again ([`MipSource::Rebuild`]): level 0 first,
+/// as many as were streamed or more. Called on the VFS workers.
+pub type RebuildLevels =
+    std::sync::Arc<dyn Fn() -> Result<Vec<Vec<u8>>, String> + Send + Sync + 'static>;
 
 impl std::fmt::Debug for MipSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Pack { base } => f.debug_struct("Pack").field("base", base).finish(),
             Self::Memory(levels) => f.debug_tuple("Memory").field(&levels.len()).finish(),
+            Self::Rebuild(_) => f.write_str("Rebuild"),
         }
     }
 }
@@ -1273,6 +1285,17 @@ impl StreamedTexture {
         })
     }
 
+    /// How many bytes of levels it holds in memory: its tail, and its streamed levels where its
+    /// source keeps them ([`MipSource::Memory`]).
+    pub fn heap_bytes(&self) -> u64 {
+        let tail: u64 = self.tail.iter().map(|l| l.len() as u64).sum();
+        let kept: u64 = match &self.source {
+            MipSource::Memory(levels) => levels.iter().map(|l| l.len() as u64).sum(),
+            MipSource::Pack { .. } | MipSource::Rebuild(_) => 0,
+        };
+        tail + kept
+    }
+
     /// Levels that stream.
     pub fn streamed(&self) -> usize {
         self.streamed_levels.len()
@@ -1317,6 +1340,11 @@ impl StreamedTexture {
                 .get(level)
                 .cloned()
                 .ok_or_else(|| format!("the texture has no mip level {level} in memory"))?,
+            MipSource::Rebuild(_) => {
+                return self
+                    .read_levels(level..level + 1)
+                    .map(|mut levels| levels.remove(0));
+            }
             MipSource::Pack { base } => {
                 let name = Self::level_name(base, level);
                 ackee_vfs::read(&name).map_err(|e| format!("cannot read `{name}`: {e}"))?
@@ -1331,13 +1359,50 @@ impl StreamedTexture {
         Ok(bytes)
     }
 
+    /// Levels `levels` (streamed or tail), finest first: [`Self::read_level`] for each, but a
+    /// [`MipSource::Rebuild`] makes its levels once for the lot.
+    pub fn read_levels(&self, levels: std::ops::Range<usize>) -> Result<Vec<Vec<u8>>, String> {
+        let MipSource::Rebuild(rebuild) = &self.source else {
+            return levels.map(|level| self.read_level(level)).collect();
+        };
+        let streamed = self.streamed();
+        let made = if levels.start < streamed {
+            rebuild()?
+        } else {
+            Vec::new()
+        };
+        levels
+            .map(|level| {
+                if level >= streamed {
+                    return self.read_level(level);
+                }
+                let bytes = made
+                    .get(level)
+                    .ok_or_else(|| format!("the texture's source made no mip level {level}"))?;
+                let (hash, size) = self.streamed_levels[level];
+                if bytes.len() as u64 != size || ackee_vfs::content_hash(bytes) != hash {
+                    return Err(format!(
+                        "mip level {level} is not the level the texture was loaded with; its \
+                         file has changed"
+                    ));
+                }
+                Ok(bytes.clone())
+            })
+            .collect()
+    }
+
+    /// The same texture making its streamed levels again when they are read
+    /// ([`MipSource::Rebuild`]), its levels in memory let go.
+    pub fn with_rebuild(mut self, rebuild: RebuildLevels) -> Self {
+        self.source = MipSource::Rebuild(rebuild);
+        self
+    }
+
     /// The whole texture, every streamed level read: what a renderer that does not stream
     /// uploads, which is exactly the cooked texture the split was made from.
     pub fn to_cooked(&self) -> Result<CookedTexture, String> {
         let mut levels = Vec::with_capacity(self.level_count());
-        for level in 0..self.streamed() {
-            levels.push(self.read_level(level)?);
-        }
+        levels.extend(self.read_levels(0..self.streamed())?);
         levels.extend(self.tail.iter().cloned());
         let texture = CookedTexture {
             width: self.width,
@@ -1404,6 +1469,17 @@ pub enum TextureData {
 }
 
 impl TextureData {
+    /// How many bytes of texels it holds in memory: a decoded image's, every level of a cooked
+    /// texture, and a streamed texture's tail and whatever levels its source keeps in memory
+    /// ([`MipSource::Memory`]; a pack or a rebuild keeps none).
+    pub fn heap_bytes(&self) -> u64 {
+        match self {
+            Self::Image(image) => image.rgba8.len() as u64,
+            Self::Cooked(texture) => texture.levels.iter().map(|l| l.len() as u64).sum(),
+            Self::Streamed(texture) => texture.heap_bytes(),
+        }
+    }
+
     pub fn width(&self) -> u32 {
         match self {
             Self::Image(image) => image.width,
@@ -1563,6 +1639,67 @@ mod tests {
         assert_eq!(
             CookedTexture::cook(&image, usage, true),
             CookedTexture::cook(&image, usage, true)
+        );
+    }
+    /// A texture that streams by making its levels again keeps none of them, reads the same
+    /// levels as one that kept them, makes them once a read, and refuses levels that changed.
+    #[test]
+    fn a_rebuilt_texture_keeps_no_levels_and_reads_what_was_kept() {
+        let image = gradient(512, 256);
+        let levels: Vec<Vec<u8>> = image
+            .mip_chain(ColorSpace::Srgb)
+            .into_iter()
+            .map(|level| level.rgba8)
+            .collect();
+        let cooked = CookedTexture {
+            width: 512,
+            height: 256,
+            encoding: TextureEncoding::Rgba8,
+            levels: levels.clone(),
+        };
+        let kept = StreamedTexture::from_cooked(&cooked, DEFAULT_STREAM_MIN_SIZE).unwrap();
+        let streamed = kept.streamed();
+        assert_eq!(
+            streamed, 2,
+            "512 and 256 stream; 128 and under are the tail"
+        );
+        assert!(TextureData::Streamed(kept.clone()).heap_bytes() > (512 * 256 * 4) as u64);
+
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let made = {
+            let (calls, levels) = (calls.clone(), levels.clone());
+            move || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(levels.clone())
+            }
+        };
+        let rebuilt = kept.clone().with_rebuild(std::sync::Arc::new(made));
+        let tail: u64 = rebuilt.tail.iter().map(|l| l.len() as u64).sum();
+        assert_eq!(rebuilt.heap_bytes(), tail, "only the tail stays");
+        assert_eq!(
+            rebuilt, kept,
+            "the same texture, wherever its levels come from"
+        );
+        let all = 0..rebuilt.level_count();
+        assert_eq!(rebuilt.read_levels(all.clone()).unwrap(), levels);
+        assert_eq!(kept.read_levels(all).unwrap(), levels);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(rebuilt.read_level(1).unwrap(), levels[1]);
+        assert_eq!(rebuilt.read_level(streamed).unwrap(), levels[streamed]);
+        assert_eq!(rebuilt.to_cooked().unwrap(), cooked);
+
+        // A file that changed since: its levels are not the ones the texture was loaded with.
+        let changed = kept.with_rebuild(std::sync::Arc::new(|| {
+            Ok(gradient(512, 256)
+                .mip_chain(ColorSpace::Linear)
+                .into_iter()
+                .map(|level| level.rgba8.iter().map(|v| v ^ 1).collect())
+                .collect())
+        }));
+        assert!(changed.read_levels(0..1).is_err());
+        assert!(
+            changed.read_levels(streamed..streamed + 1).is_ok(),
+            "the tail is kept"
         );
     }
 }

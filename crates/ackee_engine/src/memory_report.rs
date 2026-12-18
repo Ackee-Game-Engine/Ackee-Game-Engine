@@ -106,14 +106,23 @@ pub struct MemorySnapshot {
     /// Largest first.
     pub textures: Vec<AssetMemory>,
     pub meshes: Vec<AssetMemory>,
+    /// What the render asset cache keeps on the CPU (ADR 0161).
+    pub cache: crate::game::RenderCacheMemory,
+    /// What the operating system counts against the process: its working set and commit
+    /// charge, now and at their peaks. `None` where the platform can't say (all but Windows).
+    pub process: Option<ackee_platform::power::ProcessMemory>,
 }
 
 /// What the world's run holds now.
 pub fn capture(world: &World) -> MemorySnapshot {
     let cpu = memory::report();
+    let cache = crate::game::render_cache_memory(world);
+    let process = ackee_platform::power::process_memory();
     let Some(renderer) = world.resource::<Renderer>() else {
         return MemorySnapshot {
             cpu,
+            cache,
+            process,
             ..Default::default()
         };
     };
@@ -144,6 +153,8 @@ pub fn capture(world: &World) -> MemorySnapshot {
         gpu: Some(renderer.memory_report()),
         textures,
         meshes,
+        cache,
+        process,
     }
 }
 
@@ -169,6 +180,17 @@ impl MemorySnapshot {
             .collect();
         out += &tags.join(",\n");
         out += "\n    ]\n  }";
+        if let Some(process) = &self.process {
+            out += &format!(
+                ",\n  \"process\": {{ \"working_set_bytes\": {}, \"peak_working_set_bytes\": {}, \"commit_bytes\": {}, \"peak_commit_bytes\": {} }}",
+                process.working_set, process.peak_working_set, process.commit, process.peak_commit
+            );
+        }
+        let cache = &self.cache;
+        out += &format!(
+            ",\n  \"cache\": {{ \"models\": {}, \"model_mesh_bytes\": {}, \"model_image_bytes\": {}, \"preloaded_bytes\": {} }}",
+            cache.models, cache.model_mesh_bytes, cache.model_image_bytes, cache.preloaded_bytes
+        );
         if let Some(gpu) = &self.gpu {
             out += ",\n  \"gpu\": {\n";
             for (kind, bytes) in gpu.kinds() {
@@ -201,14 +223,15 @@ impl MemorySnapshot {
             }
             let s = &gpu.streaming;
             out += &format!(
-                "    \"streaming\": {{ \"active\": {}, \"budget_bytes\": {}, \"resident_bytes\": {}, \"committed_bytes\": {}, \"streamed_textures\": {}, \"evictions\": {}, \"settled\": {} }}\n  }}",
+                "    \"streaming\": {{ \"active\": {}, \"budget_bytes\": {}, \"resident_bytes\": {}, \"committed_bytes\": {}, \"streamed_textures\": {}, \"evictions\": {}, \"settled\": {}, \"cpu_bytes\": {} }}\n  }}",
                 s.active,
                 s.budget_bytes,
                 s.resident_bytes,
                 s.committed_bytes,
                 s.streamed_textures,
                 s.evictions,
-                s.settled
+                s.settled,
+                s.cpu_bytes
             );
             for (name, list) in [("textures", &self.textures), ("meshes", &self.meshes)] {
                 let rows: Vec<String> = list

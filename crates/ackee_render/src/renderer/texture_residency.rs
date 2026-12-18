@@ -62,6 +62,10 @@ pub struct TextureStreamingStats {
     /// Whether every streamed texture has what the frames asked for, or all the budget allows,
     /// with nothing in flight.
     pub settled: bool,
+    /// What the streamed textures hold on the CPU: their tails, and the levels of those that
+    /// stream from memory ([`ackee_asset::MipSource::Memory`]). A texture from a pack or one
+    /// rebuilt from its file keeps no level above its tail (ADR 0161).
+    pub cpu_bytes: u64,
 }
 
 /// The materials each texture is sampled by: what a swap or a hot reload builds again, without
@@ -117,6 +121,10 @@ pub(super) struct TextureStreaming {
     /// The texture group the upload in progress is in (Phase 75c), set only for the length of
     /// [`Renderer::upload_texture_data_in_group`].
     pub(super) group: Option<crate::TextureGroupLimits>,
+    /// How the upload in progress can read its texture again (ADR 0161), set only for the
+    /// length of [`Renderer::upload_texture_data_reloadable`]: what a texture streamed from
+    /// memory makes its levels from instead of keeping them.
+    pub(super) reload: Option<crate::TextureReload>,
 }
 
 impl std::fmt::Debug for TextureStreaming {
@@ -138,6 +146,7 @@ impl TextureStreaming {
             frame: 0,
             allowed: true,
             group: None,
+            reload: None,
         }
     }
 
@@ -286,6 +295,13 @@ impl Renderer {
             swaps: counters.swaps,
             evictions: counters.evictions,
             settled: streamer.is_settled(),
+            cpu_bytes: self
+                .assets
+                .streaming
+                .textures
+                .values()
+                .map(|texture| texture.source.heap_bytes())
+                .sum(),
         }
     }
 

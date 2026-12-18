@@ -63,7 +63,7 @@ pub fn bake_model_on(
     device: ackee_gpu_jobs::ToolDevice,
     verify: bool,
 ) -> Result<Handle<GpuImpostor>, String> {
-    let source = crate::game::with_model(
+    let source = crate::game::with_model_images(
         world,
         model,
         ackee_bake::impostor::ImpostorSource::from_model,

@@ -150,3 +150,8 @@ reason = "Apple MetalFX's Objective-C calls and wgpu-hal's Metal handles (src/me
 crate = "crates/ackee_abi_core"
 extra = 2
 reason = "ABI 1.58 (ADR 0160): the `SlicePair` kind, two arrays a module passes with one count, as `ui_triangles` takes its points and colours; one block in the generated shim (src/table.rs) and one in its test over the stand-in host (tests/table.rs)"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 1
+reason = "the process's working set and commit charge for the memory report (ADR 0161): one call to GetProcessMemoryInfo, in src/power.rs"

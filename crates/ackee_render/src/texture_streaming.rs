@@ -530,9 +530,7 @@ impl TextureStreamer {
                 top,
                 bytes,
                 pending: ackee_vfs::spawn_blocking(move || {
-                    (top..resident)
-                        .map(|level| source.read_level(level as usize))
-                        .collect()
+                    source.read_levels(top as usize..resident as usize)
                 }),
             });
             entry.streak = 0;

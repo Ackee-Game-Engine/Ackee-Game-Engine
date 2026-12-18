@@ -12991,11 +12991,58 @@ impl Renderer {
                 texture,
                 ackee_asset::DEFAULT_STREAM_MIN_SIZE,
             )
-            && let Some(handle) = self.upload_streamed(std::sync::Arc::new(streamed), color_space)
         {
-            return handle;
+            let streamed = self.rebuilt_from_reload(streamed, None);
+            if let Some(handle) = self.upload_streamed(std::sync::Arc::new(streamed), color_space) {
+                return handle;
+            }
         }
         self.upload_cooked_whole(texture, color_space)
+    }
+
+    /// A texture about to stream from memory, made to read its levels again from where the
+    /// upload in progress came from ([`Self::upload_texture_data_reloadable`]) rather than
+    /// keep them: a decoded image's chain, built again as `image_space` says (`None` for a
+    /// cooked texture, whose levels are its own). Unchanged without a reload.
+    fn rebuilt_from_reload(
+        &self,
+        streamed: ackee_asset::StreamedTexture,
+        image_space: Option<ColorSpace>,
+    ) -> ackee_asset::StreamedTexture {
+        let Some(reload) = self.assets.streaming.reload.clone() else {
+            return streamed;
+        };
+        let (width, height) = (streamed.width, streamed.height);
+        let count = streamed.streamed();
+        let rebuild: ackee_asset::RebuildLevels = std::sync::Arc::new(move || {
+            let levels = match (reload()?, image_space) {
+                (TextureData::Image(image), Some(space)) => {
+                    // Brought down to the size it was uploaded at, by the same halving: the
+                    // first size that fits the larger side is the one the upload stopped at.
+                    let image = match (image.width, image.height) == (width, height) {
+                        true => image,
+                        false => downsample_to_fit(&image, space, width.max(height)),
+                    };
+                    if (image.width, image.height) != (width, height) {
+                        return Err("the texture's file is not the size it was".into());
+                    }
+                    image
+                        .mip_chain(space)
+                        .into_iter()
+                        .take(count)
+                        .map(|level| level.rgba8)
+                        .collect()
+                }
+                (TextureData::Cooked(cooked), None)
+                    if (cooked.width, cooked.height) == (width, height) =>
+                {
+                    cooked.levels.into_iter().take(count).collect()
+                }
+                _ => return Err("the texture's file is not the texture it was".into()),
+            };
+            Ok(levels)
+        });
+        streamed.with_rebuild(rebuild)
     }
 
     /// [`Renderer::upload_cooked_texture`] with every level resident.
@@ -13165,10 +13212,14 @@ impl Renderer {
             if let Some(streamed) = ackee_asset::StreamedTexture::from_cooked(
                 &cooked,
                 ackee_asset::DEFAULT_STREAM_MIN_SIZE,
-            ) && let Some(handle) =
-                self.upload_streamed(std::sync::Arc::new(streamed), options.color_space)
-            {
-                return handle;
+            ) {
+                drop(cooked);
+                let streamed = self.rebuilt_from_reload(streamed, Some(options.color_space));
+                if let Some(handle) =
+                    self.upload_streamed(std::sync::Arc::new(streamed), options.color_space)
+                {
+                    return handle;
+                }
             }
         }
         let data: Vec<u8> = levels
@@ -13246,6 +13297,27 @@ impl Renderer {
         let previous = self.assets.streaming.group.replace(group);
         let handle = self.upload_texture_data(texture, options);
         self.assets.streaming.group = previous;
+        handle
+    }
+
+    /// [`Self::upload_texture_data_in_group`] (or [`Self::upload_texture_data`] without a group)
+    /// for a texture that can be read again: a loose file the caller can load a second time.
+    /// One that streams from memory makes its streamed levels again with `reload` whenever the
+    /// streamer reads them, rather than keeping them (ADR 0161). Elsewhere `reload` is not used,
+    /// and is not kept.
+    pub fn upload_texture_data_reloadable(
+        &mut self,
+        texture: &TextureData,
+        options: TextureOptions,
+        group: Option<crate::TextureGroupLimits>,
+        reload: crate::TextureReload,
+    ) -> Handle<GpuTexture> {
+        let previous = self.assets.streaming.reload.replace(reload);
+        let handle = match group {
+            Some(group) => self.upload_texture_data_in_group(texture, options, group),
+            None => self.upload_texture_data(texture, options),
+        };
+        self.assets.streaming.reload = previous;
         handle
     }
 

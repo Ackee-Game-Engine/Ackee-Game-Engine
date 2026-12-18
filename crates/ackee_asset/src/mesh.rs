@@ -54,6 +54,52 @@ impl MeshData {
         self.positions.len()
     }
 
+    /// About how many bytes the mesh holds on the heap: its attributes, indices, morph targets,
+    /// meshlets and skin sections, as their lengths (not their capacities) give them. What a
+    /// cache of meshes reports itself holding (ADR 0161).
+    pub fn heap_bytes(&self) -> u64 {
+        fn of<T>(items: &[T]) -> u64 {
+            std::mem::size_of_val(items) as u64
+        }
+        let attributes = of(&self.positions)
+            + of(&self.normals)
+            + of(&self.tangents)
+            + of(&self.uvs)
+            + of(&self.uvs1)
+            + of(&self.indices)
+            + of(&self.joints)
+            + of(&self.weights)
+            + of(&self.joints1)
+            + of(&self.weights1)
+            + of(&self.joints2)
+            + of(&self.weights2)
+            + of(&self.colors)
+            + of(&self.cloth);
+        let morphs: u64 = self
+            .morph_targets
+            .iter()
+            .map(|t| {
+                t.name.len() as u64
+                    + of(&t.indices)
+                    + of(&t.positions)
+                    + of(&t.normals)
+                    + of(&t.tangents)
+            })
+            .sum();
+        let meshlets = self
+            .meshlets
+            .as_ref()
+            .map_or(0, |m| of(&m.meshlets) + of(&m.vertices) + of(&m.triangles));
+        let sections: u64 = self
+            .skin_sections
+            .iter()
+            .map(|s| {
+                std::mem::size_of::<crate::skin_sections::SkinSection>() as u64 + of(&s.joints)
+            })
+            .sum();
+        attributes + morphs + meshlets + sections
+    }
+
     pub fn is_skinned(&self) -> bool {
         !self.joints.is_empty() && self.joints.len() == self.positions.len()
     }
@@ -546,6 +592,16 @@ pub struct ModelData {
 }
 
 impl ModelData {
+    /// About how many bytes the model's meshes hold on the heap ([`MeshData::heap_bytes`]).
+    pub fn mesh_bytes(&self) -> u64 {
+        self.primitives.iter().map(|p| p.mesh.heap_bytes()).sum()
+    }
+
+    /// How many bytes the model's images hold on the heap ([`crate::TextureData::heap_bytes`]).
+    pub fn image_bytes(&self) -> u64 {
+        self.images.iter().map(crate::TextureData::heap_bytes).sum()
+    }
+
     /// The index of a morph target by name.
     pub fn morph_index(&self, name: &str) -> Option<usize> {
         self.morph_names.iter().position(|n| n == name)

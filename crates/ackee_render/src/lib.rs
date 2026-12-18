@@ -217,6 +217,12 @@ pub use renderer::{
 pub use renderer::{GRAPH_GLOBALS, GRAPH_PARAMETERS, GraphId, GraphMaterial, GraphShader};
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::{Scalability, TextureGroupLimits};
+
+/// Reads a texture again from where it was first loaded, on a VFS worker: what a texture that
+/// streams from memory makes its levels from rather than keeping them (ADR 0161,
+/// [`Renderer::upload_texture_data_reloadable`]).
+pub type TextureReload =
+    std::sync::Arc<dyn Fn() -> Result<ackee_asset::TextureData, String> + Send + Sync + 'static>;
 pub use scope::ScopeView;
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use splash::{StartupSplash, set_startup_splash};

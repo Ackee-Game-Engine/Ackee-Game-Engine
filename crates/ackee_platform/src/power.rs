@@ -107,6 +107,55 @@ pub fn memory() -> Option<MemoryState> {
     None
 }
 
+/// What the operating system counts against the process, in bytes: what Task Manager shows
+/// and what decides whether an allocation can be made at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProcessMemory {
+    /// The process's pages in physical memory now ("Memory" in Task Manager is the private
+    /// part of it), and the most there have been.
+    pub working_set: u64,
+    pub peak_working_set: u64,
+    /// The private memory the process has committed ("Commit size"), whether or not it is in
+    /// physical memory: what the system's commit limit is spent on, and what a process that
+    /// fails to allocate has run out of. The most it has been.
+    pub commit: u64,
+    pub peak_commit: u64,
+}
+
+/// The process's working set and commit charge, on Windows (ADR 0161); `None` elsewhere.
+pub fn process_memory() -> Option<ProcessMemory> {
+    #[cfg(windows)]
+    return windows_process::read();
+    #[cfg(not(windows))]
+    None
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "GetProcessMemoryInfo is a foreign call (scripts/unsafe-allow.toml)"
+)]
+mod windows_process {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    pub(super) fn read() -> Option<super::ProcessMemory> {
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the pseudo handle of this process, and a counters struct whose size is given
+        // in `cb` and passed as `cb`, which the call fills and does not keep.
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) }.ok()?;
+        Some(super::ProcessMemory {
+            working_set: counters.WorkingSetSize as u64,
+            peak_working_set: counters.PeakWorkingSetSize as u64,
+            commit: counters.PagefileUsage as u64,
+            peak_commit: counters.PeakPagefileUsage as u64,
+        })
+    }
+}
+
 /// The battery's charge, 0 to 1, where the platform says (iOS; `None` on a Mac and where the
 /// device has no battery).
 pub fn battery() -> Option<f32> {

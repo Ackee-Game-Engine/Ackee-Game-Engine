@@ -4770,9 +4770,10 @@ fn collision_geometry(
                 vertices: points.into_iter().map(Vec3::from).collect(),
                 indices: Vec::new(),
             }),
-        None => ackee_asset::load_gltf(path)
+        // The triangles only: a collider has no use for the model's image files.
+        None => ackee_asset::load_gltf_deferred(path)
             .map_err(|e| e.to_string())
-            .and_then(|model| collision_mesh(&model, hull)),
+            .and_then(|(model, _)| collision_mesh(&model, hull)),
     };
     match geometry {
         Ok(geometry) => {
@@ -4883,7 +4884,15 @@ struct RenderAssetCache {
     micromaps: HashMap<PathBuf, Option<std::sync::Arc<ackee_geometry::micromap::MicromapFile>>>,
     /// Meshes whose micromap has been attached, or which were found to need none.
     micromapped: std::collections::HashSet<Handle<GpuMesh>>,
+    /// Imported models, their images left in their files where the file keeps them apart
+    /// ([`ackee_asset::load_gltf_deferred`]): the triangles, materials and skeletons stay, the
+    /// texels are read as material textures ([`model_texture`]).
     models: HashMap<PathBuf, ModelData>,
+    /// For each model in `models`, the file of each image its import left unread (ADR 0161).
+    /// Such an image is a material texture of its own file -- read once, under its texture
+    /// group, however many models and levels of detail name it, and not kept once the GPU has
+    /// it -- and the model's own image at that index is an empty placeholder.
+    image_files: HashMap<PathBuf, Vec<Option<PathBuf>>>,
     /// Material textures a preload decoded (Phase 32b) and no material has uploaded yet, by
     /// file, the colour space their slot reads them in and whether they were decoded for the
     /// Downlevel tier. Taken by the first material that wants one; dropped with the preload.
@@ -4923,6 +4932,43 @@ pub type RenderAssets = (
     Vec<(String, Handle<GpuTexture>)>,
     Vec<(String, Handle<GpuMesh>)>,
 );
+
+/// What the render asset cache holds on the CPU, in bytes (ADR 0161): what the memory report's
+/// `cache` says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RenderCacheMemory {
+    /// Imported models kept for the next spawn of each: how many, the bytes of their meshes
+    /// and the bytes of the images they hold. An image a model names in a file of its own is
+    /// read as a material texture and not kept, so for loose glTFs that keep their images
+    /// apart the last is 0.
+    pub models: u64,
+    pub model_mesh_bytes: u64,
+    pub model_image_bytes: u64,
+    /// Textures and images a preload decoded that no material or sprite has uploaded yet.
+    pub preloaded_bytes: u64,
+}
+
+/// What the world's render asset cache holds on the CPU now ([`RenderCacheMemory`]).
+pub fn render_cache_memory(world: &World) -> RenderCacheMemory {
+    let Some(cache) = world.resource::<RenderAssetCache>() else {
+        return RenderCacheMemory::default();
+    };
+    RenderCacheMemory {
+        models: cache.models.len() as u64,
+        model_mesh_bytes: cache.models.values().map(ModelData::mesh_bytes).sum(),
+        model_image_bytes: cache.models.values().map(ModelData::image_bytes).sum(),
+        preloaded_bytes: cache
+            .preloaded_textures
+            .values()
+            .map(|texture| texture.data.heap_bytes())
+            .sum::<u64>()
+            + cache
+                .preloaded_images
+                .values()
+                .map(|image| image.rgba8.len() as u64)
+                .sum::<u64>(),
+    }
+}
 
 /// The textures and meshes the world's scenes uploaded, each once, by the file it was read
 /// from (`file#index` for one of a model's images or primitives): what the memory profiler's
@@ -5360,8 +5406,8 @@ pub fn reload_changed_render_assets(world: &mut World) {
             }
         }
         if cache.models.contains_key(&path) {
-            match ackee_asset::load_gltf(&path) {
-                Ok(model) if !model.primitives.is_empty() => {
+            match ackee_asset::load_gltf_deferred(&path) {
+                Ok((model, files)) if !model.primitives.is_empty() => {
                     // Every primitive that was uploaded, in the model's order. A file spawned
                     // as a whole model has the list; one uploaded as a level of detail or a
                     // foliage mesh has only its first primitive, which is all it ever drew.
@@ -5393,7 +5439,9 @@ pub fn reload_changed_render_assets(world: &mut World) {
                             );
                             continue;
                         }
-                        if let Some(image) = model.images.get(*image) {
+                        if let Some(image) = model.images.get(*image)
+                            && !ackee_asset::is_deferred_image(image)
+                        {
                             renderer.replace_texture(texture, &image.image());
                         }
                     }
@@ -5415,6 +5463,12 @@ pub fn reload_changed_render_assets(world: &mut World) {
                         )
                         .collect();
                     cache.micromapped.retain(|mesh| !reloaded.contains(mesh));
+                    // An image in a file of its own is reloaded with that file, as a material
+                    // texture; a placeholder here has nothing to write.
+                    match files.iter().any(Option::is_some) {
+                        true => cache.image_files.insert(path.clone(), files),
+                        false => cache.image_files.remove(&path),
+                    };
                     cache.models.insert(path.clone(), model);
                     ackee_core::log::info!(path = %path.display(), "hot reloaded model");
                 }
@@ -5446,13 +5500,17 @@ pub fn attach_opacity_micromaps(world: &mut World) {
     let mut cache = world
         .remove_resource::<RenderAssetCache>()
         .expect("checked above");
+    let root = world
+        .resource::<GameAssets>()
+        .map(|assets| assets.root.clone())
+        .unwrap_or_default();
     if let Some(renderer) = world.resource_mut::<Renderer>() {
-        attach_micromaps(&mut cache, renderer);
+        attach_micromaps(&mut cache, renderer, &root);
     }
     world.insert_resource(cache);
 }
 
-fn attach_micromaps(cache: &mut RenderAssetCache, renderer: &mut Renderer) {
+fn attach_micromaps(cache: &mut RenderAssetCache, renderer: &mut Renderer, asset_root: &Path) {
     let mut waiting: Vec<(PathBuf, usize, Handle<GpuMesh>)> = cache
         .model_meshes
         .iter()
@@ -5489,7 +5547,14 @@ fn attach_micromaps(cache: &mut RenderAssetCache, renderer: &mut Renderer) {
         // was given another map traces without the micromap (the renderer checks).
         let texture = match reference {
             Some(reference) => {
-                match model_texture(cache, renderer, &path, reference, ColorSpace::Srgb) {
+                match model_texture(
+                    cache,
+                    renderer,
+                    asset_root,
+                    &path,
+                    reference,
+                    ColorSpace::Srgb,
+                ) {
                     Some(texture) => Some(texture.texture),
                     None => {
                         cache.micromapped.insert(mesh);
@@ -5529,6 +5594,10 @@ fn model_micromaps(
     let file = if masked.is_empty() {
         None
     } else {
+        // The bake and its keys read the base colour's alpha, so the images the import left
+        // in their files are read in for it.
+        let model = model_with_images(cache, path)?;
+        let model = &*model;
         let side_car = ackee_geometry::micromap::micromap_name(&path.to_string_lossy());
         let cooked = ackee_vfs::read(&side_car)
             .ok()
@@ -7020,7 +7089,14 @@ fn build_template_desc(
         None => {
             let (path, reference) =
                 model.zip(model_material.as_ref().and_then(|m| map.model_texture(m)))?;
-            model_texture(cache, renderer, path, reference, map.color_space(authored))
+            model_texture(
+                cache,
+                renderer,
+                asset_root,
+                path,
+                reference,
+                map.color_space(authored),
+            )
         }
     });
     let [
@@ -7448,11 +7524,25 @@ fn material_file_texture(
                 texture.group.as_deref(),
                 renderer.scalability().texture_quality,
             );
-            let handle = match group {
-                Some(limits) => {
-                    renderer.upload_texture_data_in_group(&texture.data, options, limits)
+            // A loose file streams by reading itself again rather than by keeping its levels
+            // (ADR 0161). A UDIM set is packed from its tiles and keeps its own.
+            let handle = match udim {
+                false => {
+                    let file = path.to_owned();
+                    let space = color_space;
+                    let reload: ackee_render::TextureReload = std::sync::Arc::new(move || {
+                        crate::texture_settings::load_material_texture(&file, space, downlevel)
+                            .map(|texture| texture.data)
+                            .map_err(|error| error.to_string())
+                    });
+                    renderer.upload_texture_data_reloadable(&texture.data, options, group, reload)
                 }
-                None => renderer.upload_texture_data(&texture.data, options),
+                true => match group {
+                    Some(limits) => {
+                        renderer.upload_texture_data_in_group(&texture.data, options, limits)
+                    }
+                    None => renderer.upload_texture_data(&texture.data, options),
+                },
             };
             cache.watch(path);
             // A settings file written or changed later reloads the texture too.
@@ -7467,14 +7557,37 @@ fn material_file_texture(
     }
 }
 
-/// Uploads (once per color space) an image embedded in a loaded glTF file.
+/// A model as [`ackee_asset::load_gltf_deferred`] imports it, with the file of each image it
+/// left unread.
+pub(crate) type DeferredModel = (ModelData, Vec<Option<PathBuf>>);
+
+/// Uploads (once per color space) an image of a loaded glTF file. An image in a file of its
+/// own is that file's material texture ([`material_file_texture`]), shared with every other
+/// model and material that names the file; one inside the model is uploaded from the model.
 fn model_texture(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
+    asset_root: &Path,
     path: &Path,
     reference: TextureRef,
     color_space: ColorSpace,
 ) -> Option<MaterialTexture> {
+    if let Some(file) = cache
+        .image_files
+        .get(path)
+        .and_then(|files| files.get(reference.image))
+        .cloned()
+        .flatten()
+    {
+        let relative = file
+            .strip_prefix(asset_root)
+            .map_or_else(|_| file.clone(), Path::to_path_buf);
+        let texture = material_file_texture(cache, renderer, &file, &relative, color_space)?;
+        return Some(MaterialTexture {
+            texture: texture.texture,
+            uv_set: reference.uv_set,
+        });
+    }
     let key = (path.to_owned(), reference.image, color_space);
     let handle = match cache.model_textures.get(&key) {
         Some(&handle) => handle,
@@ -7609,6 +7722,54 @@ pub(crate) fn with_model<R>(
     out
 }
 
+/// [`with_model`] with the model's images read in, for what wants its texels on the CPU (an
+/// impostor's colour) rather than the GPU's textures. A model whose images were all inside it
+/// is the cache's own; one whose images are files of their own is a copy with them read, and
+/// is let go when `f` returns.
+pub(crate) fn with_model_images<R>(
+    world: &mut World,
+    path: &Path,
+    f: impl FnOnce(&ModelData) -> R,
+) -> Option<R> {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let source = load_model(&mut cache, path)
+        .is_some()
+        .then(|| mesh_source(path));
+    let out = source
+        .as_deref()
+        .and_then(|source| model_with_images(&cache, source))
+        .map(|model| f(&model));
+    world.insert_resource(cache);
+    out
+}
+
+/// A cached model with the images its import left in their files read in. Borrowed where it
+/// has none; otherwise a copy, since the cache keeps only the placeholders (ADR 0161). An image
+/// that cannot be read stays a placeholder, logged.
+fn model_with_images<'a>(
+    cache: &'a RenderAssetCache,
+    path: &Path,
+) -> Option<std::borrow::Cow<'a, ModelData>> {
+    let model = cache.models.get(path)?;
+    let Some(files) = cache.image_files.get(path) else {
+        return Some(std::borrow::Cow::Borrowed(model));
+    };
+    let mut filled = model.clone();
+    for (image, file) in filled.images.iter_mut().zip(files) {
+        let Some(file) = file else { continue };
+        match ackee_asset::load_image(file) {
+            Ok(decoded) => *image = ackee_asset::TextureData::Image(decoded),
+            Err(error) => ackee_core::log::error!(%error, "cannot load a model's image"),
+        }
+    }
+    Some(std::borrow::Cow::Owned(filled))
+}
+
 /// The mesh a model path resolves to: the **proxy** cooked beside a virtual model, or the model
 /// itself.
 ///
@@ -7631,13 +7792,13 @@ fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'
         // A spline that lays a mesh (a road, Phase 51c) is a model too: built from the curve
         // when it is first asked for, cooked or loose alike.
         let decoded = match path.to_string_lossy().ends_with(".spline.ron") {
-            true => ackee_terragen::spline::load_model(path).map_err(|reason| {
-                ackee_asset::AssetError::Unsupported {
+            true => ackee_terragen::spline::load_model(path)
+                .map(|model| (model, Vec::new()))
+                .map_err(|reason| ackee_asset::AssetError::Unsupported {
                     path: path.to_owned(),
                     reason,
-                }
-            }),
-            false => ackee_asset::load_gltf(path),
+                }),
+            false => ackee_asset::load_gltf_deferred(path),
         };
         store_model(cache, path, decoded);
     }
@@ -7649,11 +7810,11 @@ fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'
 fn store_model(
     cache: &mut RenderAssetCache,
     path: &Path,
-    decoded: Result<ModelData, ackee_asset::AssetError>,
+    decoded: Result<DeferredModel, ackee_asset::AssetError>,
 ) -> bool {
     {
         match decoded {
-            Ok(model) if !model.primitives.is_empty() => {
+            Ok((model, files)) if !model.primitives.is_empty() => {
                 cache.watch(path);
                 // Any skinned primitive makes the model a skinned one. A character's first
                 // primitive may well be a pair of eyes bound rigidly to a socket.
@@ -7668,6 +7829,11 @@ fn store_model(
                             std::sync::Arc::new(model.animations.clone()),
                         ),
                     );
+                }
+                if files.iter().any(Option::is_some) {
+                    cache.image_files.insert(path.to_owned(), files);
+                } else {
+                    cache.image_files.remove(path);
                 }
                 cache.models.insert(path.to_owned(), model);
                 true
@@ -7720,13 +7886,45 @@ pub(crate) fn is_cached(world: &World, dependency: &crate::preload::Dependency) 
 pub(crate) fn store_preloaded_model(
     world: &mut World,
     path: &Path,
-    decoded: Result<ModelData, ackee_asset::AssetError>,
+    decoded: Result<DeferredModel, ackee_asset::AssetError>,
 ) -> bool {
     let cache = render_cache(world);
     if cache.models.contains_key(path) {
         return true;
     }
     store_model(cache, path, decoded)
+}
+
+/// The material textures a model's images in files of their own become (ADR 0161), in the
+/// colour space a plain material reads each in, for a preload to decode beside the model.
+pub(crate) fn model_image_dependencies(
+    world: &World,
+    model: &ModelData,
+    files: &[Option<PathBuf>],
+) -> Vec<crate::preload::Dependency> {
+    let downlevel = world
+        .resource::<Renderer>()
+        .is_some_and(|renderer| renderer.caps().tier == ackee_render::Tier::Downlevel);
+    let mut dependencies = Vec::new();
+    for material in &model.materials {
+        for map in MaterialMap::ALL {
+            let Some(file) = map
+                .model_texture(material)
+                .and_then(|reference| files.get(reference.image)?.clone())
+            else {
+                continue;
+            };
+            let dependency = crate::preload::Dependency::Texture(
+                file,
+                map.color_space(MaterialTemplate::Lit),
+                downlevel,
+            );
+            if !dependencies.contains(&dependency) {
+                dependencies.push(dependency);
+            }
+        }
+    }
+    dependencies
 }
 
 /// A material texture a preload decoded, kept until a material uploads it.

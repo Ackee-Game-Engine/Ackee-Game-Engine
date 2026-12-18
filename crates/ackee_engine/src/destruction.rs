@@ -62,7 +62,8 @@ pub fn fracture_mesh(asset_root: &Path, asset: &FractureAsset) -> Result<MeshInp
     match &asset.mesh {
         FractureMesh::Box { half_extents } => Ok(ackee_destruction::cuboid(*half_extents)),
         FractureMesh::Gltf(path) => {
-            let model = ackee_asset::load_gltf(asset_root.join(path))
+            // The triangles only: its image files are not read.
+            let (model, _) = ackee_asset::load_gltf_deferred(asset_root.join(path))
                 .map_err(|e| format!("cannot load `{path}`: {e}"))?;
             let mesh = &model
                 .primitives

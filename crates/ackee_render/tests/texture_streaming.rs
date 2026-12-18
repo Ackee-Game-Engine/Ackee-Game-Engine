@@ -834,3 +834,100 @@ fn the_downlevel_tier_loads_every_level() {
     assert!(renderer.texture_bytes() >= 512 * 512);
     let _ = ColorSpace::Srgb;
 }
+
+/// A loose image that can be read again (ADR 0161): streamed, it keeps only its tail on the
+/// CPU, reads its levels by loading itself again, and settles to the frame the same image
+/// draws when it keeps its levels in memory.
+#[test]
+fn an_image_read_again_streams_what_one_kept_in_memory_streams() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless(192, Tier::Full) else {
+        return;
+    };
+    budget(&mut renderer, 64);
+    let image = |seed: u32| ImageData {
+        width: 1024,
+        height: 1024,
+        rgba8: (0..1024 * 1024 * 4u32)
+            .map(|i| ((i / 4 % 1024) * 7 + (i / 4096) * 3 + seed * 50 + i % 4 * 60) as u8)
+            .collect(),
+    };
+    let draw = |renderer: &mut Renderer, reloadable: bool| {
+        let loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 3.0, 0.0).looking_at(Vec3::ZERO, -Vec3::Z),
+            Camera {
+                near: 0.1,
+                far: 100.0,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        let mut handles = Vec::new();
+        for seed in 0..2 {
+            let data = TextureData::Image(image(seed));
+            let handle = match reloadable {
+                true => {
+                    let loads = loads.clone();
+                    let reload: ackee_render::TextureReload = std::sync::Arc::new(move || {
+                        loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        Ok(TextureData::Image(image(seed)))
+                    });
+                    renderer.upload_texture_data_reloadable(
+                        &data,
+                        TextureOptions::COLOR,
+                        None,
+                        reload,
+                    )
+                }
+                false => renderer.upload_texture_data(&data, TextureOptions::COLOR),
+            };
+            handles.push(handle);
+            let mesh = renderer.upload_mesh(&MeshData::plane(1.5, 0.2));
+            let material = renderer.create_material(MaterialDesc {
+                template: MaterialTemplate::Unlit,
+                base_color_texture: Some(handle.into()),
+                ..Default::default()
+            });
+            world.spawn_bundle((
+                Transform::from_xyz(seed as f32 * 1.6 - 0.8, 0.0, 0.0),
+                MeshRenderer { mesh, material },
+            ));
+        }
+        let (frame, _) = settle(renderer, &world, 60);
+        let levels: Vec<_> = handles
+            .iter()
+            .map(|t| renderer.texture_resident_level(*t))
+            .collect();
+        (
+            frame,
+            levels,
+            loads.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
+    let (kept, kept_levels, _) = draw(&mut renderer, false);
+    let kept_cpu = renderer.texture_streaming_stats().cpu_bytes;
+    let Some(mut fresh) = headless(192, Tier::Full) else {
+        return;
+    };
+    budget(&mut fresh, 64);
+    let (read_again, levels, loads) = draw(&mut fresh, true);
+    let cpu = fresh.texture_streaming_stats().cpu_bytes;
+    assert_eq!(levels, kept_levels);
+    assert!(levels.iter().all(|l| *l == Some(0)), "{levels:?}");
+    assert!(
+        loads >= 2,
+        "each texture loaded itself again for its levels: {loads}"
+    );
+    assert!(
+        kept_cpu >= 2 * 1024 * 1024 * 4,
+        "one that keeps them holds its top levels: {kept_cpu}"
+    );
+    assert!(
+        cpu < 256 * 1024,
+        "one read again holds its tails alone: {cpu}"
+    );
+    save(&read_again, "texture_streaming_read_again.png");
+    assert_eq!(different_pixels(&kept, &read_again), 0);
+}

@@ -39,13 +39,15 @@ pub mod vat;
 pub mod virtual_geometry;
 
 pub use cooked_texture::{
-    BC1_MIN_PSNR, CookedTexture, DEFAULT_STREAM_MIN_SIZE, GPU_BLOCK_PSNR, MipSource,
+    BC1_MIN_PSNR, CookedTexture, DEFAULT_STREAM_MIN_SIZE, GPU_BLOCK_PSNR, MipSource, RebuildLevels,
     STREAM_TAIL_SIZE, StreamedTexture, TextureData, TextureEncoding, TextureTarget, TextureUsage,
     bc1_psnr, trial_psnr,
 };
 pub use extensions::{MaterialExtensions, TextureTransform};
 pub use gltf_export::export_glb;
-pub use gltf_import::{load_gltf, load_gltf_slice};
+pub use gltf_import::{
+    gltf_image_files, is_deferred_image, load_gltf, load_gltf_deferred, load_gltf_slice,
+};
 pub use loader::{AssetLoader, Decode, LoadState};
 pub use source_image::{SourceImage, SourceTexels};
 pub use tangents::generate_tangents;

@@ -16,6 +16,10 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Added
 
+- `ackee run --pack` plays the game from its pack, as it ships, cooking first if an asset is
+  newer than the pack; its saves stay where a loose run keeps them. `ackee cook --if-changed`
+  makes the same check, in well under a second, before it cooks at all.
+
 - `ackee doctor` and the editor's Upscaling card find NVIDIA's DLSS SDK on your computer without
   `DLSS_SDK` being set, and the doctor gives the command that sets it up, with your folders in it.
   Both now say when a file is missing (`nvngx_dlss.dll`, or a shim built without the SDK) where
@@ -270,6 +274,29 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Changed
 
+- A glTF's images kept in files beside it are read as material textures, once a file, and not
+  kept in the model (ADR 0161): a game whose models share 4096-pixel sheets -- every part and
+  level of detail of a vehicle -- held each sheet decoded once per file naming it, 40 GB in a
+  24-vehicle battle, and now holds none. Such an image now takes its texture group and settings
+  file when loaded loose, as it did from a pack. Colliders, fracture and soft bodies read a
+  model's triangles without its images.
+- A loose texture that streams under a texture budget reads itself again for its levels instead
+  of keeping them in RAM (ADR 0161).
+- `ackee cook` writes the pack as it goes, a batch of files at a time, and cooks an image file a
+  model names once for every model naming it: a 3.4 GB project that needed more than 43 GB to
+  cook needs a few. An image file only glTFs name is left out of the pack ("cooked into the
+  models that name it"); the models carry it cooked. A pack's data is in cook order, not name
+  order.
+- The memory report a `--profile` run writes (`trace.memory.json`) has the process's working set
+  and commit charge on Windows, what the render asset cache holds and what streamed textures
+  keep on the CPU.
+- The cook's derived-data cache stores an entry's data over 64 KiB once by its contents: a
+  project whose models share their textures kept a copy a model (74 GB of cache for an 8.4 GB
+  pack). Caches from before are read as misses.
+- The geometry arena grows by half again what it needs rather than to the next power of two,
+  and the GPU allocator takes blocks of 32 to 128 MiB rather than 128 to 256: a 24-vehicle
+  battle left 0.8 GB of video memory allocated and unused, which Windows also charges to the
+  process's commit.
 - The surface state of a level with weather costs 7 microseconds a tick in settled dry weather,
   where it cost 6.7 milliseconds, on servers too: ground that has not changed is not read again
   and cells nothing can change are not stepped. The state and its hash are the same bit for bit.
@@ -299,6 +326,10 @@ the Apple half of Phase 100 (100A) record it.
   same to the bit.
 
 ### Fixed
+
+- A `--gpu` cook no longer hangs: a GPU tool job's CPU half could pick up another task that
+  waited for the GPU the job held. `ackee_core::tasks::inline` runs a body's parallel work on
+  the calling thread, and GPU tool jobs run inside it.
 
 - A UDP server that stops tells its clients, rather than leaving them to time out.
 - A packaged game loads another scene out of its pack: `scene_load` and `scene_change` looked for

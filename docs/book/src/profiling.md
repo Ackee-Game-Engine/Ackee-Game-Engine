@@ -166,7 +166,22 @@ The Profiler's **Memory** section shows where memory goes, as the game runs:
   resident, and how many evictions it took. Over budget shows in red.
 
 A run with `--profile trace.json` writes the same at its end beside the trace, as
-`trace.memory.json`, so a packaged build's memory can be read after a play session.
+`trace.memory.json`, so a packaged build's memory can be read after a play session. Beside the
+tags and video memory it has:
+
+- `process`: what Windows counts against the process, from `GetProcessMemoryInfo` -- the working
+  set (the pages in RAM) and the commit charge (the private memory it has committed, in RAM or
+  not), now and at their peaks. The commit charge is the one to watch: it is what runs out when
+  an allocation fails, and on a machine short of RAM the working set is trimmed well below it.
+  It counts what the tags do not: the graphics driver's own allocations and a game module's heap.
+- `cache`: what the render asset cache keeps on the CPU -- the imported models, the bytes of
+  their meshes and of their images, and what preloads decoded and nothing uploaded yet. A loose
+  glTF's images in files of their own are material textures and are not kept
+  ([ADR 0161](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0161-memory-a-model-holds-and-a-cook-holds.md)), so `model_image_bytes` is
+  0 for those.
+- `streaming.cpu_bytes`: what streamed textures keep on the CPU: their tails, and the levels of
+  any streaming from memory. A texture from a pack, or a loose file that reads itself again,
+  keeps no level above its tail.
 
 Your own code can tag its allocations:
 

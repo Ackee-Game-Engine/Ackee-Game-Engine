@@ -261,6 +261,14 @@ packaged run against a loose-file run byte for byte; see
 
 Cooking is deterministic: the same assets always produce the same pack.
 
+The cook writes the pack as it goes: the workers cook a batch of files (twice as many as there
+are workers), their entries go to `<pack>.part`, and the next batch starts; the header and index
+are written in front at the end. It holds a batch, not the pack, so a project of gigabytes cooks
+in a few. An image a glTF keeps in a file of its own is cooked once for every model that names
+it (a vehicle's parts and levels of detail share their sheets), and if only models name it, the
+file is left out of the pack: each model carries it cooked
+([ADR 0161](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0161-memory-a-model-holds-and-a-cook-holds.md)).
+
 ### The incremental cook
 
 The cook keeps what each asset cooked to in a **derived-data cache** (Phase 73d) and cooks only
@@ -336,6 +344,16 @@ You can run any pack directly with the player:
 ```bash
 target/debug/ackee_player --module blaster_rust.dll --pack blaster_rust.ackpak --scene level.ron --input input.ron
 ```
+
+`ackee run --pack` does it for the project: it cooks into `dist/<name>.ackpak` if any asset is
+newer than the pack, and plays the startup scene from the pack, its saves in the asset
+directory's `saves/` as a loose run keeps them. `ackee cook --if-changed` makes the same check
+before it cooks: an incremental cook that finds nothing changed still reads its cache and writes
+the pack again, minutes for a pack of gigabytes, where the check takes well under a second. It
+compares times, so it also cooks after the engine is rebuilt. A game with gigabytes of assets plays in less
+memory from its pack than from loose files -- its textures are compressed, its models carry
+their images cooked, and a streamed texture reads its levels from the pack -- so playing from it
+is how its numbers should be measured.
 
 Command-line options still work on a packaged game, for example
 `blaster_rust.exe --replay run.ron --report report.json --simulate`. The engine's tests use

@@ -915,7 +915,11 @@ fn an_image_read_again_streams_what_one_kept_in_memory_streams() {
     let (read_again, levels, loads) = draw(&mut fresh, true);
     let cpu = fresh.texture_streaming_stats().cpu_bytes;
     assert_eq!(levels, kept_levels);
-    assert!(levels.iter().all(|l| *l == Some(0)), "{levels:?}");
+    // Above the tail, which starts at level 3 (128 texels) of a 1024: levels were read.
+    assert!(
+        levels.iter().all(|l| l.is_some_and(|l| l < 3)),
+        "{levels:?}"
+    );
     assert!(
         loads >= 2,
         "each texture loaded itself again for its levels: {loads}"

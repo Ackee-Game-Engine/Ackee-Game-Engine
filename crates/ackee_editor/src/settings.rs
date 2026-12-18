@@ -1093,8 +1093,8 @@ fn quality_label(quality: UpscalerQualityDesc) -> String {
 /// the plain instance and device byte for byte -- so its own caps say "no" to DLSS on every
 /// machine, which is true of the editor and useless to anyone deciding on a setting. These
 /// answers come from the adapter instead, without a device: its vendor and backend, and the
-/// `ackee_ngx` shim beside the binary. The driver and NVIDIA's own libraries are only checked
-/// when the player starts DLSS, which says so in its log if they disagree.
+/// `ackee_ngx` shim and NVIDIA's libraries beside the binary. What the driver makes of them is
+/// only known when the player starts DLSS, which says so in its log if it disagrees.
 #[derive(Debug, Clone)]
 struct MachineUpscalers {
     /// FSR's path here: the FSR 3.1 port, or TAA with FSR 1 where there is no temporal
@@ -1102,6 +1102,9 @@ struct MachineUpscalers {
     fsr: &'static str,
     /// `Ok` with what was found, or why DLSS cannot run in the player here.
     dlss: Result<String, String>,
+    /// DLSS cannot run only because its files are not set up, so whether NVIDIA's SDK is on
+    /// this computer is worth saying ([`dlss_sdk_ui`]).
+    dlss_needs_files: bool,
     ray_reconstruction: Result<String, String>,
     frame_generation: Result<String, String>,
     /// How dynamic resolution would time the frames on this GPU.
@@ -1139,20 +1142,30 @@ fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscal
         ackee_upscale::UpscaleError::Unavailable(why)
         | ackee_upscale::UpscaleError::Failed(why) => why,
     };
+    let files = ackee_upscale::dlss::files::installed();
+    let mut dlss_needs_files = false;
     let dlss = if !temporal {
         Err("DLSS needs the Full tier".to_owned())
     } else if RenderCaps::dlss_forced_off() {
         Err("ACKEE_DLSS asks for the fallback".to_owned())
+    } else if let Err(error) = ackee_upscale::dlss::probe_adapter(info) {
+        Err(why(error))
     } else {
-        ackee_upscale::dlss::probe(info)
-            .map(|()| {
-                format!(
-                    "{} on {:?}, with the ackee_ngx shim; the driver and NVIDIA's libraries \
-                     are checked when the player starts it",
-                    info.name, info.backend
-                )
-            })
-            .map_err(why)
+        dlss_needs_files = !files.is_ready();
+        match &files.shim {
+            Err(error) => Err(why(error.clone())),
+            Ok(_) if files.super_resolution.is_none() => Err(format!(
+                "ackee_ngx.dll is here, and NVIDIA's {} is not beside it",
+                ackee_upscale::dlss::files::SUPER_RESOLUTION
+            )),
+            Ok(_) => Ok(format!(
+                "{} on {:?}, with NVIDIA's libraries for {}; the driver is asked when the \
+                 player starts it",
+                info.name,
+                info.backend,
+                files.features().join(", ")
+            )),
+        }
     };
     let ray_reconstruction = match &dlss {
         Err(_) => Err("Ray Reconstruction needs DLSS".to_owned()),
@@ -1162,6 +1175,10 @@ fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscal
         Ok(_) if !caps.ray_query => Err(RenderCaps::why_no_ray_query(renderer.adapter())
             .unwrap_or("it denoises ray-traced reflections, and this GPU has no ray queries")
             .to_owned()),
+        Ok(_) if files.ray_reconstruction.is_none() => Err(format!(
+            "NVIDIA's {} is not beside ackee_ngx.dll",
+            ackee_upscale::dlss::files::RAY_RECONSTRUCTION
+        )),
         Ok(_) => ackee_upscale::dlss::DlssRayReconstruction::available(info)
             .map(|()| "on the traced reflections, while DLSS draws the frame".to_owned())
             .map_err(why),
@@ -1171,10 +1188,11 @@ fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscal
     } else {
         Ok(
             match ackee_upscale::dlss::DlssFrameGeneration::available(info) {
-                Ok(()) => "DLSS Frame Generation where the GPU is RTX 40 or later, FSR 3's \
-                           otherwise"
-                    .to_owned(),
-                Err(_) => "FSR 3's, which runs on any Full-tier GPU".to_owned(),
+                Ok(()) if files.frame_generation.is_some() => {
+                    "DLSS Frame Generation where the GPU is RTX 40 or later, FSR 3's otherwise"
+                        .to_owned()
+                }
+                _ => "FSR 3's, which runs on any Full-tier GPU".to_owned(),
             },
         )
     };
@@ -1185,6 +1203,7 @@ fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscal
             "TAA at the render size, then FSR 1's spatial upscale: no temporal upscaler here"
         },
         dlss,
+        dlss_needs_files,
         ray_reconstruction,
         frame_generation,
         dynamic_resolution: Ok(if renderer.gpu_timing_supported() {
@@ -1213,6 +1232,39 @@ fn project_frame_generation(editor: &Editor) -> Option<String> {
             }
         )
     })
+}
+
+/// Whether NVIDIA's DLSS SDK is on this computer, for a machine whose GPU could run DLSS and
+/// whose engine is not set up for it. The search lists folders on every fixed drive, so it runs
+/// once, on a thread of its own, the first time the card has a use for the answer.
+fn dlss_sdk_ui(ui: &mut egui::Ui) {
+    static FOUND: std::sync::OnceLock<Option<ackee_upscale::dlss::files::Sdk>> =
+        std::sync::OnceLock::new();
+    static SEARCH: std::sync::Once = std::sync::Once::new();
+    SEARCH.call_once(|| {
+        let context = ui.ctx().clone();
+        let search = move || {
+            let _ = FOUND.set(ackee_upscale::dlss::files::find_sdk());
+            context.request_repaint();
+        };
+        let started = std::thread::Builder::new()
+            .name("dlss-sdk-search".to_owned())
+            .spawn(search);
+        if let Err(error) = started {
+            ackee_engine::core::log::warn!(%error, "could not look for the DLSS SDK");
+            let _ = FOUND.set(None);
+        }
+    });
+    let text = match FOUND.get() {
+        None => "Looking for NVIDIA's DLSS SDK on this computer".to_owned(),
+        Some(Some(sdk)) => format!(
+            "NVIDIA's DLSS SDK is on this computer, at {}. `ackee doctor` gives the command that \
+             sets it up",
+            sdk.root.display()
+        ),
+        Some(None) => "NVIDIA's DLSS SDK was not found on this computer either".to_owned(),
+    };
+    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(theme::TEXT_TERTIARY)).wrap());
 }
 
 /// One line per path, "yes" or "no" in colour, and what was found or why not beneath it in
@@ -1247,6 +1299,9 @@ fn machine_ui(ui: &mut egui::Ui, machine: &MachineUpscalers, frame_generation: O
         "Runs in the windowed player only: the editor never loads NGX, and its viewport draws \
          DLSS with FSR. Where the player cannot run it, it draws with FSR too",
     );
+    if machine.dlss_needs_files {
+        dlss_sdk_ui(ui);
+    }
     row(
         ui,
         "Ray Reconstruction",

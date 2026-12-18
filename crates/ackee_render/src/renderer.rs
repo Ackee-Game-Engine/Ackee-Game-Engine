@@ -24128,6 +24128,7 @@ async fn request_device(
         required_features: features,
         required_limits: limits,
         experimental_features,
+        memory_hints: MEMORY_HINTS,
         ..Default::default()
     };
     // RTX Mega Geometry's extensions and opacity micromaps' (with NGX's beside them) where they
@@ -24260,6 +24261,15 @@ fn downsample_to_fit(image: &ImageData, space: ColorSpace, limit: u32) -> ImageD
     }
     fitted
 }
+
+/// How the GPU allocator sizes the blocks it sub-allocates from (ADR 0161): 32 to 128 MiB of
+/// video memory, and half that of the host memory staging and readback live in, where wgpu's
+/// default (`Performance`) is 128 to 256 and 64 to 128. A battle's allocations left 0.6 GB of
+/// the default's blocks empty, video memory that Windows charges to the process's commit as
+/// well; the smaller blocks cost a few more allocations as a scene loads.
+const MEMORY_HINTS: wgpu::MemoryHints = wgpu::MemoryHints::Manual {
+    suballocated_device_memory_block_size: (32 << 20)..(128 << 20),
+};
 
 /// The smallest palette binding a shader declares. The Full tier's palette is a runtime-sized
 /// storage array, which asks for one matrix; a WebGL2-class device reads a fixed uniform block,

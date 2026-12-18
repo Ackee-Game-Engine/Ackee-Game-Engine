@@ -245,19 +245,20 @@ impl Region {
     }
 
     /// A run of `count` elements, growing the buffer when the free list has to reach past it.
-    /// Returns the offset and whether the buffer was reallocated. Growth doubles, up to the
-    /// region's limit; a caller asks [`Region::fits`] first.
+    /// Returns the offset and whether the buffer was reallocated. Growth is by half again what
+    /// is needed, up to the region's limit; a caller asks [`Region::fits`] first.
+    ///
+    /// Half again rather than to the next power of two (ADR 0161): a battle's 300 MiB of
+    /// geometry sat in a 571 MiB arena, the rest video memory nothing used, which Windows also
+    /// charges to the process's commit. Growth stays geometric, so a scene still reallocates a
+    /// region a handful of times as it loads.
     fn allocate(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> (u32, bool) {
         let start = self.slots.allocate(count);
         if start + count <= self.capacity {
             return (start, false);
         }
         let needed = start + count;
-        self.grow(
-            device,
-            queue,
-            needed.next_power_of_two().min(self.limit).max(needed),
-        );
+        self.grow(device, queue, grown_capacity(needed, self.limit));
         (start, true)
     }
 
@@ -301,6 +302,16 @@ impl Region {
             queue.write_buffer(&self.buffer, u64::from(offset) * self.element_size, bytes);
         }
     }
+}
+
+/// The capacity a region grows to when it needs `needed` elements: half again as many, at
+/// most `limit` and at least `needed`.
+fn grown_capacity(needed: u32, limit: u32) -> u32 {
+    let grown = u64::from(needed) + u64::from(needed) / 2;
+    u32::try_from(grown)
+        .unwrap_or(u32::MAX)
+        .min(limit)
+        .max(needed)
 }
 
 /// The most bytes one region of the arena may hold on `device`: its largest buffer and its
@@ -885,6 +896,16 @@ impl GeometryArena {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A region grows by half again what it needs, never past its limit nor short of the need.
+    #[test]
+    fn a_region_grows_by_half_again() {
+        assert_eq!(grown_capacity(1000, u32::MAX), 1500);
+        assert_eq!(grown_capacity(300 << 20, 2 << 30), 450 << 20);
+        assert_eq!(grown_capacity(1000, 1200), 1200, "held to the limit");
+        assert_eq!(grown_capacity(1000, 800), 1000, "never short of the need");
+        assert_eq!(grown_capacity(u32::MAX - 1, u32::MAX), u32::MAX);
+    }
 
     /// The free list is the part of the arena a mistake in would be hardest to see: a run
     /// handed out twice shows up as one mesh wearing another's triangles, and only in a

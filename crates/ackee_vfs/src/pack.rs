@@ -281,8 +281,11 @@ pub struct PackFileWriter {
     entries: BTreeMap<String, PackEntry>,
     removed: std::collections::BTreeSet<String>,
     /// Stored copies by (hash, size, compression): their offsets, stored sizes and flags.
-    copies: HashMap<(u64, u64, bool), Vec<(u64, u64, u32)>>,
+    copies: HashMap<(u64, u64, bool), Vec<StoredCopy>>,
 }
+
+/// Where a stored copy is: its offset in the data, its stored size and its flags.
+type StoredCopy = (u64, u64, u32);
 
 impl std::fmt::Debug for PackFileWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

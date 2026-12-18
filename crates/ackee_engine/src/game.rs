@@ -7935,7 +7935,7 @@ pub fn trim_model_cache(world: &mut World) {
     };
     cache.model_frame += 1;
     let frame = cache.model_frame;
-    if frame % MODEL_TRIM_EVERY != 0 {
+    if !frame.is_multiple_of(MODEL_TRIM_EVERY) {
         return;
     }
     let idle: Vec<PathBuf> = cache

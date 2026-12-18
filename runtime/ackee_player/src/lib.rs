@@ -6,7 +6,7 @@
 //!              [--input input.ron] [--replay replay.ron] [--record replay.ron]
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
-//!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
+//!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json] [--memory-report memory.json]
 //!              [--frame-generation | --no-frame-generation]   (the window only)
 //!              [--backend auto|vulkan|dx12]   (the window only: its GPU backend)
 //!              [--window-mode windowed|borderless_window|borderless_fullscreen|fullscreen]
@@ -78,7 +78,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] [--record-pipelines] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--splash KEY=VALUE,...] [--window-icon FILE] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--splash KEY=VALUE,...] [--window-icon FILE] [--profile trace.json] [--memory-report memory.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
                      [--capture dir [--capture-samples N] [--capture-exr half|float] [--capture-passes depth,normals,motion,id]
                       [--capture-burn-in TITLE] [--capture-fps FPS] [--capture-from FRAME]]   (ackee render)
@@ -201,6 +201,10 @@ struct Args {
     window_icon: Option<PathBuf>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
+    /// `--memory-report`: count allocations by tag without recording a trace, and write the
+    /// memory report here at the end (ADR 0161). A trace keeps every frame's scopes, which a
+    /// long run's report would otherwise count.
+    memory_report: Option<PathBuf>,
     /// Serve the profiler's stream on this localhost port (Phase 47d).
     profile_port: Option<u16>,
     /// `--live-link <port>` (Phase 100A21): files saved on the developer's machine are sent to the
@@ -458,6 +462,7 @@ fn parse_args() -> Result<Args, String> {
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
             "--profile" => args.profile = Some(value("--profile")?.into()),
+            "--memory-report" => args.memory_report = Some(value("--memory-report")?.into()),
             "--cvar" => args.cvars.push(value("--cvar")?),
             "--cvar-profile" => args.cvar_profile = Some(value("--cvar-profile")?),
             "--trace" => args.trace = Some(value("--trace")?.into()),
@@ -2077,6 +2082,16 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             match std::fs::write(&memory, snapshot.to_json()) {
                 Ok(()) => println!("wrote memory report {}", memory.display()),
                 Err(e) => eprintln!("error: cannot write {}: {e}", memory.display()),
+            }
+        });
+    }
+    if let Some(path) = args.memory_report.clone() {
+        ackee_engine::core::memory::set_enabled(true);
+        app.add_shutdown_system(move |world| {
+            let snapshot = ackee_engine::memory_report::capture(world);
+            match std::fs::write(&path, snapshot.to_json()) {
+                Ok(()) => println!("wrote memory report {}", path.display()),
+                Err(e) => eprintln!("error: cannot write {}: {e}", path.display()),
             }
         });
     }

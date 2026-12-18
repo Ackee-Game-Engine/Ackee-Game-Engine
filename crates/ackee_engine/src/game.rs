@@ -396,6 +396,8 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         Stage::PostUpdate,
         system(|world: &mut World| {
             attach_opacity_micromaps(world);
+            // After the micromaps, which read the models spawned this frame.
+            trim_model_cache(world);
         })
         .label(OPACITY_MICROMAPS)
         .resource_mut::<Renderer>(),
@@ -4893,6 +4895,10 @@ struct RenderAssetCache {
     /// group, however many models and levels of detail name it, and not kept once the GPU has
     /// it -- and the model's own image at that index is an empty placeholder.
     image_files: HashMap<PathBuf, Vec<Option<PathBuf>>>,
+    /// The frame each model in `models` was last asked for ([`trim_model_cache`]), and the
+    /// frames counted so far. A model a preload decoded is [`u64::MAX`] until a spawn asks.
+    model_used: HashMap<PathBuf, u64>,
+    model_frame: u64,
     /// Material textures a preload decoded (Phase 32b) and no material has uploaded yet, by
     /// file, the colour space their slot reads them in and whether they were decoded for the
     /// Downlevel tier. Taken by the first material that wants one; dropped with the preload.
@@ -5405,7 +5411,12 @@ pub fn reload_changed_render_assets(world: &mut World) {
                 }
             }
         }
-        if cache.models.contains_key(&path) {
+        // A model the cache let go of ([`trim_model_cache`]) whose meshes are still drawn is
+        // reloaded as one it kept.
+        if cache.models.contains_key(&path)
+            || cache.model_meshes.contains_key(&path)
+            || cache.primitive_meshes.contains_key(&path)
+        {
             match ackee_asset::load_gltf_deferred(&path) {
                 Ok((model, files)) if !model.primitives.is_empty() => {
                     // Every primitive that was uploaded, in the model's order. A file spawned
@@ -7788,6 +7799,10 @@ pub fn mesh_source(path: &Path) -> std::path::PathBuf {
 }
 
 fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
+    let frame = cache.model_frame;
+    if let Some(used) = cache.model_used.get_mut(path) {
+        *used = frame;
+    }
     if !cache.models.contains_key(path) {
         // A spline that lays a mesh (a road, Phase 51c) is a model too: built from the curve
         // when it is first asked for, cooked or loose alike.
@@ -7836,6 +7851,7 @@ fn store_model(
                     cache.image_files.remove(path);
                 }
                 cache.models.insert(path.to_owned(), model);
+                cache.model_used.insert(path.to_owned(), cache.model_frame);
                 true
             }
             Ok(_) => {
@@ -7892,7 +7908,51 @@ pub(crate) fn store_preloaded_model(
     if cache.models.contains_key(path) {
         return true;
     }
-    store_model(cache, path, decoded)
+    let stored = store_model(cache, path, decoded);
+    // Kept until a spawn asks for it, however long that is: what the preload is for.
+    if stored {
+        cache.model_used.insert(path.to_owned(), u64::MAX);
+    }
+    stored
+}
+
+/// How many frames an imported model stays in the render asset cache after anything last
+/// asked for it: a minute at 60 Hz.
+pub const MODEL_IDLE_FRAMES: u64 = 3600;
+/// How often [`trim_model_cache`] looks, in frames.
+pub const MODEL_TRIM_EVERY: u64 = 600;
+
+/// Lets go of the imported models nothing has asked for in [`MODEL_IDLE_FRAMES`] frames
+/// (ADR 0161). Every spawn of a model asks for it, so a model stays while its kind keeps
+/// arriving; one whose entities came and went is let go, and imported again (from a pack, a
+/// few milliseconds) if it comes back. Its GPU meshes and textures are the renderer's and stay.
+/// Without it a battle whose bots respawned in new vehicles held every kind it had seen: 100 MB
+/// more over six minutes. A model a preload decoded stays until a spawn has asked for it. Runs
+/// once a frame; looks every [`MODEL_TRIM_EVERY`].
+pub fn trim_model_cache(world: &mut World) {
+    let Some(cache) = world.resource_mut::<RenderAssetCache>() else {
+        return;
+    };
+    cache.model_frame += 1;
+    let frame = cache.model_frame;
+    if frame % MODEL_TRIM_EVERY != 0 {
+        return;
+    }
+    let idle: Vec<PathBuf> = cache
+        .models
+        .keys()
+        .filter(|path| {
+            cache.model_used.get(*path).is_none_or(|&used| {
+                used != u64::MAX && frame.saturating_sub(used) > MODEL_IDLE_FRAMES
+            })
+        })
+        .cloned()
+        .collect();
+    for path in idle {
+        cache.models.remove(&path);
+        cache.image_files.remove(&path);
+        cache.model_used.remove(&path);
+    }
 }
 
 /// The material textures a model's images in files of their own become (ADR 0161), in the

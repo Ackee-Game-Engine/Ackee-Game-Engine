@@ -166,8 +166,10 @@ The Profiler's **Memory** section shows where memory goes, as the game runs:
   resident, and how many evictions it took. Over budget shows in red.
 
 A run with `--profile trace.json` writes the same at its end beside the trace, as
-`trace.memory.json`, so a packaged build's memory can be read after a play session. Beside the
-tags and video memory it has:
+`trace.memory.json`, so a packaged build's memory can be read after a play session.
+`--memory-report memory.json` writes it without the trace: the trace keeps every frame's scopes,
+which a long run's report would count as growth of its own. Beside the tags and video memory it
+has:
 
 - `process`: what Windows counts against the process, from `GetProcessMemoryInfo` -- the working
   set (the pages in RAM) and the commit charge (the private memory it has committed, in RAM or

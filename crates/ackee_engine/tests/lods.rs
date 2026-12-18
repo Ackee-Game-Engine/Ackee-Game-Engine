@@ -429,3 +429,27 @@ fn models_naming_one_image_file_share_its_texture_and_keep_no_texels() {
     );
     assert_eq!(cache.model_image_bytes, 0, "the texels are the GPU's alone");
 }
+
+/// A model nothing has asked for in a minute's frames is let go of by the render asset cache,
+/// its entity still drawn by the mesh the GPU has, and imported again when it is spawned again
+/// (ADR 0161).
+#[test]
+fn an_idle_model_is_let_go_and_comes_back_when_spawned() {
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let dir = assets("idle", true);
+    let mut world = world_with(&dir, renderer);
+    let held = ackee_engine::game::render_cache_memory(&world).models;
+    assert!(held > 0);
+    let frames = ackee_engine::game::MODEL_IDLE_FRAMES + 2 * ackee_engine::game::MODEL_TRIM_EVERY;
+    for _ in 0..frames {
+        ackee_engine::game::trim_model_cache(&mut world);
+    }
+    assert_eq!(ackee_engine::game::render_cache_memory(&world).models, 0);
+    assert!(world.get::<MeshLods>(tree(&world)).is_some(), "still drawn");
+    let scene = r#"(entities: [(name: Some("Again"), mesh: Some(Gltf("models/tree.glb")))])"#;
+    let file = SceneFile::parse(scene, &dir.join("again.ron")).unwrap();
+    spawn_scene(&mut world, &file, &dir).unwrap();
+    assert_eq!(ackee_engine::game::render_cache_memory(&world).models, held);
+}

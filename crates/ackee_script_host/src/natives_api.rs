@@ -258,6 +258,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(terrain_trees());
     natives.extend(joining());
     natives.extend(thermal_view());
+    natives.extend(ui_triangles());
     natives
 }
 
@@ -8901,5 +8902,36 @@ fn thermal_view() -> Vec<Native> {
             },
         )
         .at("Rendering|Camera", &["thermal_view_set"]),
+    ]
+}
+
+// ----- Triangles in the UI (ABI 1.58, ADR 0160) -------------------------------------------------
+
+fn ui_triangles() -> Vec<Native> {
+    use crate::natives_abi151::host as host_mode;
+    vec![
+        context(
+            "ui_triangles",
+            IMPURE,
+            &[
+                ("points", TypeDesc::Array(Box::new(TypeDesc::Vec2))),
+                ("colors", TypeDesc::Array(Box::new(TypeDesc::Color))),
+            ],
+            None,
+            |host, _, args| {
+                fn list<T>(value: &PropertyValue, each: fn(&PropertyValue) -> T) -> Vec<T> {
+                    match value {
+                        PropertyValue::Array(items) => items.iter().map(each).collect(),
+                        _ => Vec::new(),
+                    }
+                }
+                let (points, colors) = (list(&args[0], v2), list(&args[1], color));
+                host_mode(host, (), |state, world| {
+                    crate::api_ui::ui_triangles(state, world, (&points, &colors))
+                });
+                Ok(None)
+            },
+        )
+        .at("UI|Draw", &["ui_triangles"]),
     ]
 }

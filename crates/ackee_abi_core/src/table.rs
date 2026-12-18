@@ -494,6 +494,22 @@ macro_rules! __abi_shim {
         }
     };
     (@munch [$default:expr] $fixed:tt [$($c:tt)*] [$($d:tt)*] [$($a:tt)*]
+        $p:ident : SlicePair < $t:ty , $u:ty , $n:ty > $(, $($rest:tt)*)?) => {
+        $crate::__abi_shim! {
+            @munch [$default] $fixed
+            [$($c)* $p: *const $t, second: *const $u, count: $n,]
+            [$($d)*
+                // SAFETY: the ABI's contract: each null, or `count` readable values.
+                let $p = unsafe {
+                    let count = $crate::count(count);
+                    ($crate::slice_in($p, count), $crate::slice_in(second, count))
+                };
+            ]
+            [$($a)* $p,]
+            $($($rest)*)?
+        }
+    };
+    (@munch [$default:expr] $fixed:tt [$($c:tt)*] [$($d:tt)*] [$($a:tt)*]
         $p:ident : SliceOut < $t:ty , $n:ty > $(, $($rest:tt)*)?) => {
         $crate::__abi_shim! {
             @munch [$default] $fixed

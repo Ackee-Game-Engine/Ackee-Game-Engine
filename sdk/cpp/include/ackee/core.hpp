@@ -6059,6 +6059,31 @@ protected:
             api().ui_quad(context().host, &at, &extent, rotation, &c, path.data(), path.size(), &u);
         }
     }
+    /// Whether the engine fills triangles in the UI (ABI 1.58).
+    [[nodiscard]] bool has_ui_triangles() const { return api().abi_minor >= ACKEE_UI_TRIANGLES_MINOR; }
+    /// Filled triangles: every three points one, each point with its own colour, blended across the
+    /// triangle. Points are UI units, cut by the clip rectangle like every other draw. The shorter
+    /// of the two lists, down to a multiple of three, is how many points are drawn. On a host older
+    /// than 1.58 nothing is drawn.
+    void ui_triangles(std::span<const Vec2> points, std::span<const Color> colors) {
+        const std::size_t count = std::min(points.size(), colors.size()) / 3 * 3;
+        if (count == 0 || !has_ui_triangles()) {
+            return;
+        }
+        std::vector<AckeeVec2> raw_points;
+        std::vector<AckeeColor> raw_colors;
+        raw_points.reserve(count);
+        raw_colors.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            raw_points.push_back(AckeeVec2{points[i].x, points[i].y});
+            raw_colors.push_back(colors[i].to_abi());
+        }
+        api().ui_triangles(context().host, raw_points.data(), raw_colors.data(), count);
+    }
+    void ui_triangles(std::initializer_list<Vec2> points, std::initializer_list<Color> colors) {
+        ui_triangles(std::span<const Vec2>(points.begin(), points.size()),
+                     std::span<const Color>(colors.begin(), colors.size()));
+    }
     /// Text with inline spans: `[color=#rrggbb]`, `[b]` (in `bold`), `[size=N]`, `[img=path]`
     /// and `[icon=Action]`; `[[` is a bracket.
     void ui_rich_text(Vec2 position, float size, std::string_view text, Color color = Color::white(),

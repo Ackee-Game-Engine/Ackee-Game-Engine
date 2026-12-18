@@ -853,6 +853,27 @@ public:
 };
 ACKEE_REGISTER(CppGunner);
 
+// Filled triangles from gameplay code (ABI 1.58), like `Sketcher` in the Rust probe. Must draw the
+// same, in the same order.
+class CppSketcher : public ackee::Component {
+    ACKEE_COMPONENT(CppSketcher)
+public:
+    ACKEE_PROPERTY(bool, has_triangles) = false;
+
+    void sketch() {
+        has_triangles = has_ui_triangles();
+        ui_triangles({ackee::Vec2{10.0f, 20.0f}, ackee::Vec2{110.0f, 20.0f}, ackee::Vec2{10.0f, 120.0f},
+                      ackee::Vec2{500.0f, 500.0f}},
+                     {ackee::Color::rgb(1.0f, 0.0f, 0.0f), ackee::Color::rgb(0.0f, 1.0f, 0.0f),
+                      ackee::Color::rgba(0.0f, 0.0f, 1.0f, 0.5f), ackee::Color::white()});
+        ui_triangles({ackee::Vec2{0.0f, 0.0f}, ackee::Vec2{1.0f, 0.0f}, ackee::Vec2{0.0f, 1.0f}},
+                     {ackee::Color::white(), ackee::Color::white()});
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(sketch))
+};
+ACKEE_REGISTER(CppSketcher);
+
 // Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
 // give the same report as it does on the same mesh, in the same order.
 class CppNavigator : public ackee::Component {

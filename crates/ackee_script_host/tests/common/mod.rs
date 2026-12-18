@@ -23,6 +23,7 @@ mod reactivity;
 mod render_extras;
 mod scoper;
 mod shopper;
+mod sketcher;
 mod synth;
 mod timekeeper;
 mod two_d;
@@ -76,6 +77,8 @@ pub use render_extras::check_render_extras;
 pub use scoper::{check_scoper, scope_world};
 #[allow(unused_imports)]
 pub use shopper::check_shopper;
+#[allow(unused_imports)]
+pub use sketcher::check_sketcher;
 #[allow(unused_imports)]
 pub use synth::check_synth;
 #[allow(unused_imports)]

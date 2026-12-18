@@ -114,6 +114,24 @@ pub(crate) fn ui_quad(
     });
 }
 
+/// Filled triangles (ABI 1.58, ADR 0160): every three vertices one, as far as both lists go.
+pub(crate) fn ui_triangles(
+    state: &mut HostState,
+    world: &mut World,
+    (points, colors): (&[AckeeVec2], &[AckeeColor]),
+) {
+    let count = points.len().min(colors.len()) / 3 * 3;
+    if count == 0 {
+        return;
+    }
+    let points: Vec<[f32; 2]> = points[..count].iter().copied().map(vec2).collect();
+    let colors: Vec<[f32; 4]> = colors[..count]
+        .iter()
+        .map(|c| [c.r, c.g, c.b, c.a])
+        .collect();
+    draw(state, world, |c| c.triangles(&points, &colors));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ui_rich_text(
     state: &mut HostState,

@@ -103,6 +103,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Scribe",
             "probe_rust.Shipper",
             "probe_rust.Shopper",
+            "probe_rust.Sketcher",
             "probe_rust.Skywatcher",
             "probe_rust.Sparker",
             "probe_rust.Stall",
@@ -549,6 +550,17 @@ fn a_thermal_view_from_gameplay_code() {
     if common::scope_world(&mut world) {
         common::check_gunner(&mut host, &mut world, "probe_rust.Gunner", true);
     }
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.58 from gameplay code: filled triangles on the screen's canvas (ADR 0160).
+#[test]
+fn triangles_in_the_ui_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_sketcher(&mut host, &mut world, "probe_rust.Sketcher");
     host.unload_all(&mut world);
 }
 
@@ -1425,6 +1437,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Scribe",
             "probe_rust.Shipper",
             "probe_rust.Shopper",
+            "probe_rust.Sketcher",
             "probe_rust.Skywatcher",
             "probe_rust.Sparker",
             "probe_rust.Stall",

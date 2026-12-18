@@ -174,6 +174,13 @@ pub enum UiCommand {
         path: Option<String>,
         uv_rect: [f32; 4],
     },
+    /// Filled triangles (ABI 1.58): every three points one triangle, each point its own colour,
+    /// blended across the triangle. `colors` is as long as `points`, whose length is a multiple
+    /// of three.
+    Triangles {
+        points: Vec<[f32; 2]>,
+        colors: Vec<[f32; 4]>,
+    },
 }
 
 impl UiCommand {
@@ -495,6 +502,20 @@ impl UiCanvas {
         });
     }
 
+    /// Filled triangles, every three points one, each point with its own colour. The shorter
+    /// list's length, down to a multiple of three, is how many points are drawn; none draws
+    /// nothing.
+    pub fn triangles(&mut self, points: &[[f32; 2]], colors: &[[f32; 4]]) {
+        let count = points.len().min(colors.len()) / 3 * 3;
+        if count == 0 {
+            return;
+        }
+        self.commands.push(UiCommand::Triangles {
+            points: points[..count].to_vec(),
+            colors: colors[..count].to_vec(),
+        });
+    }
+
     /// The UI scale in force: [`UiCanvas::ui_scale`], or one.
     pub fn scale(&self) -> f32 {
         if self.ui_scale > 0.0 {
@@ -575,5 +596,23 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn triangles_keep_whole_triangles_of_the_shorter_list() {
+        let mut canvas = UiCanvas::default();
+        let points = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [5.0, 5.0], [6.0, 6.0]];
+        let colors = [[1.0, 0.0, 0.0, 1.0]; 7];
+        canvas.triangles(&points, &colors);
+        assert_eq!(
+            canvas.commands,
+            vec![UiCommand::Triangles {
+                points: points[..3].to_vec(),
+                colors: colors[..3].to_vec(),
+            }]
+        );
+        // Fewer colours than a triangle needs: nothing at all.
+        canvas.triangles(&points, &colors[..2]);
+        assert_eq!(canvas.commands.len(), 1);
     }
 }

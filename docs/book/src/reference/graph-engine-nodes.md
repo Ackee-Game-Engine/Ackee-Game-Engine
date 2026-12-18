@@ -1094,6 +1094,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.ui_radial_gradient` | `rect`: vec4, `inner`: color, `outer`: color |  | `ui_radial_gradient` |
 | `native.ui_rich_text` | `position`: vec2, `size`: f32, `color`: color, `align`: u32, `text`: string |  | `ui_rich_text` |
 | `native.ui_rounded_rect` | `rect`: vec4, `radius`: f32, `color`: color |  | `ui_rounded_rect` |
+| `native.ui_triangles` | `points`: array<vec2>, `colors`: array<color> |  | `ui_triangles` |
 
 ## UI / Layouts
 

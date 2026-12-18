@@ -94,6 +94,7 @@ pub fn check_ui(host: &mut ScriptHost, world: &mut World, type_name: &str) {
             UiCommand::RadialGradient { .. } => "radial",
             UiCommand::NineSlice { .. } => "nine",
             UiCommand::Quad { .. } => "quad",
+            UiCommand::Triangles { .. } => "triangles",
             UiCommand::RichText { .. } => "rich",
             _ => "other",
         })

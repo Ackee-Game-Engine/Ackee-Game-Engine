@@ -1081,4 +1081,6 @@ ackee_abi_core::abi_table! {
         crate::api_joining::net_token_issue;
     thermal_view_set(view: OptIn<AckeeThermalView>) -> bool = false; host =>
         crate::api_thermal::thermal_view_set;
+    ui_triangles(vertices: SlicePair<AckeeVec2, AckeeColor, usize>); host =>
+        crate::api_ui::ui_triangles;
 }

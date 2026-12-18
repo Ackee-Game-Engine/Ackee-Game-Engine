@@ -100,6 +100,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppScribe",
             "probe_cpp20.CppShipper",
             "probe_cpp20.CppShopper",
+            "probe_cpp20.CppSketcher",
             "probe_cpp20.CppSkywatcher",
             "probe_cpp20.CppSparker",
             "probe_cpp20.CppStall",
@@ -180,6 +181,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppScribe",
             "probe_cpp23.CppShipper",
             "probe_cpp23.CppShopper",
+            "probe_cpp23.CppSketcher",
             "probe_cpp23.CppSkywatcher",
             "probe_cpp23.CppSparker",
             "probe_cpp23.CppStall",
@@ -502,6 +504,20 @@ fn cpp_a_thermal_view_from_gameplay_code() {
         if common::scope_world(&mut world) {
             common::check_gunner(&mut host, &mut world, &type_name, true);
         }
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.58: filled triangles from C++ gameplay code, through the check the Rust probe runs.
+#[test]
+fn cpp_triangles_in_the_ui_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_sketcher(&mut host, &mut world, &format!("{target}.CppSketcher"));
         host.unload_all(&mut world);
     }
 }

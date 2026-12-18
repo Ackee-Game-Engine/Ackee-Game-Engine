@@ -54,6 +54,10 @@ the Apple half of Phase 100 (100A) record it.
   default as it was, so vehicles kilometres off stand on the ground rather than in it.
 - `shore_foam` in a `*.water.ron` file sets how far the foam along a body's edge reaches, 0.6 m
   by default as it was; a narrower line is broken up by noise, for calm rivers.
+- Triangles in the UI (ABI 1.58, [ADR 0160](docs/adr/0160-triangles-in-the-ui.md)):
+  `ui_triangles` fills triangles from a list of points and a colour at each, blended across
+  each triangle, clipped and drawn on world canvases like every other UI draw. In Rust, C++ and
+  graphs.
 - A thermal sight (ABI 1.57, [ADR 0159](docs/adr/0159-a-thermal-view.md)): `set_thermal_view`
   draws the frame by how warm things are, white or black hot, with a gain, noise and a sensor's
   resolution. An entity's `Heat` glows in it, fog and smoke are seen through, and emitters have

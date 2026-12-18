@@ -1708,6 +1708,10 @@ struct ThermalProbe : ackee::Component {
     using ackee::Component::has_thermal_view;
     using ackee::Component::set_thermal_view;
 };
+struct TrianglesProbe : ackee::Component {
+    using ackee::Component::has_ui_triangles;
+    using ackee::Component::ui_triangles;
+};
 struct JoinProbe : ackee::Component {
     using ackee::Component::has_net_join;
     using ackee::Component::net_connect;
@@ -4716,6 +4720,22 @@ bool fake_thermal_view_set(void*, const AckeeThermalView* view) {
     return true;
 }
 
+// A host that keeps the triangles it was given, as the canvas does.
+struct FakeTriangles {
+    std::vector<AckeeVec2> points;
+    std::vector<AckeeColor> colors;
+    int calls = 0;
+};
+FakeTriangles g_triangles;
+void fake_ui_triangles(void*, const AckeeVec2* points, const AckeeColor* colors, std::size_t count) {
+    ++g_triangles.calls;
+    if (points == nullptr || colors == nullptr) {
+        return;
+    }
+    g_triangles.points.assign(points, points + count);
+    g_triangles.colors.assign(colors, colors + count);
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -5345,6 +5365,7 @@ const AckeeApi g_api{
     fake_net_state,
     fake_net_token_issue,
     fake_thermal_view_set,
+    fake_ui_triangles,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -8600,6 +8621,37 @@ int main() {
                   !probe.set_thermal_view(std::nullopt),
               "an older host has none");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.58: triangles in the UI.
+    {
+        TrianglesProbe probe;
+        AckeeContext probe_ctx{&g_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &probe_ctx);
+        const ackee::Color red{1.0f, 0.0f, 0.0f, 1.0f};
+        const ackee::Color green{0.0f, 1.0f, 0.0f, 1.0f};
+        const ackee::Color blue{0.0f, 0.0f, 1.0f, 0.5f};
+        check(probe.has_ui_triangles(), "a 1.58 host fills triangles");
+        probe.ui_triangles({{10.0f, 20.0f}, {30.0f, 20.0f}, {10.0f, 40.0f}, {50.0f, 50.0f}},
+                           {red, green, blue, red, green});
+        check(g_triangles.calls == 1 && g_triangles.points.size() == 3 && g_triangles.colors.size() == 3 &&
+                  g_triangles.points[1].x == 30.0f && g_triangles.points[2].y == 40.0f &&
+                  g_triangles.colors[0].r == 1.0f && g_triangles.colors[1].g == 1.0f &&
+                  g_triangles.colors[2].a == 0.5f,
+              "whole triangles of the shorter list, each point with its colour");
+        probe.ui_triangles({{10.0f, 20.0f}, {30.0f, 20.0f}}, {red, green});
+        check(g_triangles.calls == 1, "less than a triangle is not sent");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_UI_TRIANGLES_MINOR - 1;
+        old_api.ui_triangles = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        probe.ui_triangles({{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f}}, {red, red, red});
+        check(!probe.has_ui_triangles() && g_triangles.calls == 1, "an older host draws none");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        g_triangles = FakeTriangles{};
     }
 
     // ABI 1.57: joining, hosting and leaving.

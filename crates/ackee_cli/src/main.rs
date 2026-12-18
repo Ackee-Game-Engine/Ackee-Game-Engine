@@ -96,6 +96,7 @@ USAGE:
     ackee run [project-dir] [--frames N] [--screenshot out.png] [--simulate]
               [--no-hot-reload] [--mute]
               [--release]                                    (a release module, no hot reload)
+              [--pack]                     (cook what changed, then play from the pack)
               [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
               [--replay input.ron] [--record input.ron] [--report report.json]
               [--profile trace.json] [--listen addr:port | --connect host:port]
@@ -737,6 +738,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--release",
             "--simulate",
             "--insecure",
+            "--pack",
         ],
         &[
             "--frames",
@@ -777,6 +779,24 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if parsed.has("--server") {
         return run_server(&project, module.as_deref(), &parsed);
     }
+    // From the pack, as the packaged game reads its assets (ADR 0161): what changed is cooked
+    // first, which is a few seconds when nothing did.
+    let pack = match parsed.has("--pack") {
+        true => {
+            let out = package::default_dist(&project).join(package::pack_file_name(&project));
+            let started = std::time::Instant::now();
+            let report = package::cook(&project, &out)?;
+            println!(
+                "cooked {} in {:.1} s ({} cooked, {} from the cache)",
+                out.display(),
+                started.elapsed().as_secs_f64(),
+                report.cache.misses,
+                report.cache.hits
+            );
+            Some(out)
+        }
+        false => None,
+    };
 
     let player = paths::player_executable()?;
     let mut command = std::process::Command::new(&player);
@@ -876,11 +896,27 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if parsed.has("--insecure") {
         command.arg("--insecure");
     }
-    if let Some(game) = &project.manifest.game {
-        command.arg("--scene").arg(project.dir.join(&game.scene));
-        if let Some(input) = &game.input {
-            command.arg("--input").arg(project.dir.join(input));
+    match (&project.manifest.game, &pack) {
+        (Some(game), None) => {
+            command.arg("--scene").arg(project.dir.join(&game.scene));
+            if let Some(input) = &game.input {
+                command.arg("--input").arg(project.dir.join(input));
+            }
         }
+        // The pack holds the scene's directory, so the scene and input are named inside it,
+        // and the saves stay where a loose run keeps them.
+        (Some(game), Some(pack)) => {
+            let scene = project.dir.join(&game.scene);
+            let assets = scene.parent().map(Path::to_owned).unwrap_or_default();
+            let inside = |file: &Path| file.strip_prefix(&assets).unwrap_or(file).to_owned();
+            command.arg("--pack").arg(pack);
+            command.arg("--scene").arg(inside(&scene));
+            if let Some(input) = &game.input {
+                command.arg("--input").arg(inside(&project.dir.join(input)));
+            }
+            command.arg("--save-dir").arg(assets.join("saves"));
+        }
+        (None, _) => {}
     }
     for component in project
         .manifest

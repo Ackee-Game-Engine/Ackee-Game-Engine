@@ -282,6 +282,9 @@ the Apple half of Phase 100 (100A) record it.
   model's triangles without its images.
 - A loose texture that streams under a texture budget reads itself again for its levels instead
   of keeping them in RAM (ADR 0161).
+- The render asset cache lets go of a model nothing has asked for in 3,600 frames, rather than
+  keeping every model a scene ever spawned until the scene changes; it is imported again if
+  spawned again. `ackee_player --memory-report <file>` writes the memory report without a trace.
 - `ackee cook` writes the pack as it goes, a batch of files at a time, and cooks an image file a
   model names once for every model naming it: a 3.4 GB project that needed more than 43 GB to
   cook needs a few. An image file only glTFs name is left out of the pack ("cooked into the

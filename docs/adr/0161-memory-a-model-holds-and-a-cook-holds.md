@@ -100,17 +100,34 @@ buffer, grown to the next power of two, and the GPU allocator's 128-256 MiB bloc
 of them empty. A region of the arena now grows by half again what it needs, and the allocator
 takes blocks of 32 to 128 MiB of video memory (`wgpu::MemoryHints::Manual`).
 
+### Models nothing asks for are let go
+
+The render asset cache kept every model it imported until the scene changed. Without their
+images that is a few hundred kilobytes a model, but a battle whose bots respawn in vehicles not
+seen before meets more kinds as it goes, and War-Sim's grew by 100 MB between its second and
+sixth minute. A model is now let go once nothing has asked for it in 3,600 frames
+(`trim_model_cache`, once a frame, looking every 600); a spawn asks for every model it uses, so
+a kind that keeps arriving stays. Its GPU meshes and textures stay with the renderer, and hot
+reload reloads a model whose meshes are drawn whether the cache still holds it or not. A model a
+preload decoded stays until a spawn has asked for it. Frames rather than time, so a fixed-step
+run lets go of the same models on the same frames.
+
 ### The memory report says what the process and the caches hold
 
 `trace.memory.json` gains `process` (working set and commit charge, now and at their peaks, from
 `GetProcessMemoryInfo` on Windows), `cache` (the render asset cache's models, their mesh and image
 bytes, and what preloads decoded) and `streaming.cpu_bytes` (what streamed textures keep on the
-CPU). A run can be measured from its own report.
+CPU). A run can be measured from its own report. `ackee_player --memory-report <file>` writes the
+report without recording a trace, whose frames are a long run's largest growth otherwise.
 
 ## Consequences
 
-- War-Sim's battle, loose: commit charge 5.2 GB at its peak, live heap 0.55 GB, where it was
-  48 GB and failing. The cook holds a batch: see `docs/perf.md` for the numbers.
+- War-Sim's 24-vehicle battle on an RTX 4070, peak commit charge: 48 GB and an allocation
+  failure before; 4.6 GB loose and 4.3 GB from its pack after, of which the tagged heap is
+  0.56 GB and most of the rest is the GPU's own memory, which Windows charges to the process
+  too. Its hangar: 4.5 GB before, 2.3 GB loose and 1.5 GB from the pack. Its cook: failed past
+  43 GB before; 2.4 GB at its peak and nine minutes on the GPU after, for an 8.4 GB pack and a
+  12 GB derived-data cache.
 - A model's image that is a file of its own is now under its texture group and settings file at
   load, as it always was in a pack. One that would not decode used to fail the model's import;
   now the model loads and that texture is missing, logged.

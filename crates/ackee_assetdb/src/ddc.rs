@@ -105,6 +105,11 @@ impl DerivedDataCache {
         Some((payload, true))
     }
 
+    /// Whether the local directory has an entry for `key`, without reading it.
+    pub fn contains(&self, key: &CacheKey) -> bool {
+        Self::file(&self.local, key).is_file()
+    }
+
     /// Stores an entry locally and in the shared directory. A write that fails (a full disk, a
     /// share that went away) is not the cook's failure: the cook has its result already.
     pub fn put(&self, key: &CacheKey, payload: &[u8]) {

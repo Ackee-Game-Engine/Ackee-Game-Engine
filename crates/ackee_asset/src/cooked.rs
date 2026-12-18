@@ -453,6 +453,20 @@ pub fn cook_model_textures_on(
     verify: bool,
 ) -> Result<(), String> {
     let target = target.into();
+    let usages = model_image_usages(model);
+    for (image, usage) in model.images.iter_mut().zip(usages) {
+        if let (TextureData::Image(source), true) = (&*image, usage.is_material()) {
+            *image =
+                TextureData::Cooked(cook_model_image_on(source, usage, target, device, verify)?);
+        }
+    }
+    Ok(())
+}
+
+/// What each of the model's images is cooked for: the union of the slots its materials sample
+/// it in (base colour and emission are colour, normals are normals, the rest data). An image
+/// no material samples has no usage, and is not cooked.
+pub fn model_image_usages(model: &ModelData) -> Vec<TextureUsage> {
     let mut usages = vec![TextureUsage::default(); model.images.len()];
     for material in &model.materials {
         let color = TextureUsage {
@@ -479,29 +493,34 @@ pub fn cook_model_textures_on(
             }
         }
     }
-    for (image, usage) in model.images.iter_mut().zip(usages) {
-        if let (TextureData::Image(source), true) = (&*image, usage.is_material()) {
-            let cooked = match device {
-                ackee_gpu_jobs::ToolDevice::Cpu if !verify => {
-                    CookedTexture::cook(source, usage, target)
-                }
-                // With the default processing an eight-bit source cooks as `cook` does.
-                _ => {
-                    CookedTexture::cook_source_on(
-                        &crate::SourceImage::from(source.clone()),
-                        usage,
-                        &crate::TextureProcessing::default(),
-                        target,
-                        device,
-                        verify,
-                    )?
-                    .0
-                }
-            };
-            *image = TextureData::Cooked(cooked);
+    usages
+}
+
+/// One of a model's images cooked for `usage`, as [`cook_model_textures_on`] cooks each: what a
+/// cook that has already cooked the same file for the same usage can use again (ADR 0161).
+pub fn cook_model_image_on(
+    source: &ImageData,
+    usage: TextureUsage,
+    target: impl Into<TextureTarget>,
+    device: ackee_gpu_jobs::ToolDevice,
+    verify: bool,
+) -> Result<CookedTexture, String> {
+    let target = target.into();
+    Ok(match device {
+        ackee_gpu_jobs::ToolDevice::Cpu if !verify => CookedTexture::cook(source, usage, target),
+        // With the default processing an eight-bit source cooks as `cook` does.
+        _ => {
+            CookedTexture::cook_source_on(
+                &crate::SourceImage::from(source.clone()),
+                usage,
+                &crate::TextureProcessing::default(),
+                target,
+                device,
+                verify,
+            )?
+            .0
         }
-    }
-    Ok(())
+    })
 }
 
 /// Splits the model's cooked images for streaming (Phase 28i): each one at least `min_size`

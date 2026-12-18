@@ -52,11 +52,12 @@ pub fn load_gltf_deferred(
 }
 
 /// The files a loose glTF keeps its images in, each image's or `None` where it is inside the
-/// file: what [`load_gltf_deferred`] would name, read from the file's JSON alone. For a cook
-/// that wants to know which images only models use.
+/// file, with what its materials use each for ([`crate::cooked::model_image_usages`]'s usage of
+/// the model [`load_gltf_deferred`] would import): read from the file's JSON alone. For a cook
+/// that wants to know which image files models use, and for what, before it imports them.
 pub fn gltf_image_files(
     path: impl AsRef<Path>,
-) -> Result<Vec<Option<std::path::PathBuf>>, AssetError> {
+) -> Result<Vec<(Option<std::path::PathBuf>, crate::TextureUsage)>, AssetError> {
     let path = path.as_ref();
     let base = path.parent().unwrap_or_else(|| Path::new("./"));
     let bytes = std::fs::read(path).map_err(|source| AssetError::Io {
@@ -68,13 +69,54 @@ pub fn gltf_image_files(
             path: path.to_owned(),
             source,
         })?;
+    let mut usages = vec![crate::TextureUsage::default(); document.images().len()];
+    let usage = |color, normal, data| crate::TextureUsage {
+        color,
+        normal,
+        data,
+        ..Default::default()
+    };
+    for material in document.materials() {
+        let pbr = material.pbr_metallic_roughness();
+        let slots = [
+            (
+                pbr.base_color_texture().map(|t| t.texture()),
+                usage(true, false, false),
+            ),
+            (
+                material.emissive_texture().map(|t| t.texture()),
+                usage(true, false, false),
+            ),
+            (
+                material.normal_texture().map(|t| t.texture()),
+                usage(false, true, false),
+            ),
+            (
+                pbr.metallic_roughness_texture().map(|t| t.texture()),
+                usage(false, false, true),
+            ),
+            (
+                material.occlusion_texture().map(|t| t.texture()),
+                usage(false, false, true),
+            ),
+        ];
+        for (texture, use_) in slots {
+            if let Some(slot) = texture.and_then(|t| usages.get_mut(t.source().index())) {
+                *slot = slot.merge(use_);
+            }
+        }
+    }
     Ok(document
         .images()
-        .map(|image| match image.source() {
-            gltf::image::Source::Uri { uri, .. } if !uri.contains(':') => {
-                Some(base.join(&*percent_decoded(uri)))
-            }
-            _ => None,
+        .zip(usages)
+        .map(|(image, usage)| {
+            let file = match image.source() {
+                gltf::image::Source::Uri { uri, .. } if !uri.contains(':') => {
+                    Some(base.join(&*percent_decoded(uri)))
+                }
+                _ => None,
+            };
+            (file, usage)
         })
         .collect())
 }

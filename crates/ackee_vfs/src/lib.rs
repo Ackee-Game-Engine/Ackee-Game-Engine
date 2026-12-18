@@ -18,7 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-pub use pack::{Pack, PackEntry, PackWriter, content_hash};
+pub use pack::{Pack, PackEntry, PackFileWriter, PackSink, PackWriter, content_hash};
 pub use reader::{ReadSeek, Reader};
 
 pub mod layers;

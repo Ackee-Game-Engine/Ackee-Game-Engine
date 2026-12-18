@@ -32,6 +32,7 @@
 //! | `StrSlice<N>` / `StrPairs<N>` | `const AckeeStr *, N` (strings or pairs) | [`Texts`] | never |
 //! | `Slice<T, N>` | `const T *, N` | `&[T]` | never (null or 0 is empty) |
 //! | `StrictSlice<T, N>` | `const T *, N` | `&[T]` | null with a count |
+//! | `SlicePair<T, U, N>` | `const T *, const U *, N` (one count for both) | `(&[T], &[U])` | never (a null one is empty) |
 //! | `SliceOut<T, N>` | `T *, N` | [`SliceOut<T>`] | never (null holds nothing) |
 //! | `SizedIn<T>` | `const T *` | `T` | null, `struct_size` below the first version's |
 //! | `SizedOut<T>` | `T *` | [`SizedOut<T>`] | as `SizedIn` |

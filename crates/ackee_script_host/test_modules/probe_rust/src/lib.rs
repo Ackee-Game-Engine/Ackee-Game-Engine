@@ -1086,6 +1086,7 @@ ackee::module!(
         Woodsman,
         Caller,
         Gunner,
+        Sketcher,
         Mixer,
         Screener,
         Steward,
@@ -1179,6 +1180,7 @@ ackee::module!(
         Woodsman,
         Caller,
         Gunner,
+        Sketcher,
         Mixer,
         Screener,
         Steward,
@@ -2426,6 +2428,45 @@ impl Gunner {
 }
 
 impl Behaviour for Gunner {}
+
+/// Filled triangles from gameplay code (ABI 1.58, ADR 0160). `CppSketcher` in the C++ probe does
+/// exactly the same, in the same order, and draws the same.
+#[derive(Component, Debug, Default)]
+pub struct Sketcher {
+    /// The engine has the call.
+    #[property]
+    has_triangles: bool,
+}
+
+#[ackee::functions]
+impl Sketcher {
+    /// One triangle, its corners red, green and half-clear blue, and a point left over; then a
+    /// list with too few colours for a triangle, which draws nothing.
+    #[function]
+    fn sketch(&mut self, ctx: &mut Context<'_>) {
+        self.has_triangles = ctx.has_ui_triangles();
+        ctx.ui_triangles(
+            &[
+                Vec2::new(10.0, 20.0),
+                Vec2::new(110.0, 20.0),
+                Vec2::new(10.0, 120.0),
+                Vec2::new(500.0, 500.0),
+            ],
+            &[
+                Color::rgb(1.0, 0.0, 0.0),
+                Color::rgb(0.0, 1.0, 0.0),
+                Color::rgba(0.0, 0.0, 1.0, 0.5),
+                Color::WHITE,
+            ],
+        );
+        ctx.ui_triangles(
+            &[Vec2::ZERO, Vec2::X, Vec2::Y],
+            &[Color::WHITE, Color::WHITE],
+        );
+    }
+}
+
+impl Behaviour for Sketcher {}
 
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.

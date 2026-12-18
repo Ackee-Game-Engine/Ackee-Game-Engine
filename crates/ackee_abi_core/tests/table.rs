@@ -161,6 +161,7 @@ struct TestApi {
     path_kind: unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32,
     lossy_len: unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> usize,
     named: unsafe extern "C" fn(*mut c_void, AckeeStr) -> i32,
+    weighted: unsafe extern "C" fn(*mut c_void, *const u32, *const f32, usize) -> f32,
 }
 
 /// The engine functions: safe Rust, no pointers.
@@ -339,6 +340,19 @@ mod engine {
         name.len() as i32
     }
 
+    pub(super) fn weighted(
+        _: &mut State,
+        _: &mut World,
+        (values, weights): (&[u32], &[f32]),
+    ) -> f32 {
+        values
+            .iter()
+            .zip(weights)
+            .map(|(&v, &w)| v as f32 * w)
+            .sum::<f32>()
+            + 1000.0 * values.len().min(weights.len()) as f32
+    }
+
     pub(super) fn explode(_: &mut State, _: &mut World) -> i32 {
         panic!("an engine function panicked")
     }
@@ -391,6 +405,7 @@ abi_table! {
     path_kind(path: OptBytes) -> i32 = -9; host => engine::path_kind;
     lossy_len(message: LossyStr) -> usize = usize::MAX; free => engine::lossy_len;
     named(name: NonNullAbiStr) -> i32 = -1; host => engine::named;
+    weighted(pairs: SlicePair<u32, f32, usize>) -> f32 = -1.0; host => engine::weighted;
 }
 
 fn text(s: &str) -> (*const c_char, usize) {
@@ -406,7 +421,7 @@ fn the_table_holds_the_header_and_every_row_in_order() {
     assert_eq!(API.abi_major, 1);
     assert_eq!(API.abi_minor, 7);
     assert_eq!(API.struct_size as usize, size_of::<TestApi>());
-    assert_eq!(ABI_CALLS.len(), 32);
+    assert_eq!(ABI_CALLS.len(), 33);
     assert_eq!(ABI_CALLS[0], "name_count");
     assert_eq!(ABI_CALLS[17], "by_hand");
 }
@@ -850,5 +865,31 @@ fn strict_slices_optional_bytes_lossy_text_and_non_null_strings() {
             length: 0,
         };
         assert_eq!((API.named)(h, null), -1, "null is not, even with length 0");
+    }
+}
+
+#[test]
+fn two_arrays_with_one_count() {
+    let mut host = Host::default();
+    let h = host_ptr(&mut host);
+    let values = [1u32, 2, 3];
+    let weights = [0.5f32, 2.0, 1.0];
+    // SAFETY: null, or live arrays with counts within them.
+    unsafe {
+        assert_eq!(
+            (API.weighted)(h, values.as_ptr(), weights.as_ptr(), 3),
+            3007.5
+        );
+        assert_eq!(
+            (API.weighted)(h, values.as_ptr(), weights.as_ptr(), 1),
+            1000.5
+        );
+        assert_eq!((API.weighted)(h, values.as_ptr(), weights.as_ptr(), 0), 0.0);
+        assert_eq!(
+            (API.weighted)(h, ptr::null(), weights.as_ptr(), 3),
+            0.0,
+            "a null array is empty"
+        );
+        assert_eq!((API.weighted)(h, values.as_ptr(), ptr::null(), 3), 0.0);
     }
 }

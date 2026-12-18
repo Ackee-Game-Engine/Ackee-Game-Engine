@@ -145,3 +145,8 @@ reason = "in-app purchases on iOS (Phase 100A25): the app's StoreKit shim hands 
 crate = "crates/ackee_upscale"
 extra = 4
 reason = "Apple MetalFX's Objective-C calls and wgpu-hal's Metal handles (src/metalfx.rs), each block with its safety comment (3); and Windows asked which drives are fixed, so the search for the DLSS SDK never waits on a network drive (src/dlss/files.rs) (1)"
+
+[[allow]]
+crate = "crates/ackee_abi_core"
+extra = 2
+reason = "ABI 1.58 (ADR 0160): the `SlicePair` kind, two arrays a module passes with one count, as `ui_triangles` takes its points and colours; one block in the generated shim (src/table.rs) and one in its test over the stand-in host (tests/table.rs)"

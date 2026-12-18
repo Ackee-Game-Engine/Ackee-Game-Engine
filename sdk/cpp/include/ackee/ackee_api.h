@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 57
+#define ACKEE_API_VERSION_MINOR 58
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -539,6 +539,10 @@
 // The first minor version with a thermal imager's picture ([`AckeeApi::thermal_view_set`], ADR
 // 0159). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 #define ACKEE_THERMAL_VIEW_MINOR 57
+
+// The first minor version with filled triangles in the UI ([`AckeeApi::ui_triangles`], ADR
+// 0160). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_UI_TRIANGLES_MINOR 58
 
 // [`AckeeApi::net_state`]: this machine is on its own.
 #define ACKEE_NET_STATE_OFFLINE 0
@@ -1872,6 +1876,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.56 laid it out, which is where the 1.57 entries begin.
 #define ACKEE_API_1_56_SIZE 4920
+
+// The size of [`AckeeApi`] as ABI 1.57 laid it out, which is where the 1.58 entries begin.
+#define ACKEE_API_1_57_SIZE 4992
 
 typedef int32_t AckeeStatus;
 
@@ -5980,6 +5987,12 @@ typedef struct {
     // false, with the lit frame, where there is no renderer (a headless run) or on the Downlevel
     // tier, which draws none. Refused in a parallel tick.
     bool (*thermal_view_set)(void *host, const AckeeThermalView *view);
+    // Fills triangles: `count` vertices, `points` and `colors` each `count` long, drawn as
+    // `count / 3` triangles (a remainder is left out). Each vertex has its own colour, blended
+    // across the triangle. Positions are UI units, as every UI draw's are; the triangles are cut
+    // by the `ui_set_clip` rectangle and drawn on the canvas in the world `ui_world_target`
+    // chose. Null arrays or a count of 0 draw nothing.
+    void (*ui_triangles)(void *host, const AckeeVec2 *points, const AckeeColor *colors, size_t count);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

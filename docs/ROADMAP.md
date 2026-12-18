@@ -189,6 +189,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.55 | — (done) | A scope's lens: the scene drawn again from the active camera at a narrower field of view, in a circle over the frame, the Full tier only (`scope_view_set`, [ADR 0154](adr/0154-a-scope-view.md)) |
 | 1.56 | — (done) | A game's own web server: Steam web tickets, HTTPS, clients' Steam ids ([ADR 0155](adr/0155-a-games-own-web-server.md)) |
 | 1.57 | — (done) | Painted trees that fall: `terrain_tree_at`, `terrain_fell_trees`, `terrain_tree_felled` ([ADR 0156](adr/0156-trees-that-fall.md)); joining, hosting and leaving from gameplay: `net_connect`, `net_disconnect`, `net_listen`, `net_state`, `net_token_issue` ([ADR 0158](adr/0158-joining-from-gameplay.md)); a thermal imager's picture: `thermal_view_set` ([ADR 0159](adr/0159-a-thermal-view.md)) |
+| 1.58 | — (done) | Triangles in the UI: `ui_triangles`, filled triangles with a colour at each corner ([ADR 0160](adr/0160-triangles-in-the-ui.md)) |
 | later | 93–117 | One step per track (shared, 2D, motion; the mobile track's came as 1.54) and one for the additions that need calls; the calls are listed under *ABI for Phases 93–117* |
 | later | 100 (was 11) | Platform queries, save-store access (the `SaveStore` of 100A7); Phase 100's mobile calls came as 1.54 |
 

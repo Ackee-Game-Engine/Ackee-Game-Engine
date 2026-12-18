@@ -190,6 +190,35 @@ radial gradient fills the ellipse inside its rectangle. A quad turns clockwise a
 centre. On an engine older than 1.40 the rounded rectangle and the gradients draw as plain
 rectangles and the rest draw nothing.
 
+## Triangles
+
+From ABI 1.58 `ui_triangles` fills any number of triangles, every three points one, with a colour
+at each point that blends across the triangle. It is for shapes the rectangles and quads cannot
+make: a vehicle's armour drawn flat from its own projection, a radar sweep, a pie of a cooldown.
+The points are UI units and the triangles are clipped and drawn on world canvases like every
+other draw.
+
+```rust
+// Rust
+let (red, amber) = (Color::rgb(0.9, 0.1, 0.1), Color::rgb(1.0, 0.7, 0.1));
+ctx.ui_triangles(
+    &[Vec2::new(100.0, 100.0), Vec2::new(220.0, 100.0), Vec2::new(100.0, 180.0)],
+    &[red, amber, amber],
+);
+```
+
+```cpp
+// C++
+const auto red = ackee::Color::rgb(0.9f, 0.1f, 0.1f);
+const auto amber = ackee::Color::rgb(1.0f, 0.7f, 0.1f);
+ui_triangles({{100.0f, 100.0f}, {220.0f, 100.0f}, {100.0f, 180.0f}}, {red, amber, amber});
+```
+
+The shorter of the two lists, down to a multiple of three, is how many points are drawn; the
+rest are left out. Either winding fills. Edges are drawn hard, with no smoothing, so triangles
+that share an edge meet without a gap or a seam. On an engine older than 1.58 nothing is drawn:
+check `has_ui_triangles` to draw something else there.
+
 ## Rich text
 
 `ui_rich_text` draws a line with inline spans:

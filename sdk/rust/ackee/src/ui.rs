@@ -1,6 +1,6 @@
 //! UI and accessibility (ABI 1.40, Phase 59): rounded rectangles, borders, gradients,
 //! nine-slices, turned quads and rich text; strings in the run's locale; captions; and canvases
-//! in the world.
+//! in the world. ABI 1.58 adds filled triangles with a colour at each corner.
 //!
 //! [`Context::text`] reads a key from the project's string tables in the run's locale
 //! (`strings/<locale>.strings.ron`), filled from named arguments; a plural entry picks its form
@@ -15,7 +15,7 @@
 //! On an engine older than 1.40, the rounded rectangle and the gradients draw as plain
 //! rectangles (the gradient in its first colour), rich text draws as plain text with its markup,
 //! the other draws draw nothing, a key answers with itself, the locale is `en`, no caption
-//! shows and there are no world canvases.
+//! shows and there are no world canvases. On one older than 1.58 triangles draw nothing.
 
 use ackee_script_api::*;
 use glam::Vec2;
@@ -137,6 +137,28 @@ impl Context<'_> {
                 &uv.raw(),
             )
         };
+    }
+
+    /// Whether the engine fills triangles in the UI (ABI 1.58).
+    pub fn has_ui_triangles(&self) -> bool {
+        self.api().abi_minor >= ACKEE_UI_TRIANGLES_MINOR
+    }
+
+    /// Filled triangles: every three points one, each point with its own colour, blended across
+    /// the triangle. Points are UI units, cut by the clip rectangle like every other draw. The
+    /// shorter of the two lists, down to a multiple of three, is how many points are drawn. On an
+    /// engine older than 1.58 nothing is drawn.
+    pub fn ui_triangles(&mut self, points: &[Vec2], colors: &[Color]) {
+        let count = points.len().min(colors.len()) / 3 * 3;
+        if count == 0 || !self.has_ui_triangles() {
+            return;
+        }
+        let points: Vec<AckeeVec2> = points[..count]
+            .iter()
+            .map(|p| AckeeVec2 { x: p.x, y: p.y })
+            .collect();
+        let colors: Vec<AckeeColor> = colors[..count].iter().map(|c| c.raw()).collect();
+        host_call!(self, ui_triangles, points.as_ptr(), colors.as_ptr(), count);
     }
 
     /// Text with inline spans: `[color=#rrggbb]…[/color]`, `[b]…[/b]` (in `bold`),

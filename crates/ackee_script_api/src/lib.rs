@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 57;
+pub const ACKEE_API_VERSION_MINOR: u32 = 58;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -464,6 +464,9 @@ pub const ACKEE_NET_JOIN_MINOR: u32 = 57;
 /// The first minor version with a thermal imager's picture ([`AckeeApi::thermal_view_set`], ADR
 /// 0159). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 pub const ACKEE_THERMAL_VIEW_MINOR: u32 = 57;
+/// The first minor version with filled triangles in the UI ([`AckeeApi::ui_triangles`], ADR
+/// 0160). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+pub const ACKEE_UI_TRIANGLES_MINOR: u32 = 58;
 /// [`AckeeApi::net_state`]: this machine is on its own.
 pub const ACKEE_NET_STATE_OFFLINE: u32 = 0;
 /// Looking a server up, reaching it, or waiting for its welcome.
@@ -6310,6 +6313,19 @@ pub struct AckeeApi {
     /// tier, which draws none. Refused in a parallel tick.
     pub thermal_view_set:
         unsafe extern "C" fn(host: *mut c_void, view: *const AckeeThermalView) -> bool,
+
+    // ----- ABI 1.58: triangles in the UI (ADR 0160). `ACKEE_UI_TRIANGLES_MINOR`. -------------
+    /// Fills triangles: `count` vertices, `points` and `colors` each `count` long, drawn as
+    /// `count / 3` triangles (a remainder is left out). Each vertex has its own colour, blended
+    /// across the triangle. Positions are UI units, as every UI draw's are; the triangles are cut
+    /// by the `ui_set_clip` rectangle and drawn on the canvas in the world `ui_world_target`
+    /// chose. Null arrays or a count of 0 draw nothing.
+    pub ui_triangles: unsafe extern "C" fn(
+        host: *mut c_void,
+        points: *const AckeeVec2,
+        colors: *const AckeeColor,
+        count: usize,
+    ),
 }
 
 /// A thermal imager's picture ([`AckeeApi::thermal_view_set`], ABI 1.57).
@@ -7691,7 +7707,10 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, net_connect) == ACKEE_API_1_56_SIZE + 3 * 8);
     // And a thermal imager's picture (ADR 0159), `thermal_view_set`.
     assert!(std::mem::offset_of!(AckeeApi, thermal_view_set) == ACKEE_API_1_56_SIZE + 8 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_56_SIZE + 9 * 8);
+    assert!(ACKEE_API_1_57_SIZE == ACKEE_API_1_56_SIZE + 9 * 8);
+    // ABI 1.58: triangles in the UI (ADR 0160), `ui_triangles`.
+    assert!(std::mem::offset_of!(AckeeApi, ui_triangles) == ACKEE_API_1_57_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_57_SIZE + 8);
     assert!(size_of::<AckeeThermalView>() == 16);
     assert!(size_of::<AckeeTerrainTree>() == 52);
     assert!(std::mem::offset_of!(AckeeTerrainTree, position) == 24);
@@ -7934,6 +7953,10 @@ pub const ACKEE_API_1_55_SIZE: usize = 4856;
 /// The size of [`AckeeApi`] as ABI 1.56 laid it out, which is where the 1.57 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_56_SIZE: usize = 4920;
+
+/// The size of [`AckeeApi`] as ABI 1.57 laid it out, which is where the 1.58 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_57_SIZE: usize = 4992;
 
 #[cfg(test)]
 mod tests {

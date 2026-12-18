@@ -665,6 +665,21 @@ impl UiBuilder<'_> {
                     .collect();
                     push_polygon(&mut mesh, (w, h), clip, texture, points);
                 }
+                UiCommand::Triangles { points, colors } => {
+                    for (corners, tints) in points
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(colors.as_chunks::<3>().0)
+                    {
+                        let points = corners
+                            .iter()
+                            .zip(tints)
+                            .map(|(p, c)| (p.map(|v| v * scale), [solid[0], solid[1]], *c))
+                            .collect();
+                        push_polygon(&mut mesh, (w, h), clip, UiTexture::Atlas(0), points);
+                    }
+                }
                 UiCommand::TextBox {
                     position,
                     size,
@@ -2552,6 +2567,82 @@ mod tests {
             .map(|v| v.color[0])
             .fold(0.0f32, f32::max);
         assert!((cut - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn triangles_cover_their_area_are_cut_by_a_clip_and_carry_their_colours() {
+        let fonts = UiFonts::default();
+        let mut atlas = GlyphAtlas::default();
+        let (red, green, blue) = (
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+        );
+        // Two triangles, one wound each way: 100 x 100 / 2 and 50 x 40 / 2.
+        let mut canvas = UiCanvas::default();
+        canvas.triangles(
+            &[
+                [100.0, 100.0],
+                [200.0, 100.0],
+                [100.0, 200.0],
+                [300.0, 300.0],
+                [300.0, 340.0],
+                [350.0, 300.0],
+            ],
+            &[red, green, blue, blue, blue, blue],
+        );
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        assert_eq!(mesh.vertices.len(), 6);
+        assert!(
+            (area(&mesh) - (5000.0 + 1000.0)).abs() < 0.5,
+            "{}",
+            area(&mesh)
+        );
+        assert_eq!(mesh.batches, vec![(UiTexture::Atlas(0), 0..6)], "one batch");
+        // Each colour reaches its own vertex.
+        let near = |v: &UiVertex, [x, y]: [f32; 2]| {
+            let [px, py] = pixels(v);
+            (px - x).abs() < 1e-3 && (py - y).abs() < 1e-3
+        };
+        assert!(near(&mesh.vertices[0], [100.0, 100.0]));
+        assert_eq!(mesh.vertices[0].color, red);
+        assert!(near(&mesh.vertices[1], [200.0, 100.0]));
+        assert_eq!(mesh.vertices[1].color, green);
+        assert_eq!(mesh.vertices[2].color, blue);
+        // A clip down the middle of the first keeps its left part, the colours following the
+        // cut: the right edge's points are half red and half green, or half green and blue.
+        let mut canvas = UiCanvas::default();
+        canvas.set_clip(Some([0.0, 0.0, 150.0, 720.0]));
+        canvas.triangles(
+            &[[100.0, 100.0], [200.0, 100.0], [100.0, 200.0]],
+            &[red, green, blue],
+        );
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        let expected = 5000.0 - 50.0 * 50.0 / 2.0;
+        assert!((area(&mesh) - expected).abs() < 0.5, "{}", area(&mesh));
+        for v in &mesh.vertices {
+            let [x, _] = pixels(v);
+            assert!(x <= 150.01, "outside the clip: {x}");
+            if (x - 150.0).abs() < 1e-3 {
+                let mixed = [[0.5, 0.5, 0.0, 1.0], [0.0, 0.5, 0.5, 1.0]];
+                assert!(
+                    mixed
+                        .iter()
+                        .any(|m| m.iter().zip(&v.color).all(|(a, b)| (a - b).abs() < 1e-4)),
+                    "{:?}",
+                    v.color
+                );
+            }
+        }
+        // The UI scale scales them as it does every draw.
+        let mut canvas = UiCanvas {
+            ui_scale: 2.0,
+            ..Default::default()
+        };
+        canvas.triangles(&[[10.0, 10.0], [60.0, 10.0], [10.0, 60.0]], &[red; 3]);
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        assert!(near(&mesh.vertices[1], [120.0, 20.0]));
+        assert!((area(&mesh) - 5000.0).abs() < 0.5);
     }
 
     #[test]

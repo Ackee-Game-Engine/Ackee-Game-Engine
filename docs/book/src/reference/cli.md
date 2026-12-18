@@ -547,7 +547,8 @@ installs and changes nothing. Each check is ok, a warning or missing:
 | `cmake` | CMake 3.28 or newer, which builds C++ projects | missing |
 | `player`, `editor` | `ackee_player` and `ackee_editor` beside `ackee`, the same version as it | missing |
 | `launcher` | `ackee_launcher` beside `ackee`, the same version as it | warning |
-| `dxc`, `agility`, `dlss` | On Windows: the optional libraries, each with what a game loses without it | warning |
+| `dxc`, `agility` | On Windows: the optional libraries, each with what a game loses without it | warning |
+| `dlss` | On Windows: whether DLSS is set up, and if not, whether [NVIDIA's DLSS SDK is on this computer](../upscaling.md#setting-up-dlss), with the command that sets it up | warning |
 | `steam` | The Steam shim and Valve's library | warning |
 | `gpu` | The adapter, backend and driver the engine would draw with; a software renderer is a warning | warning |
 | `disk` | Free space where builds go (`CARGO_TARGET_DIR`, or `target` in the checkout); under 60 GB is a warning | warning |

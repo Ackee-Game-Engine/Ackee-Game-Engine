@@ -16,6 +16,10 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Added
 
+- `ackee doctor` and the editor's Upscaling card find NVIDIA's DLSS SDK on your computer without
+  `DLSS_SDK` being set, and the doctor gives the command that sets it up, with your folders in it.
+  Both now say when a file is missing (`nvngx_dlss.dll`, or a shim built without the SDK) where
+  they said DLSS was there. Only these tools look; a game never searches a player's computer.
 - macOS (Phase 100A1): the player and the editor have a Mac application menu (About, Hide,
   Quit, Minimize, full screen), and the editor's menus and hints name shortcuts as a Mac does
   ("Cmd+Shift+S"); preferences still store "Ctrl+", so they move between machines unchanged.

@@ -196,7 +196,23 @@ DLSS is optional, and nothing in Ackee needs it: without it, `Dlss` draws with F
 
 NVIDIA's libraries are not in the repository and are not downloaded by the build. You need
 [NVIDIA's DLSS SDK](https://github.com/NVIDIA/DLSS) on disk (with its Git LFS files pulled),
-and three steps:
+and three steps.
+
+**`ackee doctor` finds what you already have.** It says whether DLSS is set up, and when it is not
+it looks for the SDK on your computer, whether or not `DLSS_SDK` is set, and prints steps 1 and 2
+below as one command with your folders filled in:
+
+```
+warning  NVIDIA DLSS        NVIDIA's DLSS SDK is at D:\sdks\dlss, not set up for Ackee yet: games upscale with FSR, which every GPU runs
+                            fix: in PowerShell, in the engine's checkout: $env:DLSS_SDK = 'D:\sdks\dlss'; cargo build -p ackee_ngx; pwsh scripts/fetch-dlss.ps1 -Destination 'D:\ackee\target\debug'
+```
+
+It looks in folders with "dlss" in their name: beside and above the engine, in your Downloads,
+Documents, Desktop and home folders, in Program Files and at the top of each fixed drive, and one
+level inside folders there that are named for SDKs or code (`sdks`, `dev`, `repos` and the like).
+Anywhere else, set `DLSS_SDK`. The editor's Upscaling card says the same under *This machine*. Only
+these tools look: a game never searches a player's computer, and DLSS is still loaded only from
+beside the executable or `ACKEE_DLSS_DIR`, never from a folder the search found.
 
 **1. Build the shim.** `ackee_ngx.dll` is Ackee's small C++ layer over NVIDIA's NGX. Point
 `DLSS_SDK` at the SDK and build it; without `DLSS_SDK` the crate builds a stub that reports no

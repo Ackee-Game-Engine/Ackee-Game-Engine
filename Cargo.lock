@@ -279,6 +279,7 @@ dependencies = [
  "ackee_launcher_core",
  "ackee_mcp",
  "ackee_project",
+ "ackee_upscale",
  "exr",
  "image",
  "pollster",

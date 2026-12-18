@@ -26,6 +26,8 @@ ackee_mcp.workspace = true
 ackee_project.workspace = true
 ackee_launcher_core.workspace = true
 ackee_gpu_jobs.workspace = true
+# `ackee doctor` asks which of DLSS's files are on the machine.
+ackee_upscale.workspace = true
 serde = { version = "1.0", features = ["derive"] }
 serde_json.workspace = true
 # `ackee doctor` asks wgpu which adapter the engine would choose.

@@ -90,6 +90,35 @@ pub fn started() -> bool {
     imp::started()
 }
 
+/// Runs `body` with every parallel helper it calls on this thread -- [`par_map`],
+/// [`par_chunks`], [`scope`], [`join`], [`install`] -- doing its work inline, one piece after
+/// another, rather than on the pool. The results are the same, as they are at any thread count.
+///
+/// For work done while holding a lock that other pool tasks take: a worker that waits for the
+/// pool inside it runs other queued tasks meanwhile, and one of them taking the same lock on the
+/// same thread would wait on itself (the GPU tool jobs' shared device, ADR 0161).
+pub fn inline<R>(body: impl FnOnce() -> R) -> R {
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            INLINE.with(|depth| depth.set(depth.get() - 1));
+        }
+    }
+    INLINE.with(|depth| depth.set(depth.get() + 1));
+    let _leave = Leave;
+    body()
+}
+
+thread_local! {
+    /// How many [`inline`] calls this thread is inside.
+    static INLINE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether this thread is inside [`inline`].
+fn inlined() -> bool {
+    INLINE.with(|depth| depth.get() > 0)
+}
+
 fn resolve_thread_count() -> usize {
     // `core.threads`, or its old name `ACKEE_THREADS` (Phase 85b); 0 leaves it to the
     // project and the CPU.
@@ -335,8 +364,12 @@ mod imp {
     static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
     static SIZE: OnceLock<usize> = OnceLock::new();
 
-    /// `None` when the engine is running on one thread, and then there is no pool to speak of.
+    /// `None` when the engine is running on one thread, and then there is no pool to speak of,
+    /// and inside [`super::inline`], where work runs on the calling thread.
     fn pool() -> Option<&'static ThreadPool> {
+        if super::inlined() {
+            return None;
+        }
         POOL.get_or_init(|| {
             // See `install`: rayon's registry is not compatible with strict provenance, so a
             // Miri run stays on one thread and checks the work rather than the pool.
@@ -464,7 +497,7 @@ mod imp {
         // `-Zmiri-strict-provenance` refuses, so entering a pool would abort the run before it
         // checked anything of ours. What Miri is here to check — provenance in this crate and
         // in `ackee_ecs` — does not depend on which thread the work ran on.
-        let pool = if cfg!(miri) {
+        let pool = if cfg!(miri) || super::inlined() {
             None
         } else {
             pool().or_else(lone_pool)
@@ -652,6 +685,33 @@ mod imp {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn inline_work_stays_on_the_calling_thread_and_gives_the_same_results() {
+        let here = std::thread::current().id();
+        let items: Vec<u32> = (0..64).collect();
+        let (threads, squares) = inline(|| {
+            let threads = par_map(items.clone(), |_| std::thread::current().id());
+            let squares = par_chunks(&items, 4, |_, chunk| {
+                chunk.iter().map(|i| i * i).sum::<u32>()
+            });
+            (threads, squares)
+        });
+        assert!(
+            threads.iter().all(|id| *id == here),
+            "nothing went to the pool"
+        );
+        assert_eq!(
+            squares,
+            par_chunks(&items, 4, |_, chunk| chunk
+                .iter()
+                .map(|i| i * i)
+                .sum::<u32>())
+        );
+        // Left again once the body returns, nested or not.
+        inline(|| inline(|| ()));
+        assert!(!inlined());
+    }
 
     #[test]
     fn chunks_come_back_in_order_whatever_ran_first() {

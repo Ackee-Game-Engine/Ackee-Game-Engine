@@ -933,7 +933,9 @@ pub fn run<T>(
         if jobs.is_lost() {
             return Err(format!("{} was lost", jobs.adapter_name()));
         }
-        gpu(&mut jobs)
+        // Inline: a worker holding the device that waited on the pool for the job's CPU half
+        // could run another queued task asking for the device, and wait on itself (ADR 0161).
+        ackee_core::tasks::inline(|| gpu(&mut jobs))
     });
     finish(task, verify, attempted, cpu)
 }

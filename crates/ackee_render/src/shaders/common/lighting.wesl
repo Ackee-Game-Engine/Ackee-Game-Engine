@@ -1548,11 +1548,8 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
     @if(!BARE)
     let on_screen = screen_reflection(traced, frag_coord, n, v, roughness, f0);
     // And in front of them all, for a surface lying in the frame's mirror: the scene itself.
-    @if(!BARE && !FOLIAGE)
+    @if(!BARE)
     return planar_reflection(on_screen, frag_coord, position, n, v, roughness, f0);
-    // A leaf near the water with its face up is not the water.
-    @if(!BARE && FOLIAGE)
-    return on_screen;
 }
 
 // The frame's mirror, for a surface lying in its plane (planar.rs): within the mirror's reach

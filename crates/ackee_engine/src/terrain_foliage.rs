@@ -172,9 +172,15 @@ pub(crate) fn create_foliage_renderer(
             foliage.render_layers.push(None);
             continue;
         }
-        // An impostor of the last level of detail: through the tool jobs where the world asks
+        // An impostor of the last level of detail, or the one the layer names: through the tool jobs where the world asks
         // for that (Phase 77a, held to the CPU's rays as 57f's are), else baked by the renderer
         // with its next frame.
+        let level = layer
+            .impostor
+            .and_then(|i| i.level)
+            .map_or(lods.len().saturating_sub(1), |level| {
+                (level as usize).min(lods.len().saturating_sub(1))
+            });
         let baking = world
             .resource::<crate::impostors::ImpostorBaking>()
             .copied()
@@ -183,13 +189,8 @@ pub(crate) fn create_foliage_renderer(
                     .resource::<crate::game::GameAssets>()
                     .map(|a| a.root.clone()),
             )
-            .zip(
-                layer
-                    .lods
-                    .get(lods.len().saturating_sub(1))
-                    .map(|l| l.mesh.clone()),
-            );
-        let impostor = match (layer.impostor, lods.last()) {
+            .zip(layer.lods.get(level).map(|l| l.mesh.clone()));
+        let impostor = match (layer.impostor, lods.get(level)) {
             (Some(settings), Some(last)) => {
                 let roughness = world
                     .resource::<Renderer>()

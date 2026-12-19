@@ -45,6 +45,14 @@ Four shares, each 0 by default, and all 0 is the shading every layer had:
 - `variation`: brightness and hue by where a plant stands, hashed, with nothing stored.
 - `ground`: how much of the ground map's colour under it the plant takes.
 
+A layer that lets light through also takes little of the screen-space contact shadow, which is
+marched for solid things: among blades of grass it finds a blade everywhere, and one stem in three
+came out grey in the march's own dither. Its impostor mirrors a fifth of what a flat surface would
+and is cut out at three tenths of a texel, not half, so that the thin top of a conifer holds together.
+
+An impostor may name the `level` of detail it is baked from. The last level, still the default, is a
+few large cards and its picture a blob; an impostor costs the same to draw whatever it was baked from.
+
 They are the layer's, in the uniform its wind is in, not the material's: the same material on a
 rock keeps its shading, and the impostor, which has no material, reads the same numbers.
 

@@ -163,6 +163,11 @@ pub struct FoliageImpostor {
     /// Pixels along each side of a view.
     #[serde(default = "default_resolution")]
     pub resolution: u32,
+    /// Which level of detail it is baked from, 0 the nearest; the last when left out. The last is
+    /// the coarsest: a few large cards, whose picture is a blob. An impostor costs the same to
+    /// draw whatever it was baked from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u32>,
 }
 
 fn default_fade() -> f32 {
@@ -356,10 +361,13 @@ impl FoliageLayer {
                 && impostor.fade.is_finite()
                 && impostor.fade >= 0.0
                 && impostor.frames >= 2
-                && impostor.resolution >= 8)
+                && impostor.resolution >= 8
+                && impostor
+                    .level
+                    .is_none_or(|level| (level as usize) < self.lods.len()))
         {
             return Err(
-                "an impostor needs a positive distance, a fade of zero or more, two frames or more and eight pixels a frame or more"
+                "an impostor needs a positive distance, a fade of zero or more, two frames or more, eight pixels a frame or more and a level the layer has"
                     .into(),
             );
         }

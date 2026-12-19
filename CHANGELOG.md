@@ -16,6 +16,8 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Added
 
+- A foliage layer's `impostor` takes `level`, the level of detail it is baked from: the nearest makes a
+  picture with leaves in it where the last, still the default, makes a blob.
 - Foliage layers take `leaf`: sun through the leaves, shade inside the crown from the mesh's second
   UV set, plants that differ in colour, and the colour of the ground they stand on. Terrains take
   `ground_map`, a picture over the whole terrain that colours and shades its layers, and

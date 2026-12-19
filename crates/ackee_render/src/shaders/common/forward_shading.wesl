@@ -17,6 +17,7 @@ import package::common::frame::{
 @if(!TIER_FULL) import package::common::frame::{environment_sampler, environment_specular};
 @if(TIER_FULL) import package::common::frame::scene_colour;
 @if(FOLIAGE) import package::common::foliage::{foliage, leaf_light};
+@if(FOLIAGE) import package::common::lighting::leaf_light_shadow;
 @if(RAY_QUERY) import package::common::frame::traced_reflections;
 import package::common::lighting::{
     LayeredSurface, PI, aerial_haze, ambient_specular, cascade_index, dynamic_ambient,
@@ -811,7 +812,10 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // the iPhone*).
     var sun = vec3<f32>(1.0);
     if !toon || weather.snow > 0.0 || material_scatters() {
+        @if(!FOLIAGE)
         sun = main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
+        @if(FOLIAGE)
+        sun = leaf_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth, foliage.leaf.x);
     }
     var direct: vec3<f32>;
     if toon {

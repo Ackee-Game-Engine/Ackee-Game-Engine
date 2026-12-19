@@ -116,6 +116,13 @@ fn impostor_offset(in: ImpostorOut, closeness: f32) -> f32 {
     return (closeness * 2.0 - 1.0) * in.toward.w;
 }
 
+// How much coverage a pixel of the impostor needs to be drawn. Half, as a cut-out mesh's does,
+// but less for a plant that lets light through: the thin top of a conifer is never half of a
+// texel, and cut at a half it comes apart into dots.
+fn impostor_cut() -> f32 {
+    return mix(0.5, 0.3, clamp(foliage.leaf.x * 3.0, 0.0, 1.0));
+}
+
 // What the impostor shows at a pixel.
 struct ImpostorSurface {
     albedo: vec3<f32>,

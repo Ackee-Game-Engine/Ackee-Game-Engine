@@ -945,6 +945,22 @@ fn main_light_shadow(
     return vec3<f32>(shadow) * shadow_tint(world_position, depth);
 }
 
+// The same for leaves that let `through` of the light through (0 to 1). The contact march takes
+// whatever is in front of it for solid and thick, and among blades of grass it finds a blade
+// everywhere: one in three comes out in shadow, in the march's own dither.
+fn leaf_light_shadow(
+    clip_position: vec4<f32>,
+    world_position: vec3<f32>,
+    normal: vec3<f32>,
+    n_dot_l: f32,
+    depth: f32,
+    through: f32,
+) -> vec3<f32> {
+    let contact = mix(contact_shadow(clip_position), 1.0, clamp(through * 3.0, 0.0, 1.0));
+    let shadow = shadow_factor(world_position, normal, n_dot_l, depth) * contact;
+    return vec3<f32>(shadow) * shadow_tint(world_position, depth);
+}
+
 // Cook-Torrance GGX for one light: radiance arriving from direction `l`, times n.l.
 //
 // Height-correlated Smith rather than the separable form, and the energy a single bounce

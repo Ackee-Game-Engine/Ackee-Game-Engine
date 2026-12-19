@@ -6,7 +6,7 @@ import package::common::octahedral::octahedral_encode;
 import package::common::foliage::foliage_keeps;
 import package::common::impostor;
 import package::common::impostor_draw::{
-    ImpostorInstance, ImpostorOut, impostor, impostor_surface, impostor_vertex
+    ImpostorInstance, ImpostorOut, impostor, impostor_cut, impostor_surface, impostor_vertex
 };
 
 struct MotionView {
@@ -88,7 +88,7 @@ fn fs_impostor_motion(m: MotionOut) -> MotionTargets {
         m.clip_toward,
     );
     let surface = impostor_surface(in);
-    if surface.coverage < 0.5 || !foliage_keeps(in.clip_position.xy, in.weights.w) {
+    if surface.coverage < impostor_cut() || !foliage_keeps(in.clip_position.xy, in.weights.w) {
         discard;
     }
     let current = m.current_base + m.current_toward * surface.offset;

@@ -9,7 +9,8 @@ import package::common::lighting::{
 import package::common::foliage::{foliage, foliage_keeps, leaf_light};
 import package::common::impostor;
 import package::common::impostor_draw::{
-    ImpostorInstance, ImpostorOut, ImpostorSurface, impostor, impostor_surface, impostor_vertex
+    ImpostorInstance, ImpostorOut, ImpostorSurface, impostor, impostor_cut, impostor_surface,
+    impostor_vertex
 };
 import package::common::frame::{
     cluster_light, cluster_of, cluster_range, frame, local_light, screen_occlusion
@@ -48,7 +49,9 @@ fn shade_impostor(in: ImpostorOut, surface: ImpostorSurface) -> vec3<f32> {
     let l = normalize(-frame.light_direction.xyz);
     let roughness = clamp(impostor.info.w, 0.04, 1.0);
     let metallic = 0.0;
-    let f0 = vec3<f32>(0.04);
+    // A crown is leaves at every angle, not one surface: it mirrors the sky and a low sun far less
+    // than its average normal would.
+    let f0 = vec3<f32>(0.04 * (1.0 - 0.8 * clamp(foliage.leaf.x * 3.0, 0.0, 1.0)));
     let n_dot_l = max(dot(n, l), 0.0);
     let view_depth = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
     let sun = shadow_factor(position, n, n_dot_l, view_depth);
@@ -56,7 +59,7 @@ fn shade_impostor(in: ImpostorOut, surface: ImpostorSurface) -> vec3<f32> {
         * sun;
     // The sun through its leaves, as through its meshes' (common/forward_shading.wgsl).
     if foliage.leaf.x > 0.0 {
-        direct += leaf_light(n, v, l, frame.light_color.rgb, albedo, foliage.leaf.x) * sun;
+        direct += leaf_light(n, v, l, frame.light_color.rgb, albedo, foliage.leaf.x * 0.7) * sun;
     }
     for (var i = 0u; i < frame.light_counts.x; i++) {
         direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo, metallic, roughness, f0);
@@ -90,7 +93,7 @@ fn shade_impostor(in: ImpostorOut, surface: ImpostorSurface) -> vec3<f32> {
 @fragment
 fn fs_impostor(in: ImpostorOut) -> ImpostorTargets {
     let surface = impostor_surface(in);
-    if surface.coverage < 0.5 || !foliage_keeps(in.clip_position.xy, in.weights.w) {
+    if surface.coverage < impostor_cut() || !foliage_keeps(in.clip_position.xy, in.weights.w) {
         discard;
     }
     var out: ImpostorTargets;

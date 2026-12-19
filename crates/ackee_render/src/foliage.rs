@@ -387,6 +387,13 @@ pub(crate) struct FoliageCull {
     scatter: wgpu::ComputePipeline,
 }
 
+/// Whether a layer's shadow needs only the faces turned to the light. A shadow is drawn from both
+/// sides, for a plant modelled with one; but leaves that let light through are cards with a triangle
+/// each way round, or double-sided, and drawing both gives the same shadow at twice the price.
+fn casts_one_side(layer: &FoliageLayerDesc) -> bool {
+    layer.leaf.translucency > 0.0
+}
+
 pub(crate) struct FoliagePipelines {
     /// Indexed by `masked as usize * 2 + double_sided as usize`.
     forward: [wgpu::RenderPipeline; 4],
@@ -394,7 +401,9 @@ pub(crate) struct FoliagePipelines {
     /// (`Renderer::set_depth_reuse`), in the same order: the faces the pre-pass drew, and no
     /// depth write.
     forward_reuse: [wgpu::RenderPipeline; 4],
-    shadow: [wgpu::RenderPipeline; 2],
+    /// Indexed by `masked as usize * 2 + one_side as usize`: whether only the faces turned to the
+    /// light are drawn (`casts_one_side`).
+    shadow: [wgpu::RenderPipeline; 4],
     /// In the order of `forward`.
     motion: [wgpu::RenderPipeline; 4],
 }
@@ -641,7 +650,7 @@ impl FoliageGpu {
             })
         };
         let shadow_layout = layout("ackee foliage shadow layout", inputs.shadow_light_layout);
-        let shadow = |masked: bool| {
+        let shadow = |masked: bool, one_side: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee foliage shadow pipeline"),
                 layout: Some(&shadow_layout),
@@ -651,7 +660,10 @@ impl FoliageGpu {
                     compilation_options: Default::default(),
                     buffers: &buffers,
                 },
-                primitive: Default::default(),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: one_side.then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
                 depth_stencil: Some(depth(wgpu::DepthBiasState {
                     constant: 2,
                     slope_scale: 2.0,
@@ -709,7 +721,7 @@ impl FoliageGpu {
         #[derive(Clone, Copy)]
         enum Job {
             Forward(bool, bool, bool),
-            Shadow(bool),
+            Shadow(bool, bool),
             Motion(bool, bool),
         }
         let jobs = [
@@ -721,8 +733,10 @@ impl FoliageGpu {
             Job::Forward(false, true, true),
             Job::Forward(true, false, true),
             Job::Forward(true, true, true),
-            Job::Shadow(false),
-            Job::Shadow(true),
+            Job::Shadow(false, false),
+            Job::Shadow(false, true),
+            Job::Shadow(true, false),
+            Job::Shadow(true, true),
             Job::Motion(false, false),
             Job::Motion(false, true),
             Job::Motion(true, false),
@@ -730,7 +744,7 @@ impl FoliageGpu {
         ];
         let mut built = crate::renderer::build_in_order(&jobs, |job| match job {
             Job::Forward(masked, double_sided, reuse) => forward(masked, double_sided, reuse),
-            Job::Shadow(masked) => shadow(masked),
+            Job::Shadow(masked, one_side) => shadow(masked, one_side),
             Job::Motion(masked, double_sided) => motion(masked, double_sided),
         })
         .into_iter();
@@ -738,7 +752,7 @@ impl FoliageGpu {
         let pipelines = FoliagePipelines {
             forward: [next(), next(), next(), next()],
             forward_reuse: [next(), next(), next(), next()],
-            shadow: [next(), next()],
+            shadow: [next(), next(), next(), next()],
             motion: [next(), next(), next(), next()],
         };
         let cull = self.cull_layout.as_ref().map(|cull_layout| {
@@ -1610,6 +1624,7 @@ impl FoliageGpu {
             let (Some(set), Some(layers)) = (foliage.get(*handle), buffers.sets.get(handle)) else {
                 continue;
             };
+            let one_side = set.desc.layers.get(*layer).is_some_and(casts_one_side);
             pass.set_bind_group(0, light.0, &[light.1]);
             Self::draw_layer(
                 pass,
@@ -1619,7 +1634,10 @@ impl FoliageGpu {
                 *lod,
                 meshes,
                 materials,
-                &|masked, _| Some(&pipelines.shadow[usize::from(masked)]),
+                &|masked, double_sided| {
+                    let one_side = !double_sided && one_side;
+                    Some(&pipelines.shadow[usize::from(masked) * 2 + usize::from(one_side)])
+                },
                 Instances::Shadow(range.clone()),
             );
         }

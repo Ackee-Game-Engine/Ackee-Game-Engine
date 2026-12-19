@@ -425,3 +425,80 @@ fn the_sun_comes_through_a_leaf_that_lets_it() {
         );
     }
 }
+
+/// Leaves cast one side of each card, and their shadow is the one both sides cast.
+#[test]
+fn a_leaf_casts_the_same_shadow_from_one_side() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let floor = renderer.upload_mesh(&MeshData::plane(80.0, 1.0));
+    let grey = colored(&mut renderer, [0.6, 0.6, 0.6]);
+    let green = colored(&mut renderer, [0.2, 0.7, 0.2]);
+    // Upright cards with a triangle each way round, turned every way to the light.
+    let mut card = MeshData::plane(2.0, 1.0);
+    for position in &mut card.positions {
+        *position = [position[0], position[2] + 1.0, 0.0];
+    }
+    let back: Vec<u32> = card
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|t| [t[0], t[2], t[1]])
+        .collect();
+    card.indices.extend(back);
+    let card = renderer.upload_mesh(&card);
+    let cards: Vec<FoliageInstanceDesc> = (0..8)
+        .map(|i| FoliageInstanceDesc {
+            rotation: Quat::from_rotation_y(i as f32 * 0.8),
+            ..instance(-14.0 + 4.0 * i as f32, 0.0, 1.0)
+        })
+        .collect();
+    let camera = Transform::from_xyz(0.0, 25.0, 0.01).looking_at(Vec3::ZERO, Vec3::NEG_Z);
+    let mut shadow = |translucency: f32| {
+        let foliage = renderer.create_foliage(&FoliageDesc {
+            ground: None,
+            layers: vec![FoliageLayerDesc {
+                lods: vec![FoliageLodDesc {
+                    mesh: card,
+                    material: green,
+                    distance: 100.0,
+                }],
+                cull_distance: 100.0,
+                shadows: true,
+                wind_strength: 0.0,
+                wind_frequency: 1.0,
+                impostor: None,
+                virtual_geometry: None,
+                leaf: FoliageLeaf {
+                    translucency,
+                    ..Default::default()
+                },
+            }],
+        });
+        renderer.set_foliage_patch(foliage, 0, 0, &cards);
+        let mut world = world_with(camera, foliage, true);
+        world.spawn_bundle((
+            Transform::default(),
+            MeshRenderer {
+                mesh: floor,
+                material: grey,
+            },
+        ));
+        renderer.render_world(&world).unwrap();
+        let image = renderer.read_pixels().unwrap();
+        renderer.destroy_foliage(foliage);
+        // The floor in shadow: as grey as the lit floor in the corner, and darker.
+        let lit = image.pixel(2, 2)[0];
+        count(&image, |p| {
+            p[0].abs_diff(p[1]) < 16 && p[1].abs_diff(p[2]) < 16 && p[0].saturating_add(20) < lit
+        })
+    };
+    let (both, one) = (shadow(0.0), shadow(0.4));
+    assert!(both > 100, "the cards cast a shadow: {both}");
+    assert!(
+        both.abs_diff(one) <= both / 50,
+        "{both} pixels in shadow from both sides, {one} from one"
+    );
+}

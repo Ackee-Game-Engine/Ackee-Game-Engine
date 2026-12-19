@@ -63,8 +63,8 @@ rock keeps its shading, and the impostor, which has no material, reads the same 
 One picture over the whole terrain. rgb multiplies the layers, one half leaving them alone; alpha is
 how much of the sky the ground sees, and takes over from the shadows where the cascades end. A tool
 can put there what no tiling layer holds: a field's own colour, a damp hollow, the shade of a wood.
-`far_scale` lays the layers' textures that many times larger in the distance, blended over 18 to
-90 m; past that one sample does, so the far ground costs what it did.
+`far_scale` lays the layers' textures that many times larger in the distance, blended over 30 to
+58 m; past that one sample does, so the far ground costs what it did.
 
 `specular` scales the ground's reflectance. Every layer had a smooth dielectric's 4 %, which at a
 grazing angle into a low sun bleached whole meadows white; a field scatters that light among its

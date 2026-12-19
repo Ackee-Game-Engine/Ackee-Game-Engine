@@ -59,7 +59,7 @@ fn shade_impostor(in: ImpostorOut, surface: ImpostorSurface) -> vec3<f32> {
     let metallic = 0.0;
     // A crown is leaves at every angle, not one surface: it mirrors the sky and a low sun far less
     // than its average normal would.
-    let f0 = vec3<f32>(0.04 * (1.0 - 0.9 * clamp(foliage.leaf.x * 3.0, 0.0, 1.0)));
+    let f0 = vec3<f32>(0.04 * (1.0 - 0.9 * clamp(foliage.leaf.x * 6.0, 0.0, 1.0)));
     let n_dot_l = max(dot(n, l), 0.0);
     let view_depth = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
     let sun = shadow_factor(position, n, n_dot_l, view_depth);

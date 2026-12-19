@@ -143,7 +143,7 @@ These settings apply to the whole terrain:
 - `macro_variation` (0.25): large-scale brightness noise that hides texture repetition in the
   distance. 0 turns it off.
 - `far_scale` (0, off): how many times larger the layers' textures are laid in the distance, so
-  they do not repeat every few metres to the horizon. They are blended over 18 to 90 m. Pick a
+  they do not repeat every few metres to the horizon. They are blended over 30 to 58 m. Pick a
   number that is not whole (5.3, say), so the two layings never line up.
 - `specular` (1): how strongly the ground mirrors light. Grass and loose soil want a third or less;
   at 1 a low sun bleaches them white. Wet ground mirrors as water whatever this is.

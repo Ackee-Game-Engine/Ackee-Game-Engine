@@ -141,6 +141,7 @@ fn everything(renderer: &mut Renderer) -> World {
     let cube = renderer.upload_mesh(&MeshData::cube(0.4));
     let green = flat(renderer, [0.0, 1.0, 0.0]);
     let foliage = renderer.create_foliage(&FoliageDesc {
+        ground: None,
         layers: vec![FoliageLayerDesc {
             lods: vec![FoliageLodDesc {
                 mesh: cube,
@@ -153,6 +154,7 @@ fn everything(renderer: &mut Renderer) -> World {
             wind_frequency: 1.0,
             impostor: None,
             virtual_geometry: None,
+            leaf: Default::default(),
         }],
     });
     let tufts: Vec<FoliageInstanceDesc> = (0..400)

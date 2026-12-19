@@ -182,6 +182,7 @@ pub fn bake_pending(world: &mut World) {
             resolution: desc.resolution.clamp(8, 512),
             hemisphere: desc.hemisphere,
             roughness: 0.85,
+            occlusion: 0.0,
         };
         let key: Key = (
             parts

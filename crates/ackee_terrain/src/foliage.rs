@@ -98,6 +98,25 @@ pub struct FoliageLayer {
     /// momentum fells it before they touch. `None`, and its collider stops everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fell: Option<FoliageFell>,
+    /// How its leaves take the light; left out, the layer is shaded as any mesh is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf: Option<FoliageLeaf>,
+}
+
+/// How light goes through a layer's leaves, how its plants differ, and what they take from the
+/// ground. Each is a share from 0 (not at all) to 1.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FoliageLeaf {
+    /// How much of the sun behind a leaf comes through it.
+    pub translucency: f32,
+    /// How much the meshes' second UV set counts, whose x is the share of the sky a vertex sees:
+    /// the inside of a crown is darker than its rim.
+    pub occlusion: f32,
+    /// How far plants differ from one another in brightness and hue.
+    pub variation: f32,
+    /// How much a plant takes of the terrain's `ground_map` colour where it stands.
+    pub ground: f32,
 }
 
 /// How hard a painted tree is to knock down, at scale 1; the square of an instance's scale
@@ -243,6 +262,7 @@ impl FoliageLayer {
             impostor: None,
             virtual_geometry: false,
             fell: None,
+            leaf: None,
         }
     }
 
@@ -315,6 +335,18 @@ impl FoliageLayer {
             && !(low.is_finite() && high.is_finite() && low <= high)
         {
             return Err(format!("height ({low}, {high}) needs min <= max"));
+        }
+        if let Some(leaf) = self.leaf
+            && ![
+                leaf.translucency,
+                leaf.occlusion,
+                leaf.variation,
+                leaf.ground,
+            ]
+            .iter()
+            .all(|share| (0.0..=1.0).contains(share))
+        {
+            return Err("a leaf's numbers are shares between 0 and 1".into());
         }
         if !positive(self.cull_distance) {
             return Err("cull_distance must be positive".into());
@@ -619,8 +651,17 @@ mod tests {
             cull_distance: 70.0,
             wind: (strength: 0.2),
             collider: Some((radius: 0.3, height: 6.0)),
+            leaf: Some((translucency: 0.6, ground: 0.5)),
         )"#;
         let layer = FoliageLayer::parse(text, Path::new("g.foliage.ron")).unwrap();
+        assert_eq!(
+            layer.leaf,
+            Some(FoliageLeaf {
+                translucency: 0.6,
+                ground: 0.5,
+                ..Default::default()
+            })
+        );
         assert_eq!(layer.mesh_files().collect::<Vec<_>>(), ["a.glb", "b.glb"]);
         assert_eq!(layer.wind.frequency, 1.0);
         assert_eq!(layer.lod_at(5.0), Some(0));
@@ -644,6 +685,12 @@ mod tests {
         assert!(
             error(r#"(version: 1, lods: [(mesh: "a", distance: 5.0)], scale: (2.0, 1.0))"#)
                 .contains("min <= max")
+        );
+        assert!(
+            error(
+                r#"(version: 1, lods: [(mesh: "a", distance: 5.0)], leaf: Some((occlusion: 2.0)))"#
+            )
+            .contains("leaf")
         );
         assert!(
             error(r#"(version: 1, lods: [(mesh: "a", distance: 5.0)], slope: (50.0, 10.0))"#)

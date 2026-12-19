@@ -54,6 +54,13 @@ pub struct TerrainDesc {
     pub height_blend: f32,
     /// How strongly noise varies the brightness across the terrain (0 to 1).
     pub macro_variation: f32,
+    /// How many times larger the layers' textures are laid in the distance, where repeats every
+    /// few metres are a pattern: 0 (or 1) lays them the same everywhere.
+    pub far_scale: f32,
+    /// How strongly the ground mirrors light, as a share of a smooth dielectric's: 1 for stone and
+    /// wet clay, a third or less for grass and loose soil, which scatter it among their blades and
+    /// crumbs. Wet ground mirrors as water whatever this is.
+    pub specular: f32,
     /// How many level-0 nodes away the finest detail reaches (at least 2).
     pub detail: f32,
     /// Tiles the GPU holds at once (at most [`MAX_TERRAIN_SLOTS`]).
@@ -151,6 +158,8 @@ pub struct GpuTerrain {
     layer_arrays: [wgpu::Texture; 3],
     uniform: wgpu::Buffer,
     pub(crate) bind_group: wgpu::BindGroup,
+    /// The ground map's view ([`crate::Renderer::set_terrain_ground_map`]).
+    ground: Option<wgpu::TextureView>,
     /// Uploaded tiles: their slot and node bounds.
     tiles: HashMap<(u32, u32), (u32, TileBounds)>,
     free: Vec<u32>,
@@ -244,6 +253,26 @@ struct TerrainInstance {
 /// coarser level, so it lands where that level's nodes put the same point.
 const MORPH_STAGES: usize = 3;
 
+/// One texel that nothing reads: the window beside it is zero.
+pub(crate) fn no_ground_map(device: &wgpu::Device) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee no ground map"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct TerrainUniform {
@@ -257,6 +286,8 @@ struct TerrainUniform {
     /// and all three have to put a vertex in the same place.
     surface: [f32; 4],
     layers: [TerrainLayerUniform; MAX_LAYERS],
+    /// The ground map's window: its corner, and one over its size; zeros for none.
+    ground: [f32; 4],
 }
 
 #[repr(C)]
@@ -357,6 +388,8 @@ pub(crate) struct TerrainFactory {
     surface_state: wgpu::TextureView,
     sampler: wgpu::Sampler,
     layer_sampler: wgpu::Sampler,
+    /// What a terrain without a ground map binds in its place.
+    no_ground: wgpu::TextureView,
 }
 
 /// The renderer's terrain state: layouts, pipelines, the node mesh and the frame's instances.
@@ -511,6 +544,17 @@ impl TerrainGpu {
                     },
                     count: None,
                 },
+                // The ground map over the whole terrain.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -547,6 +591,7 @@ impl TerrainGpu {
                 layout,
                 parameters: parameters.clone(),
                 surface_state: surface_state.clone(),
+                no_ground: no_ground_map(device),
                 sampler,
                 layer_sampler,
             },
@@ -764,8 +809,13 @@ impl TerrainFactory {
             let (array, _) = LayerArray::build(kind, &[], layers, false);
             array.upload(device, queue)
         });
-        let bind_group =
-            self.bind_group(device, &uniform, [&heights, &holes, &splat], &layer_arrays);
+        let bind_group = self.bind_group(
+            device,
+            &uniform,
+            [&heights, &holes, &splat],
+            &layer_arrays,
+            None,
+        );
         GpuTerrain {
             desc: TerrainDesc {
                 slots,
@@ -777,6 +827,7 @@ impl TerrainFactory {
             layer_arrays,
             uniform,
             bind_group,
+            ground: None,
             tiles: HashMap::new(),
             free: (0..slots).rev().collect(),
             versions: HashMap::new(),
@@ -809,8 +860,28 @@ impl TerrainFactory {
             &terrain.uniform,
             [&terrain.heights, &terrain.holes, &terrain.splat],
             &terrain.layer_arrays,
+            terrain.ground.as_ref(),
         );
         misfits
+    }
+
+    /// Lays a map over the whole terrain: rgb the colour the layers are multiplied by, half
+    /// leaving them as they are, and alpha how much of the sky, and past the shadow cascades of
+    /// the sun, the ground sees. `None` takes it off.
+    pub fn set_ground_map(
+        &self,
+        device: &wgpu::Device,
+        terrain: &mut GpuTerrain,
+        map: Option<wgpu::TextureView>,
+    ) {
+        terrain.ground = map;
+        terrain.bind_group = self.bind_group(
+            device,
+            &terrain.uniform,
+            [&terrain.heights, &terrain.holes, &terrain.splat],
+            &terrain.layer_arrays,
+            terrain.ground.as_ref(),
+        );
     }
 
     fn bind_group(
@@ -819,6 +890,7 @@ impl TerrainFactory {
         uniform: &wgpu::Buffer,
         [heights, holes, splat]: [&wgpu::Texture; 3],
         layer_arrays: &[wgpu::Texture; 3],
+        ground: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         let view = |texture: &wgpu::Texture| {
             texture.create_view(&wgpu::TextureViewDescriptor {
@@ -874,6 +946,10 @@ impl TerrainFactory {
                 wgpu::BindGroupEntry {
                     binding: 10,
                     resource: wgpu::BindingResource::TextureView(&self.surface_state),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(ground.unwrap_or(&self.no_ground)),
                 },
             ],
         })
@@ -971,15 +1047,30 @@ impl TerrainGpu {
                     layout.cell_size(),
                     terrain.desc.layers.len().clamp(1, MAX_LAYERS) as f32,
                 ],
-                camera: camera.extend(1.0).to_array(),
+                camera: camera
+                    .extend(terrain.desc.specular.clamp(0.0, 1.0))
+                    .to_array(),
                 material: [
                     terrain.desc.height_blend.clamp(1e-3, 1.0),
                     terrain.desc.macro_variation.clamp(0.0, 1.0),
                     ranges.ranges[0],
-                    0.0,
+                    terrain.desc.far_scale.max(0.0),
                 ],
                 surface: self.surface_window,
                 layers,
+                ground: match &terrain.ground {
+                    Some(_) => {
+                        let whole = layout.tile_corner_in(origin, 0, 0);
+                        let size = layout.tile_size();
+                        [
+                            whole.x,
+                            whole.z,
+                            1.0 / (size * terrain.desc.tiles.0 as f32).max(1e-3),
+                            1.0 / (size * terrain.desc.tiles.1 as f32).max(1e-3),
+                        ]
+                    }
+                    None => [0.0; 4],
+                },
             };
             queue.write_buffer(&terrain.uniform, 0, bytemuck::bytes_of(&uniform));
             draws.push(TerrainDraw {
@@ -1739,7 +1830,7 @@ mod tests {
         assert_eq!(size_of::<GridVertex>(), 12);
         // Five vec4s -- origin, params, camera, material and the surface-state window -- and
         // then two a layer.
-        assert_eq!(size_of::<TerrainUniform>(), 5 * 16 + 8 * 32);
+        assert_eq!(size_of::<TerrainUniform>(), 6 * 16 + 8 * 32);
     }
 
     fn image(size: u32, texel: [u8; 4]) -> ImageData {

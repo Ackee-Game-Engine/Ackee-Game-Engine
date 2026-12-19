@@ -66,6 +66,8 @@ fn place(
         }],
         height_blend: 0.2,
         macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 64,
     };
@@ -445,6 +447,8 @@ fn region_updates_draw_like_whole_uploads() {
         ],
         height_blend: 0.2,
         macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 64,
     };
@@ -521,6 +525,8 @@ fn a_tile_written_between_frames_waits_for_the_next_one_and_is_in_it() {
         }],
         height_blend: 0.2,
         macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 4,
     };
@@ -624,6 +630,7 @@ struct Flat<'a> {
     left_splat: Option<[u8; 8]>,
     height_blend: f32,
     macro_variation: f32,
+    far_scale: f32,
     sun: Vec3,
     world_size: f32,
     height: f32,
@@ -638,6 +645,7 @@ impl Default for Flat<'_> {
             left_splat: None,
             height_blend: 0.2,
             macro_variation: 0.0,
+            far_scale: 0.0,
             sun: Vec3::NEG_Y,
             world_size: 64.0,
             height: 40.0,
@@ -667,6 +675,8 @@ impl Flat<'_> {
             layers: self.looks.clone(),
             height_blend: self.height_blend,
             macro_variation: self.macro_variation,
+            far_scale: self.far_scale,
+            specular: 1.0,
             detail: 2.0,
             slots: 1,
         });
@@ -854,6 +864,8 @@ fn steep_slopes_are_textured_from_the_side() {
             }],
             height_blend: 0.2,
             macro_variation: 0.0,
+            far_scale: 0.0,
+            specular: 1.0,
             detail: 2.0,
             slots: 1,
         });
@@ -994,6 +1006,8 @@ fn cooked_layer_textures_render_like_their_images() {
         layers: vec![TerrainLayerLook::default()],
         height_blend: 0.2,
         macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 1,
     });
@@ -1037,6 +1051,7 @@ fn macro_variation_varies_brightness_across_the_terrain() {
                 ..Default::default()
             }],
             macro_variation,
+            far_scale: 0.0,
             world_size: 512.0,
             height: 150.0,
             ..Default::default()
@@ -1082,6 +1097,8 @@ impl DecalGround {
             }],
             height_blend: 0.2,
             macro_variation: 0.0,
+            far_scale: 0.0,
+            specular: 1.0,
             detail: 2.0,
             slots: 1,
         });
@@ -1344,4 +1361,86 @@ fn a_setting_keeps_the_finer_levels_further_out() {
         }
         renderer.set_scalability(Default::default());
     }
+}
+
+/// A ground map multiplies the layers' colour where it lies, one half leaving them as they are,
+/// and takes itself off again.
+#[test]
+fn a_ground_map_colours_the_terrain_it_lies_on() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| 0);
+    let terrain = renderer.create_terrain(&TerrainDesc {
+        tiles: (1, 1),
+        world_size: 64.0,
+        height_scale: 10.0,
+        layers: vec![TerrainLayerLook {
+            albedo: [0.4; 3],
+            ..Default::default()
+        }],
+        height_blend: 0.2,
+        macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
+        detail: 2.0,
+        slots: 1,
+    });
+    assert!(renderer.upload_terrain_tile(terrain, 0, 0, asset.tile(0, 0)));
+    // The half towards -X as it is, the half towards +X with its blue taken out.
+    let mut rgba8 = Vec::new();
+    for _ in 0..8 {
+        for x in 0..8 {
+            rgba8.extend_from_slice(&[128, 128, if x < 4 { 128 } else { 0 }, 255]);
+        }
+    }
+    let map = renderer.upload_texture_with(
+        &ImageData {
+            width: 8,
+            height: 8,
+            rgba8,
+        },
+        ackee_render::TextureOptions::TABLE,
+    );
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 40.0, 0.0).looking_at(Vec3::ZERO, Vec3::NEG_Z),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            far: 1000.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::NEG_Y, Vec3::Z),
+        DirectionalLight {
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((Transform::default(), TerrainRenderer { terrain }));
+    let sides = |renderer: &mut Renderer| {
+        renderer.render_world(&world).unwrap();
+        let image = renderer.read_pixels().unwrap();
+        [WIDTH / 4, WIDTH * 3 / 4].map(|x| image.pixel(x, HEIGHT / 2))
+    };
+    let [plain, _] = sides(&mut renderer);
+    renderer.set_terrain_ground_map(terrain, Some(map));
+    let [left, right] = sides(&mut renderer);
+    for channel in 0..3 {
+        assert!(
+            left[channel].abs_diff(plain[channel]) <= 2,
+            "half leaves the colour alone: {plain:?} and {left:?}"
+        );
+    }
+    assert!(
+        right[2] + 20 < left[2] && right[0].abs_diff(left[0]) <= 2,
+        "the blue is gone where the map has none: {left:?} and {right:?}"
+    );
+    renderer.set_terrain_ground_map(terrain, None);
+    let [_, off] = sides(&mut renderer);
+    assert!(
+        off[2].abs_diff(plain[2]) <= 2,
+        "taken off: {plain:?}, {off:?}"
+    );
 }

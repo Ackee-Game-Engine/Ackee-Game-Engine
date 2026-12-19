@@ -1861,6 +1861,7 @@ fn cook_one(
                     .iter()
                     .flat_map(|layer| layer.texture_files())
                     .flatten()
+                    .chain(terrain.manifest.ground_map.as_deref())
                     .collect(),
             )?;
             check_terrain_texture_sizes(context.root, name, &terrain.manifest)?;
@@ -2878,6 +2879,7 @@ fn texture_usages(
                 add(normal_file, normal);
                 add(orm_file, data);
             }
+            add(manifest.ground_map.as_deref(), data);
         }
     }
     usages

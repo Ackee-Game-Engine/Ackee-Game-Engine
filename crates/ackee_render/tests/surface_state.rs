@@ -549,6 +549,8 @@ fn a_track_lowers_the_terrain_under_it() {
         }],
         height_blend: 0.2,
         macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 16,
     };

@@ -688,6 +688,8 @@ fn terrain_tiles_join_the_ray_scene_and_follow_their_edits() {
         }],
         height_blend: 0.2,
         macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 4,
     });
@@ -793,6 +795,8 @@ fn a_tile_streaming_out_leaves_the_shared_terrain_indices_alone() {
         }],
         height_blend: 0.2,
         macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 4,
     });

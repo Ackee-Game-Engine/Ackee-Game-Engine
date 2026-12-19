@@ -1127,6 +1127,7 @@ fn a_foliage_layer_drawn_as_virtual_geometry_is_its_instances_as_virtual_models(
         })
         .collect();
     let foliage = renderer.create_foliage(&ackee_render::FoliageDesc {
+        ground: None,
         layers: vec![ackee_render::FoliageLayerDesc {
             lods: vec![ackee_render::FoliageLodDesc {
                 mesh: level,
@@ -1139,6 +1140,7 @@ fn a_foliage_layer_drawn_as_virtual_geometry_is_its_instances_as_virtual_models(
             wind_frequency: 0.0,
             impostor: None,
             virtual_geometry: Some(asset),
+            leaf: Default::default(),
         }],
     });
     renderer.set_foliage_patch(foliage, 0, 0, &instances);

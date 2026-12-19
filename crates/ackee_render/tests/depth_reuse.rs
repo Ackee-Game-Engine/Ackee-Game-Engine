@@ -174,6 +174,7 @@ fn stage(renderer: &mut Renderer, crossfade: bool) -> World {
     let tuft = renderer.upload_mesh(&MeshData::cube(0.2));
     let green = lit(renderer, [0.1, 0.6, 0.1]);
     let foliage = renderer.create_foliage(&FoliageDesc {
+        ground: None,
         layers: vec![FoliageLayerDesc {
             lods: vec![FoliageLodDesc {
                 mesh: tuft,
@@ -186,6 +187,7 @@ fn stage(renderer: &mut Renderer, crossfade: bool) -> World {
             wind_frequency: 1.0,
             impostor: None,
             virtual_geometry: None,
+            leaf: Default::default(),
         }],
     });
     let tufts: Vec<FoliageInstanceDesc> = (0..200)
@@ -340,6 +342,7 @@ fn a_two_way_leaf_card_is_lit_the_same_over_the_pre_pass_depth() {
             ..Default::default()
         });
         let foliage = renderer.create_foliage(&FoliageDesc {
+            ground: None,
             layers: vec![FoliageLayerDesc {
                 lods: vec![FoliageLodDesc {
                     mesh,
@@ -352,6 +355,7 @@ fn a_two_way_leaf_card_is_lit_the_same_over_the_pre_pass_depth() {
                 wind_frequency: 1.0,
                 impostor: None,
                 virtual_geometry: None,
+                leaf: Default::default(),
             }],
         });
         assert!(renderer.set_foliage_patch(

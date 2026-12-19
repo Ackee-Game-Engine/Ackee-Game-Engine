@@ -14,10 +14,12 @@ struct Terrain {
     origin: vec4<f32>,
     // x: height scale, y: cell size, z: skirt depth per level-0 cell, w: layers
     params: vec4<f32>,
-    // xyz: the camera the level of detail is chosen from
+    // xyz: the camera the level of detail is chosen from, w: how strongly the ground mirrors
+    // light, as a share of a smooth dielectric's
     camera: vec4<f32>,
     // x: height blend depth, y: macro variation, z: distance where triplanar mapping ends on
-    // the Downlevel tier
+    // the Downlevel tier, w: how many times larger the layers' textures are laid in the distance
+    // (0 to lay them as they are everywhere)
     material: vec4<f32>,
     // The surface-state window, the same four numbers the frame uniform carries (x and y its
     // (-X, -Z) corner, z metres a texel, w texels across, 0 for none). The terrain has its own
@@ -25,6 +27,9 @@ struct Terrain {
     // and not the frame's, and all three have to place a vertex in the same place.
     surface: vec4<f32>,
     layers: array<TerrainLayer, 8>,
+    // The ground map's window: xy the terrain's corner in the world, zw one over its size;
+    // zeros for none
+    ground: vec4<f32>,
 };
 
 struct TerrainLayer {
@@ -67,6 +72,11 @@ fn terrain_layer_roughness(layer: TerrainLayer) -> f32 {
 // frame group, so this binding is declared to the vertex stage only and costs the fragment
 // stage's sixteen-texture budget nothing.
 @group(1) @binding(10) var terrain_surface_state: texture_2d_array<f32>;
+
+// The ground map (Renderer::set_terrain_ground_map), over the whole terrain: rgb the colour the
+// layers are multiplied by, half leaving them as they are; a how much of the sky and of the far
+// sun the ground sees. Read with the splat's clamped sampler.
+@group(1) @binding(11) var terrain_ground: texture_2d<f32>;
 
 const TERRAIN_SAMPLES: i32 = 257;
 

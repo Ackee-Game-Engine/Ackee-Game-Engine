@@ -135,13 +135,23 @@ size, or sizes that are powers of two apart (a 2048² texture next to 1024² one
 its 1024² mip level). `ackee cook` refuses other sizes, and compresses the textures like
 material textures.
 
-Two settings apply to the whole terrain:
+These settings apply to the whole terrain:
 
 - `height_blend` (0.2): where layers are painted over each other, the one with the higher
   height map shows first, and a layer more than this far below the top one disappears. Lower
   values give sharper, more detailed transitions; 1 blends almost evenly.
 - `macro_variation` (0.25): large-scale brightness noise that hides texture repetition in the
   distance. 0 turns it off.
+- `far_scale` (0, off): how many times larger the layers' textures are laid in the distance, so
+  they do not repeat every few metres to the horizon. They are blended over 18 to 90 m. Pick a
+  number that is not whole (5.3, say), so the two layings never line up.
+- `specular` (1): how strongly the ground mirrors light. Grass and loose soil want a third or less;
+  at 1 a low sun bleaches them white. Wet ground mirrors as water whatever this is.
+- `ground_map` (none): a picture over the whole terrain, its top left in the (-X, -Z) corner, whose
+  values are taken as stored (linear). rgb multiplies the layers' colour, and one half leaves it
+  alone; alpha is how much of the sky the ground sees, and stands in for the shadows past the last
+  cascade. Put in it what no tiling layer holds: a field's own colour, a damp hollow, the shade
+  under a wood. It stays on the GPU whole: 2048 px is 16 MB, or 4 MB cooked.
 
 Steep slopes are textured from the side as well as from above (triplanar mapping), so cliffs
 don't smear. The Downlevel tier draws the first four layers only and uses side projections
@@ -209,6 +219,11 @@ Grass and trees are *foliage layers*, each described by a `*.foliage.ron` file:
 - `fell`: what knocks a painted instance down (see [Felling trees](#felling-trees)).
 - `tint_parameter`: a global material parameter whose rgb multiplies the layer's colour, such as
   a [season](weather-map.md#seasons)'s tint.
+- `leaf`: how the leaves take the light, four shares from 0 (the default) to 1. `translucency` lets
+  the sun behind a leaf through. `occlusion` darkens what sees little of the sky, read from the
+  x of the mesh's second UV set (1 is open sky), so a mesh must have one. `variation` makes plants
+  differ in brightness and hue. `ground` is how much of the terrain's `ground_map` colour a plant
+  takes where it stands (the Full tier).
 - `impostor`: distant instances drawn as
   [impostors](terrain-generation.md#impostors-in-the-distance).
 - `virtual_geometry`: the layer drawn as

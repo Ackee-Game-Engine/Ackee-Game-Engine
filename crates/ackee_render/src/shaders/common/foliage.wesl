@@ -18,11 +18,21 @@ struct FoliageLayer {
     // The wind volume's window (common/wind_volume.wgsl, Phase 53d): zero where there is none,
     // which is every frame on the Downlevel tier.
     volume: vec4<f32>,
+    // How its leaves take the light (FoliageLeaf in foliage.rs): x: how much of the sun behind a
+    // leaf comes through it, y: how much the second UV set's x -- the share of the sky a vertex
+    // sees -- counts, z: how far plants differ in brightness and hue, w: how much a plant takes
+    // of the ground map's colour
+    leaf: vec4<f32>,
+    // The ground map's window (terrain.rs): xy its corner in the world, zw one over its size,
+    // zeros for none
+    ground: vec4<f32>,
 };
 
 @group(2) @binding(0) var<uniform> foliage: FoliageLayer;
 @if(TIER_FULL)
 @group(2) @binding(1) var foliage_wind_volume: texture_3d<f32>;
+@if(TIER_FULL)
+@group(2) @binding(2) var foliage_ground: texture_2d<f32>;
 
 struct FoliageVertex {
     @location(0) position: vec3<f32>,
@@ -69,6 +79,53 @@ fn foliage_world(v: FoliageVertex, seconds: f32) -> vec3<f32> {
     amplitude *= clamp((up - 0.25) * 4.0, 0.0, 1.0);
     let sway = sin(seconds * foliage.wind.y * 6.2831855 + phase) * amplitude * height;
     return v.placement.xyz + local + vec3<f32>(direction.x, 0.0, direction.y) * sway;
+}
+
+// What a plant standing at `base` multiplies its colour by: its own share of brightness and hue,
+// from where it stands, and the ground map's colour under it. Exactly one for a layer that asks
+// for neither.
+fn foliage_tint(base: vec3<f32>) -> vec3<f32> {
+    var tint = vec3<f32>(1.0);
+    if foliage.leaf.z > 0.0 {
+        let cell = bitcast<vec2<u32>>(vec2<i32>(floor(base.xz * 4.0)));
+        var h = (cell.x * 0x8da6b343u) ^ (cell.y * 0xd8163841u);
+        h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+        h = h ^ (h >> 12u);
+        let bright = f32(h & 0xffu) / 127.5 - 1.0;
+        let warm = f32((h >> 8u) & 0xffu) / 127.5 - 1.0;
+        tint += foliage.leaf.z * (vec3<f32>(bright) * 0.8 + warm * vec3<f32>(0.6, 0.15, -0.5));
+    }
+    // The vertex stage of the Downlevel tier cannot sample.
+    @if(TIER_FULL)
+    if foliage.leaf.w > 0.0 && foliage.ground.z > 0.0 {
+        let size = vec2<f32>(textureDimensions(foliage_ground));
+        let uv = (base.xz - foliage.ground.xy) * foliage.ground.zw;
+        let at = clamp(vec2<i32>(uv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+        let ground = textureLoad(foliage_ground, at, 0).rgb * 2.0;
+        tint *= mix(vec3<f32>(1.0), ground, foliage.leaf.w);
+    }
+    return max(tint, vec3<f32>(0.0));
+}
+
+// The sun coming through a leaf with the normal `n`, towards the eye `v`, for the sun towards `l`:
+// what a plain surface leaves black. Some of it scatters past the terminator, some comes through
+// from behind, and looking up at the sun through a crown is the brightest of all. Light through a
+// leaf is yellower than light off it: the red and the blue are what the leaf eats, the blue most.
+// In the units `light_contribution` returns, before the shadow.
+fn leaf_light(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    radiance: vec3<f32>,
+    albedo: vec3<f32>,
+    translucency: f32,
+) -> vec3<f32> {
+    let n_dot_l = dot(n, l);
+    let wrapped = clamp((n_dot_l + 0.6) / 1.6, 0.0, 1.0) - clamp(n_dot_l, 0.0, 1.0);
+    let behind = clamp(-n_dot_l, 0.0, 1.0);
+    let towards = pow(clamp(dot(v, -l), 0.0, 1.0), 5.0);
+    let through = albedo * vec3<f32>(1.15, 1.2, 0.55);
+    return through * radiance * (translucency * (max(wrapped, 0.0) + 0.45 * behind + 0.7 * towards) / 3.14159265);
 }
 
 // How much of an instance standing at `base` its mesh draws: one nearer than the layer's fade,

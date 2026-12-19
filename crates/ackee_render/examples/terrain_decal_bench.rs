@@ -92,6 +92,8 @@ fn main() {
         }],
         height_blend: 0.2,
         macro_variation: 0.5,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 64,
     });

@@ -12,8 +12,8 @@ use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::World;
 use ackee_render::{
     AmbientOcclusion, AntiAliasing, Camera, DirectionalLight, FoliageDesc, FoliageInstanceDesc,
-    FoliageLayerDesc, FoliageLodDesc, FoliageRenderer, GpuFoliage, Material, MaterialDesc,
-    MeshRenderer, RenderError, Renderer, Tier,
+    FoliageLayerDesc, FoliageLeaf, FoliageLodDesc, FoliageRenderer, GpuFoliage, Material,
+    MaterialDesc, MeshRenderer, RenderError, Renderer, Tier,
 };
 use ackee_scene::Transform;
 
@@ -104,6 +104,7 @@ fn levels_of_detail_and_cull_distance_match_on_both_tiers() {
     let red = colored(&mut renderer, [0.9, 0.05, 0.05]);
     let blue = colored(&mut renderer, [0.05, 0.05, 0.9]);
     let foliage = renderer.create_foliage(&FoliageDesc {
+        ground: None,
         layers: vec![FoliageLayerDesc {
             lods: vec![
                 FoliageLodDesc {
@@ -123,6 +124,7 @@ fn levels_of_detail_and_cull_distance_match_on_both_tiers() {
             wind_frequency: 1.0,
             impostor: None,
             virtual_geometry: None,
+            leaf: Default::default(),
         }],
     });
     // Rows of cubes stretching away, split into two patches, and a huge cube 120 m out.
@@ -205,6 +207,7 @@ fn tall_layer(renderer: &mut Renderer, shadows: bool, wind: f32) -> Handle<GpuFo
     let post = renderer.upload_mesh(&data);
     let green = colored(renderer, [0.2, 0.7, 0.2]);
     renderer.create_foliage(&FoliageDesc {
+        ground: None,
         layers: vec![FoliageLayerDesc {
             lods: vec![FoliageLodDesc {
                 mesh: post,
@@ -217,6 +220,7 @@ fn tall_layer(renderer: &mut Renderer, shadows: bool, wind: f32) -> Handle<GpuFo
             wind_frequency: 1.0,
             impostor: None,
             virtual_geometry: None,
+            leaf: Default::default(),
         }],
     })
 }
@@ -327,6 +331,97 @@ fn foliage_draws_with_the_pre_pass_and_across_tier_switches() {
         assert!(
             greens > 300,
             "{greens} post pixels on {tier:?} (frame {frame})"
+        );
+    }
+}
+
+/// A leaf card as foliage has them: two triangles each way round over the same square, with the
+/// one normal between them, facing +Z.
+fn card(normal: Vec3) -> MeshData {
+    let corners = [[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    MeshData {
+        positions: corners.iter().map(|c| [c[0], c[1], 0.0]).collect(),
+        normals: vec![normal.to_array(); 4],
+        uvs: corners
+            .iter()
+            .map(|c| [c[0] * 0.5 + 0.5, 0.5 - c[1] * 0.5])
+            .collect(),
+        indices: vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0],
+        ..Default::default()
+    }
+}
+
+/// With `leaf.translucency` the sun behind a leaf comes through it, yellower than it went in, and
+/// `leaf.occlusion` darkens the parts whose second UV set says they see little of the sky; with
+/// neither the far side of a leaf is the plain surface it always was.
+#[test]
+fn the_sun_comes_through_a_leaf_that_lets_it() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let mut shot = |leaf: FoliageLeaf, open: f32| {
+            let mut data = card(Vec3::Z);
+            data.uvs1 = vec![[open, 0.0]; 4];
+            let mesh = renderer.upload_mesh(&data);
+            let material = colored(&mut renderer, [0.5, 0.5, 0.5]);
+            let foliage = renderer.create_foliage(&FoliageDesc {
+                ground: None,
+                layers: vec![FoliageLayerDesc {
+                    lods: vec![FoliageLodDesc {
+                        mesh,
+                        material,
+                        distance: 40.0,
+                    }],
+                    cull_distance: 40.0,
+                    shadows: false,
+                    wind_strength: 0.0,
+                    wind_frequency: 1.0,
+                    impostor: None,
+                    virtual_geometry: None,
+                    leaf,
+                }],
+            });
+            assert!(renderer.set_foliage_patch(foliage, 1, 0, &[instance(0.0, 0.0, 1.0)]));
+            let mut world = World::new();
+            world.spawn_bundle((Transform::from_xyz(0.0, 0.0, 3.0), Camera::default()));
+            // The sun shines towards the camera, onto the leaf's far side.
+            world.spawn_bundle((
+                Transform::default().looking_to(Vec3::new(0.0, -0.3, 1.0), Vec3::Y),
+                DirectionalLight {
+                    shadows: false,
+                    ..Default::default()
+                },
+            ));
+            world.spawn_bundle((Transform::default(), FoliageRenderer { foliage }));
+            renderer.render_world(&world).unwrap();
+            let image = renderer.read_pixels().unwrap();
+            image.pixel(WIDTH / 2, HEIGHT / 2)
+        };
+        let plain = shot(FoliageLeaf::default(), 0.2);
+        let through = shot(
+            FoliageLeaf {
+                translucency: 0.8,
+                ..Default::default()
+            },
+            0.2,
+        );
+        let deep = shot(
+            FoliageLeaf {
+                translucency: 0.8,
+                occlusion: 1.0,
+                ..Default::default()
+            },
+            0.2,
+        );
+        assert!(
+            through[1] > plain[1] + 30 && through[1] > through[2] + 10,
+            "{tier:?}: {plain:?} plain and {through:?} with the sun through it"
+        );
+        assert!(
+            deep[1] + 15 < through[1],
+            "{tier:?}: {through:?} in the open and {deep:?} deep in the crown"
         );
     }
 }

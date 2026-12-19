@@ -8589,6 +8589,25 @@ impl Renderer {
         }
     }
 
+    /// Lays a map over a whole terrain (its first texel in the (-X, -Z) corner): rgb, linear,
+    /// the colour the layers are multiplied by, one half leaving them as they are; and alpha how
+    /// much of the sky, and past the shadow cascades of the sun, the ground there sees. `None`
+    /// takes it off. The texture should not be one that streams.
+    pub fn set_terrain_ground_map(
+        &mut self,
+        terrain: Handle<crate::GpuTerrain>,
+        map: Option<Handle<GpuTexture>>,
+    ) {
+        let view = map
+            .and_then(|map| self.assets.textures.get(map))
+            .map(|texture| texture.view().clone());
+        if let Some(gpu) = self.assets.terrains.get_mut(terrain) {
+            self.assets
+                .terrain_factory
+                .set_ground_map(&self.assets.device, gpu, view);
+        }
+    }
+
     /// Uploads (or replaces) tile `(x, z)` of a terrain. Returns false when every slot is
     /// taken or the terrain doesn't exist.
     pub fn upload_terrain_tile(
@@ -8654,7 +8673,11 @@ impl Renderer {
     /// Creates a foliage set without instances. Draw it by giving an entity a
     /// [`crate::FoliageRenderer`]; its meshes and materials must stay alive while it draws.
     pub fn create_foliage(&mut self, desc: &crate::FoliageDesc) -> Handle<crate::GpuFoliage> {
-        let set = crate::foliage::FoliageGpu::create(desc, &self.assets.meshes);
+        let ground = desc
+            .ground
+            .and_then(|ground| self.assets.textures.get(ground.map))
+            .map(|texture| texture.view().clone());
+        let set = crate::foliage::FoliageGpu::create(desc, &self.assets.meshes, ground);
         self.assets.foliage_sets.insert(set)
     }
 

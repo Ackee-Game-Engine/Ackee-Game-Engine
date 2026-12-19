@@ -16,7 +16,8 @@ import package::common::lighting::{
     toon_direct, toon_lean, toon_on, toon_shadow_factor
 };
 import package::common::terrain::{
-    TERRAIN_SAMPLES, TerrainVertex, terrain, terrain_albedo, terrain_hole, terrain_layer_albedo,
+    TERRAIN_SAMPLES, TerrainVertex, terrain, terrain_albedo, terrain_ground, terrain_hole,
+    terrain_layer_albedo,
     terrain_layer_roughness, terrain_layer_sampler, terrain_normal, terrain_normals, terrain_orm,
     terrain_point, terrain_sampler, terrain_splat
 };
@@ -161,8 +162,8 @@ fn layer_texel(kind: u32, uv: vec2<f32>, layer: u32, dx_in: vec2<f32>, dy_in: ve
 
 // A layer's texels of one kind through each projection (zero for projections not sampled).
 // Explicit gradients keep sampling inside branches valid.
-fn project(kind: u32, pr: Projections, layer: u32) -> array<vec4<f32>, 3> {
-    let tiling = terrain.layers[layer].tiling.x;
+fn project(kind: u32, pr: Projections, layer: u32, scale: f32) -> array<vec4<f32>, 3> {
+    let tiling = terrain.layers[layer].tiling.x * scale;
     var texels = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     if pr.weights.x > 0.0 {
         texels[0] = layer_texel(kind, pr.uv_x * tiling, layer, pr.dx_x * tiling, pr.dy_x * tiling);
@@ -174,6 +175,25 @@ fn project(kind: u32, pr: Projections, layer: u32) -> array<vec4<f32>, 3> {
         texels[2] = layer_texel(kind, pr.uv_z * tiling, layer, pr.dx_z * tiling, pr.dy_z * tiling);
     }
     return texels;
+}
+
+// A layer's texels of one kind at a distance: as they are laid near to hand, and larger far off,
+// where a repeat every few metres would be a pattern and its mips a flat colour. `far` is how
+// much of the larger laying shows (0 to 1).
+fn layer_sample(kind: u32, pr: Projections, layer: u32, far: f32) -> array<vec4<f32>, 3> {
+    if far <= 0.0 {
+        return project(kind, pr, layer, 1.0);
+    }
+    let large = project(kind, pr, layer, 1.0 / terrain.material.w);
+    if far >= 1.0 {
+        return large;
+    }
+    let near = project(kind, pr, layer, 1.0);
+    return array<vec4<f32>, 3>(
+        mix(near[0], large[0], far),
+        mix(near[1], large[1], far),
+        mix(near[2], large[2], far),
+    );
 }
 
 fn blend(pr: Projections, texels: array<vec4<f32>, 3>) -> vec4<f32> {
@@ -249,6 +269,14 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     let side = 1.0 - smoothstep(fade_end * 0.75, fade_end, distance(position, frame.camera_position.xyz));
     let pr = projections(position, dx, dy, geometry_normal, side);
 
+    // How much of the layers is laid large (`layer_sample`): none underfoot, all of it where a
+    // repeat is a few pixels.
+    var far = 0.0;
+    if terrain.material.w > 1.0 {
+        let reach = distance(position, frame.camera_position.xyz);
+        far = smoothstep(18.0, 90.0, reach);
+    }
+
     // Albedo first: its alpha is the height the layers blend by.
     var albedos = array<vec4<f32>, 8>();
     var blended = array<f32, 8>();
@@ -257,7 +285,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         if weights[i] < MIN_LAYER_WEIGHT {
             continue;
         }
-        albedos[i] = blend(pr, project(KIND_ALBEDO, pr, i));
+        albedos[i] = blend(pr, layer_sample(KIND_ALBEDO, pr, i, far));
         blended[i] = albedos[i].a + weights[i];
         top = max(top, blended[i]);
     }
@@ -282,12 +310,20 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         let w = blended[i] / total;
         let layer = terrain.layers[i];
         albedo += albedos[i].rgb * terrain_layer_albedo(layer) * w;
-        let texel = blend(pr, project(KIND_ORM, pr, i));
+        let texel = blend(pr, layer_sample(KIND_ORM, pr, i, far));
         orm += vec3<f32>(texel.r, texel.g * terrain_layer_roughness(layer), texel.b) * w;
-        offset += normal_offset(pr, project(KIND_NORMAL, pr, i), layer.tiling.y) * w;
+        offset += normal_offset(pr, layer_sample(KIND_NORMAL, pr, i, far), layer.tiling.y) * w;
     }
     let macro_noise = value_noise(position.xz / 47.0) * 0.6 + value_noise(position.xz / 173.0 + 31.7) * 0.4;
     albedo *= mix(1.0, 0.7 + 0.6 * macro_noise, terrain.material.y);
+    // The ground map: colour a field or a hillside across, and the shade of what stands on it.
+    var ground_shade = 1.0;
+    if terrain.ground.z > 0.0 {
+        let uv = (position.xz - terrain.ground.xy) * terrain.ground.zw;
+        let ground = textureSampleLevel(terrain_ground, terrain_sampler, uv, 0.0);
+        albedo *= ground.rgb * 2.0;
+        ground_shade = ground.a;
+    }
     var painted_normal = normalize(geometry_normal + offset);
     var surface_roughness = max(orm.g, 0.04);
     var surface_metallic = orm.b;
@@ -362,12 +398,12 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
             return vec4<f32>(albedo, 1.0);
         }
     }
-    let occlusion = orm.r * screen_occlusion(in.clip_position);
+    let occlusion = orm.r * screen_occlusion(in.clip_position) * ground_shade;
     let roughness = weather.roughness;
     let metallic = weather.metallic;
     let n_dot_l = max(dot(geometry_normal, l), 0.0);
     let view_depth = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
-    let f0 = weathered_f0(mix(vec3<f32>(0.04), albedo, metallic), weather);
+    let f0 = weathered_f0(mix(vec3<f32>(0.04 * terrain.camera.w), albedo, metallic), weather);
     var direct: vec3<f32>;
     if toon_on() {
         // The scene's toon shading, as the meshes on the ground take it (`toon_direct` in
@@ -388,8 +424,13 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
             lean,
         );
     } else {
+        // Past the last cascade nothing casts, so a wood stands on open ground there: what the
+        // ground map says of its shade takes over as the cascades end.
+        let reach = frame.cascade_params[max(u32(frame.shadow_params.y), 1u) - 1u].x;
+        let beyond = smoothstep(reach * 0.75, reach, view_depth);
         direct = light_contribution(n, v, l, frame.light_color.rgb, albedo, metallic, roughness, f0)
-            * shadow_factor(position, geometry_normal, n_dot_l, view_depth);
+            * shadow_factor(position, geometry_normal, n_dot_l, view_depth)
+            * mix(1.0, ground_shade, beyond);
         for (var i = 0u; i < frame.light_counts.x; i++) {
             direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo, metallic, roughness, f0);
         }

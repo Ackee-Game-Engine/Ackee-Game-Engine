@@ -465,6 +465,7 @@ fn bake_crowd_impostor(
             resolution: desc.resolution.max(8),
             hemisphere: true,
             roughness,
+            occlusion: 0.0,
         },
     );
     Some((impostor, posed))

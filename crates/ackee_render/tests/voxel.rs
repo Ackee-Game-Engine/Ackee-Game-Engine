@@ -428,6 +428,8 @@ fn ground(renderer: &mut Renderer, tiles: (u32, u32), heights: impl Fn(u32, u32)
         }],
         height_blend: 0.2,
         macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 16,
     };

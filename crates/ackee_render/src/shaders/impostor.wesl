@@ -6,7 +6,7 @@ import package::common::lighting::{
     PI, aerial_haze, ambient_specular, dynamic_ambient, environment_light, fog_at, has_atmosphere,
     light_contribution, local_light_contribution, probe_ambient, shadow_factor
 };
-import package::common::foliage::foliage_keeps;
+import package::common::foliage::{foliage, foliage_keeps, leaf_light};
 import package::common::impostor;
 import package::common::impostor_draw::{
     ImpostorInstance, ImpostorOut, ImpostorSurface, impostor, impostor_surface, impostor_vertex
@@ -51,8 +51,13 @@ fn shade_impostor(in: ImpostorOut, surface: ImpostorSurface) -> vec3<f32> {
     let f0 = vec3<f32>(0.04);
     let n_dot_l = max(dot(n, l), 0.0);
     let view_depth = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
+    let sun = shadow_factor(position, n, n_dot_l, view_depth);
     var direct = light_contribution(n, v, l, frame.light_color.rgb, albedo, metallic, roughness, f0)
-        * shadow_factor(position, n, n_dot_l, view_depth);
+        * sun;
+    // The sun through its leaves, as through its meshes' (common/forward_shading.wgsl).
+    if foliage.leaf.x > 0.0 {
+        direct += leaf_light(n, v, l, frame.light_color.rgb, albedo, foliage.leaf.x) * sun;
+    }
     for (var i = 0u; i < frame.light_counts.x; i++) {
         direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo, metallic, roughness, f0);
     }

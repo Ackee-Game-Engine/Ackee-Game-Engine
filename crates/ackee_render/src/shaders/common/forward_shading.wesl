@@ -16,6 +16,7 @@ import package::common::frame::{
 };
 @if(!TIER_FULL) import package::common::frame::{environment_sampler, environment_specular};
 @if(TIER_FULL) import package::common::frame::scene_colour;
+@if(FOLIAGE) import package::common::foliage::{foliage, leaf_light};
 @if(RAY_QUERY) import package::common::frame::traced_reflections;
 import package::common::lighting::{
     LayeredSurface, PI, aerial_haze, ambient_specular, cascade_index, dynamic_ambient,
@@ -646,7 +647,13 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     var metallic = surface_in.metallic;
     var roughness = surface_in.roughness;
     // Written so a white occlusion map gives exactly 1.
+    @if(!FOLIAGE)
     let occlusion = (1.0 + (surface_in.occlusion_map - 1.0) * material.params.w) * screen_ao;
+    // How much of the sky this part of the plant sees, which its mesh says.
+    @if(FOLIAGE)
+    let open = mix(1.0, clamp(in.uv1.x, 0.0, 1.0), foliage.leaf.y);
+    @if(FOLIAGE)
+    let occlusion = (1.0 + (surface_in.occlusion_map - 1.0) * material.params.w) * screen_ao * open;
     var n = surface_in.normal;
     let tangent = surface_in.tangent;
     let bitangent = surface_in.bitangent;
@@ -844,6 +851,13 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         for (var i = 0u; i < frame.light_counts.x; i++) {
             direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, shading_roughness, f0);
         }
+        // The sun through the leaf, and what is deep in a crown seeing less of either.
+        @if(FOLIAGE)
+        if foliage.leaf.x > 0.0 {
+            direct += leaf_light(n, v, l, frame.light_color.rgb, albedo.rgb, foliage.leaf.x) * sun;
+        }
+        @if(FOLIAGE)
+        direct *= mix(1.0, open, 0.5);
     }
     @if(!BARE)
     if frame.light_counts.y > 0u && !toon {

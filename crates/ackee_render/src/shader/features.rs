@@ -8,6 +8,7 @@
 pub const SHADER_FEATURES: &[(&str, &[&str])] = &[
     ("deferred_lighting.wgsl", &["MATERIAL_TABLE"]),
     ("deferred_surface.wgsl", &["MATERIAL_TABLE"]),
+    ("foliage.wgsl", &["FOLIAGE"]),
     ("foliage_shadow.wgsl", &["NO_MIP_BIAS"]),
     ("forward.wgsl", &["SKINNING"]),
     ("impostor_bake.wgsl", &["NO_MIP_BIAS"]),

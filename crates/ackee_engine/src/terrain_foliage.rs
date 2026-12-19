@@ -29,8 +29,8 @@ use std::path::Path;
 use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity, World};
 use ackee_render::{
-    FoliageDesc, FoliageImpostor, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc,
-    FoliageRenderer, GpuImpostor, GpuMesh, ImpostorSettings, Material, Renderer,
+    FoliageDesc, FoliageImpostor, FoliageInstanceDesc, FoliageLayerDesc, FoliageLeaf,
+    FoliageLodDesc, FoliageRenderer, GpuImpostor, GpuMesh, ImpostorSettings, Material, Renderer,
 };
 use ackee_scene::hierarchy::world_transform;
 use ackee_terrain::felled::fallen_pose;
@@ -126,7 +126,7 @@ pub fn load_foliage_layers(manifest: &TerrainManifest, asset_root: &Path) -> Ter
 pub(crate) fn create_foliage_renderer(
     world: &mut World,
     entity: Entity,
-    foliage: &mut TerrainFoliage,
+    (foliage, ground): (&mut TerrainFoliage, Option<ackee_render::FoliageGround>),
     asset_root: &std::path::Path,
     mut load_lod: impl FnMut(&mut World, &str) -> Option<(ackee_core::Handle<GpuMesh>, Handle)>,
 ) {
@@ -139,7 +139,10 @@ pub(crate) fn create_foliage_renderer(
         .map(|(layer, _)| Some(layer.clone()))
         .chain(foliage.trees.iter().cloned())
         .collect();
-    let mut desc = FoliageDesc::default();
+    let mut desc = FoliageDesc {
+        ground,
+        ..Default::default()
+    };
     foliage.render_layers.clear();
     for layer in all {
         let Some(layer) = layer else {
@@ -197,6 +200,7 @@ pub(crate) fn create_foliage_renderer(
                     resolution: settings.resolution,
                     hemisphere: true,
                     roughness,
+                    occlusion: layer.leaf.map_or(0.0, |leaf| leaf.occlusion),
                 };
                 let jobbed = baking.and_then(|((jobs, root), mesh)| {
                     crate::impostors::bake_model_on(
@@ -245,6 +249,15 @@ pub(crate) fn create_foliage_renderer(
             wind_frequency: layer.wind.frequency,
             impostor,
             virtual_geometry,
+            leaf: layer
+                .leaf
+                .map(|leaf| FoliageLeaf {
+                    translucency: leaf.translucency,
+                    occlusion: leaf.occlusion,
+                    variation: leaf.variation,
+                    ground: leaf.ground,
+                })
+                .unwrap_or_default(),
         });
     }
     let Some(renderer) = world.resource_mut::<Renderer>() else {

@@ -335,6 +335,7 @@ fn main() {
             fade: FADE,
         }),
         virtual_geometry: drawn_as,
+        leaf: Default::default(),
     };
 
     let world_for = |renderer: &mut Renderer, way: Way| {
@@ -344,6 +345,7 @@ fn main() {
                      lods_on: bool,
                      drawn_as: Option<Handle<VirtualMesh>>| {
             let foliage = renderer.create_foliage(&FoliageDesc {
+                ground: None,
                 layers: vec![layer(lods_on, drawn_as)],
             });
             renderer.set_foliage_patch(foliage, 0, 0, &palms);

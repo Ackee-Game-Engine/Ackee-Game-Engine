@@ -62,6 +62,9 @@ pub struct ImpostorSettings {
     pub hemisphere: bool,
     /// The roughness the impostor's surface is lit with.
     pub roughness: f32,
+    /// How much the mesh's second UV set's x, the share of the sky a vertex sees
+    /// ([`crate::FoliageLeaf::occlusion`]), darkens the baked colour: 0 not at all.
+    pub occlusion: f32,
 }
 
 impl Default for ImpostorSettings {
@@ -71,6 +74,7 @@ impl Default for ImpostorSettings {
             resolution: 128,
             hemisphere: true,
             roughness: 0.85,
+            occlusion: 0.0,
         }
     }
 }
@@ -320,6 +324,9 @@ struct BatchUniform {
     /// a crowd's impostor does not sway. The layer layout is the foliage's, so the uniform is
     /// its size.
     volume: [f32; 4],
+    /// A model has no [`crate::FoliageLeaf`] and stands on no ground map: zeros.
+    leaf: [f32; 4],
+    ground: [f32; 4],
 }
 
 /// The renderer's impostor layouts and sampler (both halves make bind groups against them), and
@@ -338,6 +345,8 @@ pub(crate) struct ImpostorGpu {
     /// The wind volume a batch's layer group binds (the foliage layer layout's second entry,
     /// Phase 53d): still air, since a mesh's or a crowd's impostor does not sway.
     still_air: Option<wgpu::TextureView>,
+    /// And the ground map it stands on, which is none: the layout's third entry.
+    no_ground: Option<wgpu::TextureView>,
     batch_instances: Option<wgpu::Buffer>,
 }
 
@@ -438,6 +447,7 @@ impl ImpostorGpu {
             bake_pipelines: None,
             batch_uniforms: Vec::new(),
             still_air: None,
+            no_ground: None,
             batch_instances: None,
         }
     }
@@ -1119,6 +1129,9 @@ impl ImpostorGpu {
                 let still_air = self
                     .still_air
                     .get_or_insert_with(|| crate::wind_volume::still_air(device));
+                let no_ground = self
+                    .no_ground
+                    .get_or_insert_with(|| crate::terrain::no_ground_map(device));
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ackee impostor batch"),
                     layout: &layer_layout,
@@ -1130,6 +1143,10 @@ impl ImpostorGpu {
                         wgpu::BindGroupEntry {
                             binding: 1,
                             resource: wgpu::BindingResource::TextureView(still_air),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(no_ground),
                         },
                     ],
                 });
@@ -1144,6 +1161,8 @@ impl ImpostorGpu {
                     fade: [start, end.max(start + 1e-3), 0.0, 0.0],
                     camera: camera.extend(1.0).to_array(),
                     volume: [0.0; 4],
+                    leaf: [0.0; 4],
+                    ground: [0.0; 4],
                 }),
             );
             frame.draws.push(BatchDraw {
@@ -1348,7 +1367,7 @@ fn bake_view(settings: &ImpostorSettings, i: u32, j: u32, center: Vec3, radius: 
     BakeView {
         view_proj: view_proj.to_cols_array_2d(),
         toward: toward.extend(r).to_array(),
-        center: center.extend(0.0).to_array(),
+        center: center.extend(settings.occlusion).to_array(),
     }
 }
 
@@ -1374,9 +1393,12 @@ mod tests {
     fn gpu_structs_match_the_shaders() {
         assert_eq!(size_of::<ImpostorUniform>(), 32);
         assert_eq!(size_of::<ImpostorInstance>() as u64, INSTANCE_SIZE);
-        // A foliage layer's uniform, which the shaders read at group 2: 80 bytes since Phase
-        // 53d's wind volume joined it.
-        assert_eq!(size_of::<BatchUniform>(), 80);
+        // A foliage layer's uniform, which the shaders read at group 2, copied here for a model's
+        // impostors: the two are one size, whatever it grows to.
+        assert_eq!(
+            size_of::<BatchUniform>(),
+            size_of::<crate::foliage::WindUniform>()
+        );
         assert!(size_of::<BakeView>() as u64 <= BAKE_STRIDE);
     }
 

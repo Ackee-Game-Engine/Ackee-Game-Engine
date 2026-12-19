@@ -343,7 +343,6 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
-- Leaves near a planar mirror's height reflected it as if they were the water. They no longer do.
 - A surface whose `specular` is turned down under half no longer mirrors all the light at a grazing angle:
   a matt field or a leaf turned white towards a low sun. Every other material is as it was.
 - The `AgX` tonemapper's picture was encoded twice, which turned its shadows and middle tones pale: middle

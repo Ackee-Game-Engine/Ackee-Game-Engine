@@ -429,6 +429,7 @@ pub fn feed_clouds(world: &mut World, camera: Vec3) {
                     top,
                     density: desc.density,
                     detail,
+                    billow: desc.billow,
                     wind_scale: desc.wind_scale,
                     shadow: desc.shadow,
                 },

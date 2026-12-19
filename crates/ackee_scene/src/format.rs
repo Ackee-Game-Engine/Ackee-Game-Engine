@@ -1159,6 +1159,11 @@ pub struct VolumetricCloudsDesc {
     /// with more of them, below one is a softer, larger sky.
     #[reflect(range(0.25, 4.0))]
     pub detail: f32,
+    /// How deep the billows cut, 0 to 1: 0 is a smooth deck lit evenly by the sky, 1 one whose
+    /// edges are eaten into and whose shape the sun models, over a grey base (the Full tier).
+    #[reflect(range(0.0, 1.0))]
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub billow: f32,
     /// How fast the deck is carried by the weather's wind, as a multiple of it. A cloud a
     /// kilometre and a half up does not travel at the speed the grass is bending at.
     #[reflect(range(0.0, 2.0), label = "Wind scale")]
@@ -1178,6 +1183,7 @@ impl Default for VolumetricCloudsDesc {
             top: 4000.0,
             density: 0.012,
             detail: 1.0,
+            billow: 0.0,
             wind_scale: 0.35,
             shadow: true,
         }

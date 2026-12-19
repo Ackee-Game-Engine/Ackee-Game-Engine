@@ -16,6 +16,15 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Added
 
+- Foliage layers take `leaf`: sun through the leaves, shade inside the crown from the mesh's second
+  UV set, plants that differ in colour, and the colour of the ground they stand on. Terrains take
+  `ground_map`, a picture over the whole terrain that colours and shades its layers, and
+  `far_scale`, which lays the layers larger in the distance, and `specular`, so that a low sun does
+  not bleach grass. `sky_atmosphere` takes `brightness`, so that a computed sky can be as bright for
+  its sun as a real one, and `volumetric_clouds` takes `billow` for deeper-cut clouds. All are off by
+  default
+  ([ADR 0163](docs/adr/0163-leaves-ground-maps-and-a-sky-as-bright-as-its-sun.md)).
+
 - `ackee run --pack` plays the game from its pack, as it ships, cooking first if an asset is
   newer than the pack; its saves stay where a loose run keeps them. `ackee cook --if-changed`
   makes the same check, in well under a second, before it cooks at all.

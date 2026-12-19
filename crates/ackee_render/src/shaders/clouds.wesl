@@ -76,7 +76,8 @@ struct CloudUniform {
     // xy: the quarter-resolution target's size in pixels, z: 1 when the history may be read,
     // w: how much of it to keep
     resolution: vec4<f32>,
-    // rgb: the flash's colour times its strength
+    // rgb: the flash's colour times its strength, w: how deep the billows cut
+    // (CloudSettings::billow in clouds.rs)
     flash_colour: vec4<f32>,
 };
 
@@ -221,7 +222,7 @@ fn cloud_density(f: CloudField, p: vec3<f32>, coverage: f32, fine: bool) -> f32 
         let d = textureSampleLevel(detail_volume, noise_sampler, fine_p, 0.0).rgb;
         let fbm = d.r * 0.625 + d.g * 0.25 + d.b * 0.125;
         let modifier = mix(1.0 - fbm, fbm, clamp(relative * 5.0, 0.0, 1.0));
-        density = clamp(cloud_remap(density, modifier * 0.25, 1.0, 0.0, 1.0), 0.0, 1.0);
+        density = clamp(cloud_remap(density, modifier * mix(0.25, 0.75, clouds.flash_colour.w), 1.0, 0.0, 1.0), 0.0, 1.0);
     }
     // A raining column is a dark one: the drops are bigger and there is more water in the way.
     return density * f.density * mix(1.0, 1.6, f.precipitation);
@@ -378,7 +379,10 @@ fn fs_march(in: FullscreenOut) -> @location(0) vec4<f32> {
         // The ambient falls off towards the base of the deck, which is where the sky has the
         // most cloud between it and the sample.
         let depth = clamp((p.y - f.bottom) / (f.top - f.bottom), 0.0, 1.0);
-        var scatter = ambient * mix(0.45, 1.0, depth) + flash_light(p);
+        // Less of it, and less still towards the base, the deeper the billows cut: the sky lights
+        // every side of a cloud alike, and it is the sun that gives one its shape.
+        let fill = mix(0.45, 1.0, depth) * mix(1.0, 0.25 + 0.3 * depth, clouds.flash_colour.w);
+        var scatter = ambient * fill + flash_light(p);
         if transmittance > LIT_TRANSMITTANCE {
             scatter += sun_light(f, p, cos_theta);
         }

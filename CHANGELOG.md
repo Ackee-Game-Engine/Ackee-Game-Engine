@@ -285,6 +285,8 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Changed
 
+- A foliage layer whose leaves let light through casts its shadow from one side of each card, which is the
+  same shadow for about half the work.
 - A glTF's images kept in files beside it are read as material textures, once a file, and not
   kept in the model (ADR 0161): a game whose models share 4096-pixel sheets -- every part and
   level of detail of a vehicle -- held each sheet decoded once per file naming it, 40 GB in a
@@ -341,6 +343,7 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
+- Leaves near a planar mirror's height reflected it as if they were the water. They no longer do.
 - A surface whose `specular` is turned down under half no longer mirrors all the light at a grazing angle:
   a matt field or a leaf turned white towards a low sun. Every other material is as it was.
 - The `AgX` tonemapper's picture was encoded twice, which turned its shadows and middle tones pale: middle

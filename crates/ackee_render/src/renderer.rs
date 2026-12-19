@@ -18067,6 +18067,10 @@ impl RenderFrame {
         let handle_order = |material: Handle<Material>, mesh: Handle<GpuMesh>| {
             (material.to_bits(), mesh.to_bits())
         };
+        let hidden = crate::hidden::Hidden::asked();
+        if hidden.meshes {
+            opaque.clear();
+        }
         opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         reflection_draws.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         scope_draws.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
@@ -18879,11 +18883,15 @@ impl RenderFrame {
             .chain(occlusion_view.map(|view| view.view_proj))
             .collect();
         let terrain_scope = ackee_core::profile::scope("prepare terrain");
+        let placed_terrains = match hidden.terrain {
+            true => Default::default(),
+            false => content.terrains.as_slice(),
+        };
         let (terrain_draws, terrain_nodes, terrain_shadow_nodes) = self.terrain.prepare(
             &self.device,
             &self.queue,
             &self.drawn.terrains,
-            (&content.terrains, &self.scalability),
+            (placed_terrains, &self.scalability),
             (camera.position, &view_proj),
             &cascade_view_projs,
         );
@@ -19015,6 +19023,7 @@ impl RenderFrame {
             &self.foliage_sway,
             &self.drawn.meshes,
             (camera.position, &view_proj),
+            hidden,
             &cascade_view_projs,
             (&receivers, &sweep),
             &self.scalability,
@@ -21783,7 +21792,7 @@ impl RenderFrame {
             draw_batches(pass, 0..first_blended, depth_reuse);
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
-            if (environment.present() || atmosphere_sky) && !thermal {
+            if (environment.present() || atmosphere_sky) && !thermal && !hidden.sky {
                 match (atmosphere_sky, image_over_atmosphere) {
                     // An image under a computed sky (Phase 50d): the image, its ground and
                     // their shadows, then the air's clouds, haze and fog laid over it.

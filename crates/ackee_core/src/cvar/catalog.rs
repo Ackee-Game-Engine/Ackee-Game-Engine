@@ -130,6 +130,15 @@ pub const RENDERING: &[Def] = &[
         DEV,
     )
     .with_env(&[EnvAlias::value("ACKEE_VOXEL_SETTLE")]),
+    Def::new(
+        "r.hide",
+        Kind::Text,
+        "",
+        "Parts of the scene to leave out, comma-separated, to measure what each costs: `grass` \
+         (foliage that casts no shadow), `trees` (the meshes of foliage that does), \
+         `impostors`, `terrain`, `meshes` (everything else opaque) and `sky`",
+        DEV,
+    ),
     Def::switch(
         "r.dxc",
         "DXC for D3D12 shaders where it is found; off compiles with FXC",

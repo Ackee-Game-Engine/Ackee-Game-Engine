@@ -979,6 +979,7 @@ impl FoliageGpu {
         sways: &FoliageSways,
         meshes: &PoolSnapshot<GpuMesh>,
         (camera, view_proj): (Vec3, &Mat4),
+        hidden: crate::hidden::Hidden,
         cascades: &[Mat4],
         (receivers, sweep): (
             &[Option<crate::shadows::CascadeReceivers>],
@@ -999,7 +1000,10 @@ impl FoliageGpu {
         // traversal's (`virtual_instances`).
         let reach_of = |desc: &FoliageLayerDesc| -> Option<LayerReach> {
             let lods = desc.lods.len().min(MAX_FOLIAGE_LODS);
-            if lods == 0 || (desc.virtual_geometry.is_some() && self.virtual_layers) {
+            if lods == 0
+                || (desc.virtual_geometry.is_some() && self.virtual_layers)
+                || (hidden.grass && !desc.shadows)
+            {
                 return None;
             }
             let reach = scalability.cull_distance(desc.cull_distance);
@@ -1167,10 +1171,16 @@ impl FoliageGpu {
                     }),
                 );
                 let Selected {
-                    candidates,
-                    impostors: chosen,
+                    mut candidates,
+                    impostors: mut chosen,
                     ..
                 } = selected.next().expect("a camera's answer a layer");
+                if hidden.trees && layer_desc.shadows {
+                    candidates.clear();
+                }
+                if hidden.impostors {
+                    chosen.clear();
+                }
                 frame.candidates += candidates.len() as u32;
                 self.grow(device, layer, layer_desc, candidates.len() as u64);
                 if let (

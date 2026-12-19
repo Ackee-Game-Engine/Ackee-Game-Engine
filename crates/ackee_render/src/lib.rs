@@ -52,6 +52,7 @@ pub mod grading;
 pub mod graph;
 pub mod hair;
 mod hair_pass;
+mod hidden;
 pub mod highlight;
 pub mod impostor;
 pub mod low_latency;

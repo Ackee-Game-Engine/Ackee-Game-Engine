@@ -230,7 +230,9 @@ fn tonemap_agx(color: vec3<f32>) -> vec3<f32> {
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
-    return clamp(outset * curved, vec3<f32>(0.0), vec3<f32>(1.0));
+    // The curve answers in display code values, and the surface encodes what it is given: without
+    // this the picture would be encoded twice, and its shadows grey.
+    return pow(clamp(outset * curved, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
 }
 
 // The Khronos PBR neutral curve: in-gamut colours stay put, and only what would clip is

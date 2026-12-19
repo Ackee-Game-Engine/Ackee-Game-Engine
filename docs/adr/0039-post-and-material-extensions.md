@@ -36,7 +36,10 @@ first: a lens blurs light that the shutter has already smeared, and not the othe
 
 ### Four curves, and the first one is bit-identical to what was there
 `Aces` is Narkowicz's fit, unchanged. `AgX` desaturates towards white instead of hue-shifting, so
-a bright blue light stays blue rather than going magenta. `Neutral` is the Khronos PBR neutral
+a bright blue light stays blue rather than going magenta. Its curve answers in display code values,
+which are decoded (a power of 2.2) because the surface encodes every curve's answer; until
+[ADR 0163](0163-leaves-ground-maps-and-a-sky-as-bright-as-its-sun.md) they were not, and its pictures
+were encoded twice. `Neutral` is the Khronos PBR neutral
 curve, for a picture that must match a reference. `Clamp` is no curve, which is what a 2D game
 wants. The grading defaults are neutral and the film effects are off, so a scene that says
 nothing renders byte for byte what it rendered before — which is the property every one of this

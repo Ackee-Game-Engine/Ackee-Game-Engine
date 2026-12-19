@@ -341,6 +341,11 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
+- A surface whose `specular` is turned down under half no longer mirrors all the light at a grazing angle:
+  a matt field or a leaf turned white towards a low sun. Every other material is as it was.
+- The `AgX` tonemapper's picture was encoded twice, which turned its shadows and middle tones pale: middle
+  grey came out at 187 of 255 where it is now 128. A scene that uses it comes out darker and with more
+  contrast; raise `compensation` by about half a stop and take out any `contrast` that made up for it.
 - Foliage whose cards hold a triangle each way round drew half its leaves with their normals turned
   from the light, black in full sun, when the graphics setting `depth_reuse` was on, and baked its
   impostors the same way. It now draws the faces its material asks for in every pass, which is also

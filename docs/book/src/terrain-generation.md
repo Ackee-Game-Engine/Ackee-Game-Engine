@@ -173,7 +173,7 @@ ackee terrain scatter terrain/valley.terrain.ron forest.scatter.ron --props prop
 A foliage layer can draw far instances as octahedral impostors:
 
 ```ron
-impostor: Some((distance: 400.0, fade: 60.0, frames: 8, resolution: 128, level: 0)),
+impostor: Some((distance: 400.0, fade: 60.0, frames: 8, resolution: 128, level: Some(0))),
 ```
 
 `level` is the level of detail it is baked from, 0 the nearest; left out, the last. Trees want 0: the

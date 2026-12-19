@@ -24,6 +24,8 @@ ground under it one flat, repeating sheet. Four separate things made it so.
 - **The ground had one scale.** Layers repeat every few metres to the horizon, where their mips are
   one colour. The macro noise only varied brightness, the grass on it did not follow, and past the
   last shadow cascade nothing under a tree was darker than the open field.
+- **The picture was encoded twice.** AgX's fit answers in display code values, and the surface
+  encoded them again: middle grey showed at 187 of 255, and no shadow was dark.
 
 ## Decision
 
@@ -101,5 +103,5 @@ takes away most of the even fill, the base's first. It adds no texture read.
 - No change to the scripting ABI. `*.foliage.ron` gains `leaf`, `*.terrain.ron` gains `far_scale`,
   `specular` and `ground_map`, `sky_atmosphere` gains `brightness` and
   `volumetric_clouds` gains `billow`, all optional.
-- Foliage under `depth_reuse` looks different, because it was wrong. Nothing else changes until a
-  scene asks.
+- Foliage under `depth_reuse` and every scene graded with `AgX` look different, because they were
+  wrong. Nothing else changes until a scene asks.

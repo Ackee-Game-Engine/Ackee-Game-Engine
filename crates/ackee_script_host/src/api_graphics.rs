@@ -331,9 +331,26 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         }
         return true;
     }
+    // Whether the upscaler, or its quality, that gameplay chose last is still to be applied (the
+    // blend does it in the next update): a scale asked for now is for that one.
+    let upscaler_waits = name == "render_scale" && {
+        let chosen = (get(world, "anti_aliasing"), get(world, "upscaler_quality"));
+        world.resource::<Renderer>().is_some_and(|renderer| {
+            let post = renderer.post_settings();
+            let mode = match post.anti_aliasing {
+                ackee_render::AntiAliasing::Fsr => 3.0,
+                ackee_render::AntiAliasing::Dlss => 4.0,
+                _ => 0.0,
+            };
+            chosen.0 >= 3.0 && chosen != (mode, post.upscaler_quality.index() as f32)
+        })
+    };
     let Some(renderer) = world.resource_mut::<Renderer>() else {
         return false;
     };
+    if matches!(name, "anti_aliasing" | "upscaler_quality") {
+        renderer.set_waiting_upscale(None);
+    }
     let full_tier = renderer.caps().tier == ackee_render::Tier::Full;
     let traces = renderer.caps().ray_query;
     let on = value != 0.0;
@@ -494,7 +511,10 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // The scene's size over the window's. A game offering "render at 1080p" divides by the
         // window's height; the UI stays at the window's size either way.
         "render_scale" => {
-            renderer.set_render_scale(value);
+            match upscaler_waits {
+                true => renderer.set_waiting_upscale(Some(value)),
+                false => renderer.set_render_scale(value),
+            }
             return true;
         }
         // Written straight to the renderer: no scene or volume sets it.
@@ -911,6 +931,32 @@ mod tests {
         let renderer = world.resource::<Renderer>().unwrap();
         assert_eq!(renderer.render_size(), (192, 128));
         assert_eq!(get(&world, "render_scale"), 1.0);
+    }
+
+    /// A game puts its saved settings back in one go, the mode and then the scale, before any of
+    /// them is applied: the scale is the upscaler's, not lost to the mode's own quality. One
+    /// chosen before the quality still gives way to it.
+    #[test]
+    fn a_render_scale_put_back_with_its_upscaler_is_kept() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert!(set(&mut world, "anti_aliasing", 3.0));
+        assert!(set(&mut world, "upscaler_quality", 1.0));
+        assert!(set(&mut world, "render_scale", 0.5));
+        apply(&mut world);
+        let size = |world: &World| world.resource::<Renderer>().unwrap().render_size();
+        assert_eq!(size(&world), (96, 64));
+        apply(&mut world);
+        assert_eq!(size(&world), (96, 64), "and stays");
+        assert!(set(&mut world, "render_scale", 0.75));
+        assert!(set(&mut world, "upscaler_quality", 3.0));
+        apply(&mut world);
+        assert_eq!(size(&world), (96, 64), "the quality chosen last");
+        // Without an upscaler the scale is the plain one, as it was.
+        assert!(set(&mut world, "anti_aliasing", 2.0));
+        apply(&mut world);
+        assert_eq!(size(&world), (192, 128));
     }
 
     /// The scalability settings by name (ADR 0071): their defaults are the renderer's own,

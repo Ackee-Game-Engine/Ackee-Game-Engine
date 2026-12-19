@@ -4335,6 +4335,8 @@ pub(crate) struct RenderAssets {
     decal_images: Option<crate::decals::DecalImages>,
     /// The size of the window or offscreen target, as the main thread knows it.
     output_size: (u32, u32),
+    /// A scale waiting for its upscaler ([`Renderer::set_waiting_upscale`]).
+    upscale_waits: Option<f32>,
     /// Whether the frame half has a virtual geometry streamer, and where the next virtual
     /// mesh's descriptors go in its arrays.
     virtual_streamer: bool,
@@ -6121,6 +6123,7 @@ impl Renderer {
                 terrain_factory: terrain.factory.clone(),
                 decal_images,
                 output_size: (width, height),
+                upscale_waits: None,
                 virtual_streamer: virtual_geometry.is_some(),
                 virtual_placer: Default::default(),
                 shader_sources: ShaderSources::Builtin,
@@ -9093,6 +9096,7 @@ impl Renderer {
     /// While dynamic resolution runs, the scale set here is stored and waits: the controller
     /// chooses the scale until it stops ([`Renderer::set_dynamic_resolution`]).
     pub fn set_render_scale(&mut self, scale: f32) {
+        self.assets.upscale_waits = None;
         let scale = if scale.is_finite() {
             scale.clamp(0.25, 2.0)
         } else {
@@ -9113,6 +9117,16 @@ impl Renderer {
             asked.scale = scale;
         }
         self.apply_sizing();
+    }
+
+    /// A render scale for the upscaler whose mode has been asked for and is not applied yet, as
+    /// a game's saved settings are put back in one go: kept until the mode is, which would
+    /// otherwise start at its quality's own. `None` forgets it: a quality chosen since has the
+    /// last word.
+    pub fn set_waiting_upscale(&mut self, scale: Option<f32>) {
+        self.assets.upscale_waits = scale
+            .filter(|scale| scale.is_finite())
+            .map(|scale| scale.clamp(0.25, 1.0));
     }
 
     /// Brings the frame half's post settings, render scales and DLSS switch up to what was
@@ -11617,9 +11631,10 @@ impl Renderer {
             && (!previous.anti_aliasing.upscales()
                 || previous.upscaler_quality != settings.upscaler_quality)
         {
+            let waiting = self.assets.upscale_waits.take();
             self.assets.settings.render_scale.upscale =
-                settings.upscaler_quality.render_scale().min(1.0);
-            self.assets.settings.render_scale.upscale_by_name = false;
+                waiting.unwrap_or_else(|| settings.upscaler_quality.render_scale().min(1.0));
+            self.assets.settings.render_scale.upscale_by_name = waiting.is_some();
         }
         self.assets.settings.post = settings;
         self.apply_sizing();

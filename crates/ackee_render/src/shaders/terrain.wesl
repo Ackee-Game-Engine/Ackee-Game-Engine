@@ -164,15 +164,17 @@ fn layer_texel(kind: u32, uv: vec2<f32>, layer: u32, dx_in: vec2<f32>, dy_in: ve
 // Explicit gradients keep sampling inside branches valid.
 fn project(kind: u32, pr: Projections, layer: u32, scale: f32) -> array<vec4<f32>, 3> {
     let tiling = terrain.layers[layer].tiling.x * scale;
+    // Laid larger, a layer is read a little softer, or its grain would show as a grid far off.
+    let soft = tiling * select(1.0, 1.8, scale < 1.0);
     var texels = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     if pr.weights.x > 0.0 {
-        texels[0] = layer_texel(kind, pr.uv_x * tiling, layer, pr.dx_x * tiling, pr.dy_x * tiling);
+        texels[0] = layer_texel(kind, pr.uv_x * tiling, layer, pr.dx_x * soft, pr.dy_x * soft);
     }
     if pr.weights.y > 0.0 {
-        texels[1] = layer_texel(kind, pr.uv_y * tiling, layer, pr.dx_y * tiling, pr.dy_y * tiling);
+        texels[1] = layer_texel(kind, pr.uv_y * tiling, layer, pr.dx_y * soft, pr.dy_y * soft);
     }
     if pr.weights.z > 0.0 {
-        texels[2] = layer_texel(kind, pr.uv_z * tiling, layer, pr.dx_z * tiling, pr.dy_z * tiling);
+        texels[2] = layer_texel(kind, pr.uv_z * tiling, layer, pr.dx_z * soft, pr.dy_z * soft);
     }
     return texels;
 }

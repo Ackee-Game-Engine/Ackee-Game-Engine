@@ -276,7 +276,8 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     var far = 0.0;
     if terrain.material.w > 1.0 {
         let reach = distance(position, frame.camera_position.xyz);
-        far = smoothstep(18.0, 90.0, reach);
+        // The band between is the one place both are read, so it is short.
+        far = smoothstep(30.0, 58.0, reach);
     }
 
     // Albedo first: its alpha is the height the layers blend by.
@@ -316,8 +317,10 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         orm += vec3<f32>(texel.r, texel.g * terrain_layer_roughness(layer), texel.b) * w;
         offset += normal_offset(pr, layer_sample(KIND_NORMAL, pr, i, far), layer.tiling.y) * w;
     }
-    let macro_noise = value_noise(position.xz / 47.0) * 0.6 + value_noise(position.xz / 173.0 + 31.7) * 0.4;
-    albedo *= mix(1.0, 0.7 + 0.6 * macro_noise, terrain.material.y);
+    if terrain.material.y > 0.0 {
+        let macro_noise = value_noise(position.xz / 47.0) * 0.6 + value_noise(position.xz / 173.0 + 31.7) * 0.4;
+        albedo *= mix(1.0, 0.7 + 0.6 * macro_noise, terrain.material.y);
+    }
     // The ground map: colour a field or a hillside across, and the shade of what stands on it.
     var ground_shade = 1.0;
     if terrain.ground.z > 0.0 {

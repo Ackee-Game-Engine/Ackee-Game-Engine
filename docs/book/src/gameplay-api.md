@@ -305,7 +305,7 @@ through `graphics` and `set_graphics` like every other name.
 | `backend` | The backend for the next start: 0 auto (Vulkan on Windows, the default measured in [ADR 0066](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md)), 1 Vulkan, 2 Direct3D 12. NaN hands the choice back to `[window] backend`. Reads the saved choice, or what this run was started with |
 | `backend_active` | Read-only: what this run renders on, 1 Vulkan, 2 Direct3D 12, 3 GL, 4 Metal, 5 WebGPU |
 | `backend_fell_back` | Read-only: 1 where the backend asked for did not come up and the window fell back to another (the log says why) |
-| `backend_available_vulkan`, `backend_available_dx12` | Read-only: 1 where this machine has a GPU on that backend. The one running is known at once; the other is asked once, the first time a menu reads it, which takes a moment |
+| `backend_available_vulkan`, `backend_available_dx12` | Read-only: 1 where this machine has a GPU on that backend. The one running is known at once; the other is asked once, in the background from the first time a menu reads it, and reads 1 until the answer is in |
 
 `WGPU_BACKEND` in the environment overrides every choice, as it always has. Only the window
 takes the setting: `--screenshot`, `--simulate`, parity runs and the editor keep rendering on

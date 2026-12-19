@@ -1444,3 +1444,55 @@ fn a_ground_map_colours_the_terrain_it_lies_on() {
         "taken off: {plain:?}, {off:?}"
     );
 }
+
+#[test]
+fn matt_ground_stays_dark_towards_a_low_sun() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| 0);
+    let mut seen = |specular: f32| {
+        let terrain = renderer.create_terrain(&TerrainDesc {
+            tiles: (1, 1),
+            world_size: 64.0,
+            height_scale: 10.0,
+            layers: vec![TerrainLayerLook {
+                albedo: [0.05; 3],
+                ..Default::default()
+            }],
+            height_blend: 0.2,
+            macro_variation: 0.0,
+            far_scale: 0.0,
+            specular,
+            detail: 2.0,
+            slots: 1,
+        });
+        assert!(renderer.upload_terrain_tile(terrain, 0, 0, asset.tile(0, 0)));
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 2.0, 25.0).looking_at(Vec3::ZERO, Vec3::Y),
+            Camera {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                far: 1000.0,
+                ..Default::default()
+            },
+        ));
+        // The sun ahead of the camera and seven degrees up.
+        world.spawn_bundle((
+            Transform::default().looking_to(Vec3::new(0.0, -0.12, 1.0), Vec3::Y),
+            DirectionalLight {
+                shadows: false,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((Transform::default(), TerrainRenderer { terrain }));
+        renderer.render_world(&world).unwrap();
+        let image = renderer.read_pixels().unwrap();
+        luminance(image.pixel(WIDTH / 2, HEIGHT / 2))
+    };
+    let (solid, matt) = (seen(1.0), seen(0.1));
+    assert!(
+        matt > 0 && matt * 3 < solid * 2,
+        "the mirrored sun goes with the mirror: {solid} solid, {matt} matt"
+    );
+}

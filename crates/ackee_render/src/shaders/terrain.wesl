@@ -165,7 +165,7 @@ fn layer_texel(kind: u32, uv: vec2<f32>, layer: u32, dx_in: vec2<f32>, dy_in: ve
 fn project(kind: u32, pr: Projections, layer: u32, scale: f32) -> array<vec4<f32>, 3> {
     let tiling = terrain.layers[layer].tiling.x * scale;
     // Laid larger, a layer is read a little softer, or its grain would show as a grid far off.
-    let soft = tiling * select(1.0, 1.8, scale < 1.0);
+    let soft = tiling * select(1.0, 3.2, scale < 1.0);
     var texels = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     if pr.weights.x > 0.0 {
         texels[0] = layer_texel(kind, pr.uv_x * tiling, layer, pr.dx_x * soft, pr.dy_x * soft);

@@ -516,8 +516,16 @@ fn filter_roughness(normal: vec3<f32>, roughness: f32) -> f32 {
     return clamp(sqrt(sqrt(a * a + kernel)), roughness, 1.0);
 }
 
+// What a surface mirrors at a grazing angle. All of it, for anything that mirrors two hundredths
+// face on, which is every solid there is. Less than that is no solid but something broken up or
+// turned down -- soil, leaves, a material's `specular` -- and it fades out with its own f0, or a
+// field that mirrors nothing from above would still turn white towards a low sun.
+fn fresnel_edge(f0: vec3<f32>) -> f32 {
+    return clamp(max(f0.r, max(f0.g, f0.b)) * 50.0, 0.0, 1.0);
+}
+
 fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
-    return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
+    return f0 + (vec3<f32>(fresnel_edge(f0)) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
 // 3x3 PCF on one layer of a shadow map array; 1 outside the map.
@@ -1509,14 +1517,14 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
             prefiltered = mix(prefiltered, image, image_weight());
         }
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
-        reflected = prefiltered * (f0 * brdf.x + brdf.y);
+        reflected = prefiltered * (f0 * brdf.x + brdf.y * fresnel_edge(f0));
     } else if frame.environment.x <= 0.0 {
         reflected = frame.ambient_color.rgb * f0 * 0.5;
     } else {
         let prefiltered = textureSampleLevel(environment_specular, environment_sampler, env_dir(reflect(-v, n)), roughness * frame.environment.y).rgb
             * frame.environment_tint.rgb;
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
-        reflected = prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
+        reflected = prefiltered * (f0 * brdf.x + brdf.y * fresnel_edge(f0)) * frame.environment.x;
     }
     // A reflection probe stands in for the sky wherever one covers this point: indoors the
     // sky is the wrong answer, and a probe knows what the room looks like.
@@ -1526,7 +1534,7 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
     let probed = vec4<f32>(0.0);
     if probed.a > 0.0 {
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
-        reflected = mix(reflected, probed.rgb * (f0 * brdf.x + brdf.y), probed.a);
+        reflected = mix(reflected, probed.rgb * (f0 * brdf.x + brdf.y * fresnel_edge(f0)), probed.a);
     }
     // Specular occlusion from the ambient occlusion pass: a crease that hides most of the sky
     // hides most of its reflection too, and the more so the smoother the surface. Only the
@@ -1580,7 +1588,7 @@ fn planar_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, position: ve
     }
     let n_dot_v = max(dot(n, v), 1e-4);
     let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
-    return mix(environment, seen.rgb * (f0 * brdf.x + brdf.y), weight * seen.a);
+    return mix(environment, seen.rgb * (f0 * brdf.x + brdf.y * fresnel_edge(f0)), weight * seen.a);
 }
 
 @if(!TIER_FULL)
@@ -1659,7 +1667,7 @@ fn traced_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, n: vec3<f32>
     @if(RAY_QUERY)
     let fade = clamp((cut - roughness) / (0.2 * cut), 0.0, 1.0);
     @if(RAY_QUERY)
-    return mix(environment, traced.rgb * (f0 * brdf.x + brdf.y), fade);
+    return mix(environment, traced.rgb * (f0 * brdf.x + brdf.y * fresnel_edge(f0)), fade);
     @if(!RAY_QUERY)
     return environment;
 }

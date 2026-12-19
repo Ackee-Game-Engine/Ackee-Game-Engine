@@ -124,7 +124,7 @@ fn leaf_light(
     let wrapped = clamp((n_dot_l + 0.6) / 1.6, 0.0, 1.0) - clamp(n_dot_l, 0.0, 1.0);
     let behind = clamp(-n_dot_l, 0.0, 1.0);
     let towards = pow(clamp(dot(v, -l), 0.0, 1.0), 5.0);
-    let through = albedo * vec3<f32>(1.15, 1.2, 0.55);
+    let through = albedo * vec3<f32>(1.05, 1.12, 0.66);
     return through * radiance * (translucency * (max(wrapped, 0.0) + 0.45 * behind + 0.7 * towards) / 3.14159265);
 }
 

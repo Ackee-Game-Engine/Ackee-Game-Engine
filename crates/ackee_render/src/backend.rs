@@ -65,6 +65,7 @@
 //! [ADR 0076]: ../../../docs/adr/0076-the-engines-own-changes-to-wgpu-hal.md
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// The shader compiler's two files, both of which must be in a directory for it to count.
@@ -922,34 +923,65 @@ pub(crate) async fn request_hardware_adapter(
     Ok(adapter)
 }
 
-/// Whether this machine has a hardware adapter on `backend`, asked once a process by making an
-/// instance of that backend alone and listing its adapters (a moment's work, done the first
-/// time an options menu asks). The backend a renderer already runs on is known without asking.
+/// Whether this machine has a hardware adapter on `backend`. The backend a renderer already runs
+/// on is known without asking; the other is asked once a process, by making an instance of that
+/// backend alone and listing its adapters.
+///
+/// That can take the driver many seconds (a first D3D12 instance beside a running Vulkan device
+/// took 9.7 s on an RTX 4070), so it never happens on the caller's thread: the first call starts
+/// it on one of its own, and until that has an answer this says `true`, which is what it turns out
+/// to be on any machine the Full tier runs on. A menu that asks every frame shows the truth when
+/// it is in.
 pub fn available(backend: wgpu::Backend, active: Option<wgpu::Backend>) -> bool {
     if active == Some(backend) {
         return true;
     }
     static VULKAN: OnceLock<bool> = OnceLock::new();
     static DX12: OnceLock<bool> = OnceLock::new();
-    let (cell, backends) = match backend {
-        wgpu::Backend::Vulkan => (&VULKAN, wgpu::Backends::VULKAN),
-        wgpu::Backend::Dx12 if cfg!(windows) => (&DX12, wgpu::Backends::DX12),
+    static ASKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+    let (cell, asked, backends) = match backend {
+        wgpu::Backend::Vulkan => (&VULKAN, &ASKED[0], wgpu::Backends::VULKAN),
+        wgpu::Backend::Dx12 if cfg!(windows) => (&DX12, &ASKED[1], wgpu::Backends::DX12),
         _ => return false,
     };
-    *cell.get_or_init(|| {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
-        });
-        pollster::block_on(instance.enumerate_adapters(backends))
-            .iter()
-            .any(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu)
-    })
+    if let Some(known) = cell.get() {
+        return *known;
+    }
+    if !asked.swap(true, Ordering::AcqRel) {
+        let ask = move || {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends,
+                ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+            });
+            let found = pollster::block_on(instance.enumerate_adapters(backends))
+                .iter()
+                .any(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu);
+            let _ = cell.set(found);
+        };
+        let started = std::thread::Builder::new()
+            .name("backend check".into())
+            .spawn(ask);
+        if let Err(error) = started {
+            tracing::warn!(%error, "cannot ask whether another backend is here");
+        }
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Asking about a backend that is not running must not hold up the frame that asks.
+    #[test]
+    fn asking_about_another_backend_does_not_wait_for_it() {
+        let start = std::time::Instant::now();
+        available(wgpu::Backend::Vulkan, None);
+        available(wgpu::Backend::Dx12, None);
+        assert!(start.elapsed() < std::time::Duration::from_millis(50));
+        assert!(available(wgpu::Backend::Vulkan, Some(wgpu::Backend::Vulkan)));
+        assert!(!available(wgpu::Backend::Gl, None));
+    }
 
     #[test]
     fn a_backend_choice_reads_as_it_is_written() {

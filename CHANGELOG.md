@@ -27,6 +27,9 @@ the Apple half of Phase 100 (100A) record it.
   default
   ([ADR 0163](docs/adr/0163-leaves-ground-maps-and-a-sky-as-bright-as-its-sun.md)).
 
+- The console variable `r.hide` leaves parts of the scene out of a development build's frame (`grass`,
+  `trees`, `impostors`, `terrain`, `meshes`, `sky`), to measure what each costs.
+
 - `ackee run --pack` plays the game from its pack, as it ships, cooking first if an asset is
   newer than the pack; its saves stay where a loose run keeps them. `ackee cook --if-changed`
   makes the same check, in well under a second, before it cooks at all.
@@ -285,6 +288,11 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Changed
 
+- Forests and crowded scenes draw faster, with the same picture. Distant trees drawn as impostors are
+  dropped where nearer ones hide them before they are lit (on Vulkan before their shader runs at
+  all); the sun's cascades leave out the foliage whose shadows cannot fall into the view, as they
+  did meshes; foliage is picked on the worker pool; and materials that say the same thing, as the
+  parts and levels of detail of one model often do, are drawn as one.
 - A glTF's images kept in files beside it are read as material textures, once a file, and not
   kept in the model (ADR 0161): a game whose models share 4096-pixel sheets -- every part and
   level of detail of a vehicle -- held each sheet decoded once per file naming it, 40 GB in a
@@ -343,6 +351,8 @@ the Apple half of Phase 100 (100A) record it.
 
 - A surface whose `specular` is turned down under half no longer mirrors all the light at a grazing angle:
   a matt field or a leaf turned white towards a low sun. Every other material is as it was.
+- A `render_scale` set together with the upscaler it is for, as a game putting its saved settings back
+  does, is kept; it was lost to the quality mode's own scale.
 - The `AgX` tonemapper's picture was encoded twice, which turned its shadows and middle tones pale: middle
   grey came out at 187 of 255 where it is now 128. A scene that uses it comes out darker and with more
   contrast; raise `compensation` by about half a stop and take out any `contrast` that made up for it.

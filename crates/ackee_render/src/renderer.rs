@@ -18978,6 +18978,7 @@ impl RenderFrame {
             &self.drawn.meshes,
             (camera.position, &view_proj),
             &cascade_view_projs,
+            (&receivers, &sweep),
             &self.scalability,
             &self.drawn.impostors,
         );

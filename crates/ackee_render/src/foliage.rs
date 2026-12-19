@@ -905,6 +905,10 @@ impl FoliageGpu {
         meshes: &PoolSnapshot<GpuMesh>,
         (camera, view_proj): (Vec3, &Mat4),
         cascades: &[Mat4],
+        (receivers, sweep): (
+            &[Option<crate::shadows::CascadeReceivers>],
+            &crate::shadows::ShadowSweep,
+        ),
         scalability: &crate::scalability::Scalability,
         impostors: &PoolSnapshot<crate::impostor::GpuImpostor>,
     ) -> FoliageFrame {
@@ -914,6 +918,103 @@ impl FoliageGpu {
         };
         let planes = normalized_planes(view_proj);
         let cascade_planes: Vec<[Vec4; 6]> = cascades.iter().map(normalized_planes).collect();
+        // How far a layer reaches this frame, and its switch distances, under the scalability
+        // settings (ADR 0071), which leave them as they are by default. `None` for a layer
+        // nothing here draws: one without levels, or drawn as virtual geometry, which is the
+        // traversal's (`virtual_instances`).
+        let reach_of = |desc: &FoliageLayerDesc| -> Option<LayerReach> {
+            let lods = desc.lods.len().min(MAX_FOLIAGE_LODS);
+            if lods == 0 || (desc.virtual_geometry.is_some() && self.virtual_layers) {
+                return None;
+            }
+            let reach = scalability.cull_distance(desc.cull_distance);
+            // Its impostor, where it has one baked: the meshes fade out from `start` and are
+            // gone at `end`, and stop being drawn there (shadows still reach `reach`).
+            let impostor = desc.impostor.and_then(|i| {
+                let set = impostors.get(i.impostor)?;
+                let start = scalability.switch_distance(i.distance);
+                let end = scalability.switch_distance(i.distance + i.fade.max(0.0));
+                (start < reach).then_some((i.impostor, set.bounds(), start, end.max(start + 1e-3)))
+            });
+            Some(LayerReach {
+                lods,
+                reach,
+                impostor,
+                mesh_reach: impostor.map_or(reach, |(_, _, _, end)| end.min(reach)),
+                lod_ends: std::array::from_fn(|i| {
+                    desc.lods
+                        .get(i)
+                        .map_or(f32::MAX, |lod| scalability.switch_distance(lod.distance))
+                }),
+            })
+        };
+        // Which instances each view takes, found on the pool: a wood is tens of thousands of
+        // instances tested against every cascade, which on one thread was most of the frame's
+        // preparation. A task takes a few thousand of a layer's instances for one view, however
+        // dense the layer, and the answers are put together in this order, so the buffers are
+        // the ones a serial walk would have written.
+        let mut near_patches: Vec<Vec<&Patch>> = Vec::new();
+        let mut jobs: Vec<SelectJob> = Vec::new();
+        let mut answers = 0;
+        for set in placed.iter().filter_map(|&handle| foliage.get(handle)) {
+            let reaches: Vec<Option<LayerReach>> = set.desc.layers.iter().map(reach_of).collect();
+            // A layer's patches within its reach, in their keys' order.
+            let mut near: Vec<Vec<(u64, &Patch)>> = vec![Vec::new(); reaches.len()];
+            for (&key, patch) in &set.patches {
+                if let Some(Some(reach)) = reaches.get(patch.layer)
+                    && patch.center.distance(camera) - patch.radius <= reach.reach
+                {
+                    near[patch.layer].push((key, patch));
+                }
+            }
+            for (index, (reach, mut near)) in reaches.into_iter().zip(near).enumerate() {
+                let (Some(reach), Some(&bounds)) = (reach, set.bounds.get(index)) else {
+                    continue;
+                };
+                near.sort_unstable_by_key(|&(key, _)| key);
+                let near: Vec<&Patch> = near.into_iter().map(|(_, patch)| patch).collect();
+                let runs = select_runs(&near);
+                let patches = near_patches.len();
+                near_patches.push(near);
+                let views = match set.desc.layers[index].shadows {
+                    true => cascades.len(),
+                    false => 0,
+                };
+                for view in 0..=views {
+                    jobs.extend(runs.iter().map(|&run| SelectJob {
+                        reach,
+                        bounds,
+                        patches,
+                        run,
+                        answer: answers,
+                        cascade: view.checked_sub(1),
+                    }));
+                    answers += 1;
+                }
+            }
+        }
+        let mut selected: Vec<Selected> = Vec::new();
+        selected.resize_with(answers, Selected::default);
+        {
+            ackee_core::profile_scope!("foliage lists");
+            let parts = ackee_core::tasks::par_chunks_here(&jobs, 1, |_, job| {
+                let job = &job[0];
+                let view = match job.cascade {
+                    None => (&planes, None),
+                    Some(cascade) => (
+                        &cascade_planes[cascade],
+                        // A view past the cascades (the rain occlusion map) has no slice.
+                        receivers.get(cascade).copied().flatten(),
+                    ),
+                };
+                let patches = &near_patches[job.patches][job.run.0..job.run.1];
+                job.select(patches, camera, view, sweep, scalability)
+            });
+            for (job, part) in jobs.iter().zip(parts) {
+                selected[job.answer].append(part);
+            }
+        }
+        let mut selected = selected.into_iter();
         let mut encoder = None;
         for &handle in placed {
             let Some(set) = foliage.get(handle) else {
@@ -921,7 +1022,7 @@ impl FoliageGpu {
             };
             let GpuFoliage {
                 desc,
-                patches,
+                patches: _,
                 bounds,
             } = set;
             let FoliageSway { time, wind } = sways.get(&handle).copied().unwrap_or_default();
@@ -929,8 +1030,6 @@ impl FoliageGpu {
                 .sets
                 .entry(handle)
                 .or_insert_with(|| self.create_layers(device, desc));
-            let mut keys: Vec<&u64> = patches.keys().collect();
-            keys.sort_unstable();
             for (index, ((layer_desc, layer), &(radius, center_height))) in desc
                 .layers
                 .iter()
@@ -938,29 +1037,17 @@ impl FoliageGpu {
                 .zip(bounds)
                 .enumerate()
             {
-                let lods = layer_desc.lods.len().min(MAX_FOLIAGE_LODS);
-                // A layer drawn as virtual geometry is the traversal's (`virtual_instances`).
-                if lods == 0 || (layer_desc.virtual_geometry.is_some() && self.virtual_layers) {
+                let Some(LayerReach {
+                    lods,
+                    impostor,
+                    mesh_reach,
+                    lod_ends,
+                    ..
+                }) = reach_of(layer_desc)
+                else {
                     continue;
-                }
+                };
                 let direction = wind.direction.normalize_or(Vec3::X);
-                // The layer's reach and its switch distances under the scalability settings
-                // (ADR 0071), which leave them as they are by default.
-                let reach = scalability.cull_distance(layer_desc.cull_distance);
-                // Its impostor, where it has one baked: the meshes fade out from `start` and
-                // are gone at `end`, and stop being drawn there (shadows still reach `reach`).
-                let impostor = layer_desc.impostor.and_then(|i| {
-                    let set = impostors.get(i.impostor)?;
-                    let start = scalability.switch_distance(i.distance);
-                    let end = scalability.switch_distance(i.distance + i.fade.max(0.0));
-                    (start < reach).then_some((
-                        i.impostor,
-                        set.bounds(),
-                        start,
-                        end.max(start + 1e-3),
-                    ))
-                });
-                let mesh_reach = impostor.map_or(reach, |(_, _, _, end)| end.min(reach));
                 queue.write_buffer(
                     &layer.wind,
                     0,
@@ -982,63 +1069,13 @@ impl FoliageGpu {
                         volume: self.wind_volume.1,
                     }),
                 );
-                let thinned = scalability.foliage_density < 1.0;
-                let kept = |instance: &InstanceGpu| {
-                    !thinned
-                        || scalability.keeps_foliage([
-                            instance.placement[0],
-                            instance.placement[1],
-                            instance.placement[2],
-                        ])
-                };
-                // Patches in view and within reach.
-                let mut candidates: Vec<InstanceGpu> = Vec::new();
-                let mut shadow_patches: Vec<&Patch> = Vec::new();
-                for key in &keys {
-                    let patch = &patches[*key];
-                    if patch.layer != index {
-                        continue;
-                    }
-                    let near = patch.center.distance(camera) - patch.radius <= reach;
-                    if !near {
-                        continue;
-                    }
-                    let sphere_radius = patch.radius + radius * 4.0;
-                    if layer_desc.shadows {
-                        shadow_patches.push(patch);
-                    }
-                    if sphere_in(&planes, patch.center, sphere_radius) {
-                        match thinned {
-                            true => candidates
-                                .extend(patch.instances.iter().filter(|i| kept(i)).copied()),
-                            false => candidates.extend_from_slice(&patch.instances),
-                        }
-                    }
-                }
+                let Selected {
+                    candidates,
+                    impostors: chosen,
+                    ..
+                } = selected.next().expect("a camera's answer a layer");
                 frame.candidates += candidates.len() as u32;
                 self.grow(device, layer, layer_desc, candidates.len() as u64);
-                let lod_ends = std::array::from_fn::<f32, 4, _>(|i| {
-                    layer_desc
-                        .lods
-                        .get(i)
-                        .map_or(f32::MAX, |lod| scalability.switch_distance(lod.distance))
-                });
-                let lod_within = |instance: &InstanceGpu, limit: f32| -> Option<usize> {
-                    let base = Vec3::from_slice(&instance.placement[..3]);
-                    let distance = base.distance(camera);
-                    if distance > limit {
-                        return None;
-                    }
-                    Some(
-                        (0..lods)
-                            .find(|&l| distance <= lod_ends[l])
-                            .unwrap_or(lods - 1),
-                    )
-                };
-                // The camera draws meshes out to where the impostor has taken over; shadows,
-                // out to the cull distance.
-                let lod_of = |instance: &InstanceGpu| lod_within(instance, mesh_reach);
-                let shadow_lod_of = |instance: &InstanceGpu| lod_within(instance, reach);
                 if let (
                     Some(pipeline),
                     Some(candidate_buffer),
@@ -1125,7 +1162,9 @@ impl FoliageGpu {
                         if !sphere_in(&planes, center, radius * scale) {
                             continue;
                         }
-                        if let Some(lod) = lod_of(instance) {
+                        // The camera draws meshes out to where the impostor has taken over.
+                        let distance = base.distance(camera);
+                        if let Some(lod) = level_within(&lod_ends, lods, distance, mesh_reach) {
                             blocks[lod].push(*instance);
                         }
                     }
@@ -1150,20 +1189,7 @@ impl FoliageGpu {
 
                 // The impostor: every candidate past where it starts and within reach, in
                 // view, the same on both tiers.
-                if let Some((handle_of, (center, radius), start, _)) = impostor {
-                    let mut chosen: Vec<InstanceGpu> = Vec::new();
-                    for instance in &candidates {
-                        let scale = instance.placement[3];
-                        let base = Vec3::from_slice(&instance.placement[..3]);
-                        let distance = base.distance(camera);
-                        if distance <= start || distance > reach {
-                            continue;
-                        }
-                        let at = base + Quat::from_array(instance.rotation) * (center * scale);
-                        if sphere_in(&planes, at, radius * scale.abs()) {
-                            chosen.push(*instance);
-                        }
-                    }
+                if let Some((handle_of, ..)) = impostor {
                     if !chosen.is_empty() {
                         let needed = chosen.len() as u64;
                         if needed > layer.impostor_capacity {
@@ -1187,30 +1213,8 @@ impl FoliageGpu {
                 // camera sees them at.
                 if layer_desc.shadows && !cascades.is_empty() {
                     let mut shadow_instances: Vec<InstanceGpu> = Vec::new();
-                    for (cascade, planes) in cascade_planes.iter().enumerate() {
-                        let mut blocks: Vec<Vec<InstanceGpu>> = vec![Vec::new(); lods];
-                        for patch in &shadow_patches {
-                            if !sphere_in(planes, patch.center, patch.radius + radius * 4.0) {
-                                continue;
-                            }
-                            for instance in patch.instances.iter() {
-                                if !kept(instance) {
-                                    continue;
-                                }
-                                let scale = instance.placement[3];
-                                let base = Vec3::from_slice(&instance.placement[..3]);
-                                if !sphere_in(
-                                    planes,
-                                    base + instance.up() * (center_height * scale),
-                                    radius * scale,
-                                ) {
-                                    continue;
-                                }
-                                if let Some(lod) = shadow_lod_of(instance) {
-                                    blocks[lod].push(*instance);
-                                }
-                            }
-                        }
+                    for cascade in 0..cascades.len() {
+                        let blocks = selected.next().expect("a cascade's answer a layer").shadows;
                         for (lod, block) in blocks.into_iter().enumerate() {
                             if block.is_empty() {
                                 continue;
@@ -1526,6 +1530,176 @@ fn create_buffer(device: &wgpu::Device, label: &str, size: u64, storage: bool) -
     })
 }
 
+/// How far one layer reaches in a frame, and where its levels switch.
+#[derive(Debug, Clone, Copy)]
+struct LayerReach {
+    lods: usize,
+    reach: f32,
+    /// The impostor, its bounds, and where it starts and has taken over.
+    #[allow(clippy::type_complexity)]
+    impostor: Option<(Handle<crate::impostor::GpuImpostor>, (Vec3, f32), f32, f32)>,
+    /// Where the meshes stop: at the impostor's end, or at the reach.
+    mesh_reach: f32,
+    lod_ends: [f32; 4],
+}
+
+/// One layer against one view: the camera, or a cascade.
+#[derive(Debug, Clone, Copy)]
+struct SelectJob {
+    reach: LayerReach,
+    bounds: (f32, f32),
+    /// Which of the frame's lists of near patches is the layer's.
+    patches: usize,
+    /// The patches of that list the task takes, from and up to.
+    run: (usize, usize),
+    /// Which layer and view the answer is for, counted over the frame.
+    answer: usize,
+    cascade: Option<usize>,
+}
+
+/// How many instances a task of the selection takes, give or take a patch: enough to be worth
+/// a worker's while, few enough that one dense layer is shared out.
+const SELECT_RUN: usize = 4096;
+
+/// A layer's near patches in runs of about [`SELECT_RUN`] instances, in order; one empty run
+/// for none, so every layer and view has an answer.
+fn select_runs(patches: &[&Patch]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let (mut start, mut held) = (0, 0);
+    for (index, patch) in patches.iter().enumerate() {
+        held += patch.instances.len();
+        if held >= SELECT_RUN {
+            runs.push((start, index + 1));
+            (start, held) = (index + 1, 0);
+        }
+    }
+    if start < patches.len() || runs.is_empty() {
+        runs.push((start, patches.len()));
+    }
+    runs
+}
+
+/// What a [`SelectJob`] found.
+#[derive(Debug, Default)]
+struct Selected {
+    /// The camera's: every instance of a patch in view, for the culling pass.
+    candidates: Vec<InstanceGpu>,
+    /// The camera's: those drawn as the impostor.
+    impostors: Vec<InstanceGpu>,
+    /// A cascade's: the instances it draws, by level.
+    shadows: Vec<Vec<InstanceGpu>>,
+}
+
+impl Selected {
+    /// Adds what the next run of the same layer and view found.
+    fn append(&mut self, mut next: Self) {
+        self.candidates.append(&mut next.candidates);
+        self.impostors.append(&mut next.impostors);
+        self.shadows
+            .resize_with(self.shadows.len().max(next.shadows.len()), Vec::new);
+        for (level, more) in self.shadows.iter_mut().zip(&mut next.shadows) {
+            level.append(more);
+        }
+    }
+}
+
+/// The level drawn at `distance`, none past `limit`.
+fn level_within(lod_ends: &[f32; 4], lods: usize, distance: f32, limit: f32) -> Option<usize> {
+    (distance <= limit).then(|| {
+        (0..lods)
+            .find(|&l| distance <= lod_ends[l])
+            .unwrap_or(lods - 1)
+    })
+}
+
+impl SelectJob {
+    fn select(
+        &self,
+        patches: &[&Patch],
+        camera: Vec3,
+        (planes, receivers): (&[Vec4; 6], Option<crate::shadows::CascadeReceivers>),
+        sweep: &crate::shadows::ShadowSweep,
+        scalability: &crate::scalability::Scalability,
+    ) -> Selected {
+        let (radius, center_height) = self.bounds;
+        let LayerReach {
+            lods,
+            reach,
+            impostor,
+            lod_ends,
+            ..
+        } = self.reach;
+        let thinned = scalability.foliage_density < 1.0;
+        let kept = |instance: &InstanceGpu| {
+            !thinned
+                || scalability.keeps_foliage([
+                    instance.placement[0],
+                    instance.placement[1],
+                    instance.placement[2],
+                ])
+        };
+        let patch_radius = |patch: &Patch| patch.radius + radius * 4.0;
+        let mut found = Selected::default();
+        if self.cascade.is_none() {
+            for patch in patches {
+                if !sphere_in(planes, patch.center, patch_radius(patch)) {
+                    continue;
+                }
+                match thinned {
+                    true => found
+                        .candidates
+                        .extend(patch.instances.iter().filter(|i| kept(i)).copied()),
+                    false => found.candidates.extend_from_slice(&patch.instances),
+                }
+            }
+            if let Some((_, (center, radius), start, _)) = impostor {
+                for instance in &found.candidates {
+                    let scale = instance.placement[3];
+                    let base = Vec3::from_slice(&instance.placement[..3]);
+                    let distance = base.distance(camera);
+                    if distance <= start || distance > reach {
+                        continue;
+                    }
+                    let at = base + Quat::from_array(instance.rotation) * (center * scale);
+                    if sphere_in(planes, at, radius * scale.abs()) {
+                        found.impostors.push(*instance);
+                    }
+                }
+            }
+            return found;
+        }
+        // A cascade leaves out what cannot darken the slice of the view it is read for, as it
+        // does the meshes (`CascadeReceivers`): a wood behind the camera is in the far
+        // cascade's box, and its shadows fall behind the camera too.
+        let reaches_slice = |center: Vec3, radius: f32| {
+            receivers.is_none_or(|slice| slice.reached_by(center, radius, sweep))
+        };
+        found.shadows = vec![Vec::new(); lods];
+        for patch in patches {
+            let around = patch_radius(patch);
+            if !sphere_in(planes, patch.center, around) || !reaches_slice(patch.center, around) {
+                continue;
+            }
+            for instance in patch.instances.iter().filter(|i| kept(i)) {
+                let base = Vec3::from_slice(&instance.placement[..3]);
+                let distance = base.distance(camera);
+                // Shadows reach the cull distance whatever the impostor has taken over.
+                let Some(lod) = level_within(&lod_ends, lods, distance, reach) else {
+                    continue;
+                };
+                let scale = instance.placement[3];
+                let center = base + instance.up() * (center_height * scale);
+                if sphere_in(planes, center, radius * scale)
+                    && reaches_slice(center, radius * scale)
+                {
+                    found.shadows[lod].push(*instance);
+                }
+            }
+        }
+        found
+    }
+}
+
 /// The frustum's planes, scaled so their normals have unit length (for sphere tests).
 fn normalized_planes(view_proj: &Mat4) -> [Vec4; 6] {
     Frustum::new(view_proj)
@@ -1658,5 +1832,114 @@ mod tests {
         // 12 m to the side at 10 m depth: 2 m past the 45° plane, about 1.41 m away from it.
         assert!(!sphere_in(&planes, Vec3::new(12.0, 0.0, -10.0), 1.3));
         assert!(sphere_in(&planes, Vec3::new(12.0, 0.0, -10.0), 1.5));
+    }
+
+    /// A cascade leaves out the instances whose shadows fall where the camera reads nothing of
+    /// it, and no others; what is left keeps its order, so the buffers are a subset of the ones
+    /// drawn without the test.
+    #[test]
+    fn a_cascade_drops_only_instances_whose_shadows_miss_its_slice() {
+        use ackee_core::math::Mat4;
+        let projection = ackee_core::math::camera::rh::proj::directx::perspective(
+            60f32.to_radians(),
+            1.0,
+            0.1,
+            300.0,
+        );
+        let camera = Vec3::new(0.0, 2.0, 0.0);
+        // Looking along -Z, the sun shining the same way and down: a post behind the camera
+        // throws its shadow forward, but only by about its own height.
+        let sun = Vec3::new(0.0, -1.0, -1.0).normalize();
+        let cascades = crate::shadows::cascades(
+            &Mat4::from_translation(camera),
+            &projection,
+            0.1,
+            300.0,
+            sun,
+            2,
+            &crate::shadows::ShadowSettings::default(),
+        );
+        let sweep = crate::shadows::ShadowSweep {
+            direction: sun,
+            floor: 0.0,
+        };
+        let instances: Vec<InstanceGpu> = (-60..=60)
+            .map(|z| InstanceGpu {
+                placement: [0.0, 0.0, z as f32, 1.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            })
+            .collect();
+        let patch = Patch {
+            layer: 0,
+            instances: instances.into(),
+            center: Vec3::ZERO,
+            radius: 60.0,
+        };
+        let (radius, height) = (2.0, 2.0);
+        let mut dropped = 0;
+        for (index, cascade) in cascades.iter().enumerate() {
+            let job = SelectJob {
+                reach: LayerReach {
+                    lods: 1,
+                    reach: 200.0,
+                    impostor: None,
+                    mesh_reach: 200.0,
+                    lod_ends: [f32::MAX; 4],
+                },
+                bounds: (radius, height),
+                patches: 0,
+                run: (0, 1),
+                answer: 0,
+                cascade: Some(index),
+            };
+            let planes = normalized_planes(&cascade.view_proj);
+            let pick = |receivers| {
+                let found = job.select(
+                    &[&patch],
+                    camera,
+                    (&planes, receivers),
+                    &sweep,
+                    &crate::scalability::Scalability::default(),
+                );
+                found.shadows.concat()
+            };
+            let (all, kept) = (pick(None), pick(cascade.receivers));
+            let slice = cascade.receivers.expect("a perspective camera's has one");
+            let reached: Vec<InstanceGpu> = all
+                .iter()
+                .filter(|i| {
+                    let base = Vec3::from_slice(&i.placement[..3]);
+                    slice.reached_by(base + Vec3::Y * height, radius, &sweep)
+                })
+                .copied()
+                .collect();
+            assert_eq!(kept, reached, "cascade {index}");
+            assert!(!kept.is_empty(), "cascade {index} draws what is in view");
+            dropped += all.len() - kept.len();
+        }
+        assert!(dropped > 0, "the posts well behind the camera are left out");
+    }
+
+    /// However dense a layer, its tasks take every patch once and in order.
+    #[test]
+    fn a_layers_runs_cover_its_patches_in_order() {
+        let patch = |count: usize| Patch {
+            layer: 0,
+            instances: vec![InstanceGpu::zeroed(); count].into(),
+            center: Vec3::ZERO,
+            radius: 1.0,
+        };
+        for counts in [vec![], vec![3], vec![0, 5000, 10, 4086, 1], vec![900; 40]] {
+            let patches: Vec<Patch> = counts.iter().map(|&count| patch(count)).collect();
+            let runs = select_runs(&patches.iter().collect::<Vec<_>>());
+            let mut next = 0;
+            for &(start, end) in &runs {
+                assert_eq!(start, next, "{counts:?}: {runs:?}");
+                next = end;
+            }
+            assert_eq!(next, patches.len(), "{counts:?}: {runs:?}");
+        }
+        let dense: Vec<Patch> = (0..40).map(|_| patch(900)).collect();
+        assert!(select_runs(&dense.iter().collect::<Vec<_>>()).len() >= 8);
     }
 }

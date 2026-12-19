@@ -371,6 +371,73 @@ fn a_layer_without_impostors_renders_unchanged() {
     }
 }
 
+/// A wood many trees deep is the same picture over the pre-pass's depth as without it: an
+/// impostor hidden behind another is dropped before it is lit, and nothing else is.
+#[test]
+fn a_deep_wood_is_the_same_over_the_pre_pass_depth() {
+    let wood: Vec<FoliageInstanceDesc> = (0..1_600)
+        .map(|i| {
+            let (x, z) = ((i % 40) as f32 * 5.0 - 100.0, (i / 40) as f32 * -5.0 - 30.0);
+            instance(
+                x + ((i * 7) % 5) as f32 * 0.6,
+                z - ((i * 3) % 5) as f32 * 0.6,
+            )
+        })
+        .collect();
+    let camera =
+        Transform::from_xyz(0.0, 25.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -70.0), Vec3::Y);
+    let shot = |reuse: bool| {
+        let mut renderer = headless_renderer()?;
+        if renderer.info().tier != Tier::Full {
+            eprintln!("skipping: only the Full tier draws over the pre-pass's depth");
+            return None;
+        }
+        // Temporal anti-aliasing has a pre-pass to draw over.
+        let mut settings = renderer.post_settings();
+        settings.anti_aliasing = AntiAliasing::Taa;
+        renderer.set_post_settings(settings);
+        renderer.set_depth_reuse(reuse);
+        let tree = tree(&mut renderer);
+        let impostor = renderer.bake_impostor(&[tree], ImpostorSettings::default());
+        let foliage = layer(
+            &mut renderer,
+            tree,
+            Some(FoliageImpostor {
+                impostor,
+                distance: 40.0,
+                fade: 10.0,
+            }),
+        );
+        // The farthest rows first, so what is drawn first is what is hidden last.
+        for (k, patch) in wood.chunks(200).enumerate() {
+            renderer.set_foliage_patch(foliage, 7 - k as u64, 0, patch);
+        }
+        let image = render(&mut renderer, &world_with(camera, foliage));
+        let stats = renderer.stats();
+        assert_eq!(stats.depth_reused, reuse, "{stats:?}");
+        assert!(stats.foliage_impostors > 500, "{stats:?}");
+        save(&image, &format!("impostor_deep_wood_{reuse}.png"));
+        Some(image)
+    };
+    let Some(before) = shot(false) else {
+        return;
+    };
+    let after = shot(true).unwrap();
+    let pixels = |image: &ImageData| image.rgba8.as_chunks::<4>().0.to_vec();
+    let (before, after) = (pixels(&before), pixels(&after));
+    assert!(before.iter().filter(|p| covered(p)).count() > 20_000);
+    let changed = before
+        .iter()
+        .zip(&after)
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2))
+        .count();
+    assert!(
+        changed * 1000 <= before.len(),
+        "{changed} of {} pixels changed",
+        before.len()
+    );
+}
+
 /// Ten thousand trees over a square kilometre: the far ones are one quad each, drawn in one
 /// instanced draw, and only the near ones are meshes.
 #[test]

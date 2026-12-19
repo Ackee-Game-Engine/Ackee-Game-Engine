@@ -339,6 +339,10 @@ pub(crate) struct ImpostorGpu {
     /// Phase 53d): still air, since a mesh's or a crowd's impostor does not sway.
     still_air: Option<wgpu::TextureView>,
     batch_instances: Option<wgpu::Buffer>,
+    /// The pre-pass's depth as the forward pipeline over it reads it: the layout, and the group
+    /// with the generation of the targets it was made for.
+    pre_pass_layout: wgpu::BindGroupLayout,
+    pre_pass: Option<(u64, wgpu::BindGroup)>,
 }
 
 impl std::fmt::Debug for ImpostorGpu {
@@ -428,7 +432,22 @@ impl ImpostorGpu {
                 count: None,
             }],
         });
+        let pre_pass_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee impostor pre-pass depth layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
         Self {
+            pre_pass_layout,
+            pre_pass: None,
             layout,
             sampler,
             bake_layout,
@@ -440,6 +459,32 @@ impl ImpostorGpu {
             still_air: None,
             batch_instances: None,
         }
+    }
+
+    /// Takes the depth the pre-pass draws, for a frame whose forward pass goes over it; made
+    /// again when the targets are (`generation`).
+    pub fn set_pre_pass_depth(
+        &mut self,
+        device: &wgpu::Device,
+        depth: &wgpu::TextureView,
+        generation: u64,
+    ) {
+        if self
+            .pre_pass
+            .as_ref()
+            .is_some_and(|(g, _)| *g == generation)
+        {
+            return;
+        }
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee impostor pre-pass depth"),
+            layout: &self.pre_pass_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(depth),
+            }],
+        });
+        self.pre_pass = Some((generation, group));
     }
 
     /// The layout an impostor's bind group is made against, and its sampler: what the assets
@@ -704,10 +749,23 @@ impl ImpostorGpu {
         };
         let cache = inputs.cache.as_ref();
         let forward_layout = layout("ackee impostor layout", &inputs.frame_layout);
+        let reuse_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee impostor layout over the pre-pass depth"),
+            bind_group_layouts: &[
+                Some(&inputs.frame_layout),
+                Some(&self.layout),
+                Some(&inputs.layer_layout),
+                Some(&self.pre_pass_layout),
+            ],
+            immediate_size: 0,
+        });
         let forward = |reuse: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee impostor pipeline"),
-                layout: Some(&forward_layout),
+                layout: Some(match reuse {
+                    true => &reuse_layout,
+                    false => &forward_layout,
+                }),
                 vertex: wgpu::VertexState {
                     module: &forward_shader,
                     entry_point: Some("vs_impostor"),
@@ -722,7 +780,10 @@ impl ImpostorGpu {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &forward_shader,
-                    entry_point: Some("fs_impostor"),
+                    entry_point: Some(match reuse {
+                        true => "fs_impostor_reuse",
+                        false => "fs_impostor",
+                    }),
                     compilation_options: Default::default(),
                     targets: &[target(hdr)],
                 }),
@@ -1276,6 +1337,13 @@ impl ImpostorGpu {
         pass.set_bind_group(0, frame_group, &[]);
         pass.set_bind_group(1, &impostor.group, &[]);
         pass.set_bind_group(2, layer_group, &[]);
+        if reuse {
+            let (_, depth) = self
+                .pre_pass
+                .as_ref()
+                .expect("a frame over the pre-pass's depth has handed it over");
+            pass.set_bind_group(3, depth, &[]);
+        }
         pass.set_vertex_buffer(0, instances);
         pass.draw(0..6, 0..count);
     }

@@ -19874,6 +19874,13 @@ impl RenderFrame {
                 .iter()
                 .all(|b| b.key.0.template == MaterialTemplate::Transparent || !b.key.0.morphing);
         self.stats.depth_reused = depth_reuse;
+        if depth_reuse {
+            self.impostor.set_pre_pass_depth(
+                &self.device,
+                self.screen_space.depth_view(),
+                self.screen_space.generation,
+            );
+        }
         // What goes into the G-buffer: the opaque batches whose material it can carry, through
         // the G-buffer pipeline of their key. Everything else opaque is drawn forward after the
         // lighting, over the same depth.
@@ -22057,6 +22064,10 @@ impl RenderFrame {
                 );
             });
             forward_reads.push(hdr);
+        }
+        // The impostors read the depth the pre-pass left.
+        if depth_reuse && let Some((scene_depth, ..)) = motion_targets {
+            forward_reads.push(scene_depth);
         }
         graph.begin_group(RecordingGroup::pool("record forward"));
         graph.add_pass("forward pass", &forward_reads, opaque_writes, |ctx| {

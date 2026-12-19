@@ -6,6 +6,7 @@ import package::common::lighting::{
     PI, aerial_haze, ambient_specular, dynamic_ambient, environment_light, fog_at, has_atmosphere,
     light_contribution, local_light_contribution, probe_ambient, shadow_factor
 };
+import package::common::depth::unpack_depth;
 import package::common::foliage::foliage_keeps;
 import package::common::impostor;
 import package::common::impostor_draw::{
@@ -80,6 +81,29 @@ fn shade_impostor(in: ImpostorOut, surface: ImpostorSurface) -> vec3<f32> {
     colour = colour * haze.a + haze.rgb;
     let fog = fog_at(in.clip_position, position, view_depth);
     return colour * fog.a + fog.rgb;
+}
+
+// The depth the pre-pass found at each pixel, for `fs_impostor_reuse`.
+@group(3) @binding(0) var pre_pass_depth: texture_2d<f32>;
+
+// Over the pre-pass's depth (`Renderer::set_depth_reuse`). An impostor says its own depth, so the
+// GPU tests it only once the shader has run, and in a wood seen from outside every tree behind
+// the first was lit in full and then thrown away. The same test, before the light: what it
+// drops here the depth buffer would have dropped, since the two hold one value.
+@fragment
+fn fs_impostor_reuse(in: ImpostorOut) -> ImpostorTargets {
+    let surface = impostor_surface(in);
+    if surface.coverage < 0.5 || !foliage_keeps(in.clip_position.xy, in.weights.w) {
+        discard;
+    }
+    let nearest = unpack_depth(textureLoad(pre_pass_depth, vec2<i32>(in.clip_position.xy), 0));
+    if surface.depth > nearest {
+        discard;
+    }
+    var out: ImpostorTargets;
+    out.color = vec4<f32>(shade_impostor(in, surface), 1.0);
+    out.depth = surface.depth;
+    return out;
 }
 
 @fragment

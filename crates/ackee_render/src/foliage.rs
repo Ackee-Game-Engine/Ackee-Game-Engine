@@ -953,6 +953,7 @@ impl FoliageGpu {
         // preparation. A task takes a few thousand of a layer's instances for one view, however
         // dense the layer, and the answers are put together in this order, so the buffers are
         // the ones a serial walk would have written.
+        let patches_scope = ackee_core::profile::scope("foliage patches");
         let mut near_patches: Vec<Vec<&Patch>> = Vec::new();
         let mut jobs: Vec<SelectJob> = Vec::new();
         let mut answers = 0;
@@ -993,6 +994,7 @@ impl FoliageGpu {
                 }
             }
         }
+        drop(patches_scope);
         let mut selected: Vec<Selected> = Vec::new();
         selected.resize_with(answers, Selected::default);
         {
@@ -1015,6 +1017,7 @@ impl FoliageGpu {
             }
         }
         let mut selected = selected.into_iter();
+        ackee_core::profile_scope!("foliage upload");
         let mut encoder = None;
         for &handle in placed {
             let Some(set) = foliage.get(handle) else {

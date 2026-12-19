@@ -55,6 +55,7 @@ mod hair_pass;
 pub mod highlight;
 pub mod impostor;
 pub mod low_latency;
+mod material_twins;
 pub mod mega_geometry;
 pub mod meshlets;
 pub mod mobile;

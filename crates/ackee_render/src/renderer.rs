@@ -17692,6 +17692,11 @@ impl RenderFrame {
                 })
                 .collect()
         };
+        // Materials alike in everything are drawn as one of them.
+        let material_twins = crate::material_twins::twins(entries.iter().filter_map(|entry| {
+            let material = entry.3;
+            Some((material, self.drawn.materials.get(material)?.desc()))
+        }));
         for (entity, model, mesh, material, skin, fade, slot, behind, look) in entries {
             // A garment drawn from an engine's own particles is an ordinary unskinned mesh by
             // the time it gets here: the deformation is already in the vertices, so the copy
@@ -17831,7 +17836,7 @@ impl RenderFrame {
             let mut draw = Draw {
                 entity,
                 mesh,
-                material,
+                material: material_twins.get(&material).copied().unwrap_or(material),
                 key: PipelineKey {
                     template: desc.template,
                     // A posed copy is an ordinary unskinned mesh by the time anything draws

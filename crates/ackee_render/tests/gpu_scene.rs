@@ -175,3 +175,40 @@ fn shadow_casters_are_culled_against_the_light() {
         "the far cube casts into no cascade"
     );
 }
+
+/// Materials made apart that say the same thing draw as one batch, and the picture is the one
+/// two batches drew; one that differs in a single number keeps its own.
+#[test]
+fn materials_that_say_the_same_thing_draw_as_one() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    // The CPU's batching, so the GPU-driven path is off; see the tests above.
+    let _ = renderer.set_gpu_driven(false);
+    let mesh = renderer.upload_mesh(&MeshData::cube(0.5));
+    let mut shot = |second: MaterialDesc| {
+        let mut world = grid_world(&mut renderer, 0, 0, 1, false);
+        let first = renderer.create_material(MaterialDesc::default());
+        let second = renderer.create_material(second);
+        assert_ne!(first, second);
+        for (x, material) in [(-1.0, first), (0.0, second), (1.0, first)] {
+            world.spawn_bundle((
+                Transform::from_xyz(x, 0.2, 0.0),
+                MeshRenderer { mesh, material },
+            ));
+        }
+        renderer.render_world(&world).unwrap();
+        (
+            renderer.stats().forward_draws,
+            renderer.read_pixels().unwrap(),
+        )
+    };
+    let (alike, twins) = shot(MaterialDesc::default());
+    // Told apart by a number too small to show.
+    let (apart, separate) = shot(MaterialDesc {
+        alpha_cutoff: 0.49,
+        ..Default::default()
+    });
+    assert_eq!((alike, apart), (1, 2));
+    assert!(twins.rgba8 == separate.rgba8, "the same picture either way");
+}

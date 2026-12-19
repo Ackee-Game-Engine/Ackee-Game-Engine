@@ -139,6 +139,10 @@ pub struct RenderCaps {
     /// shader and shade every hidden fragment of a pass drawn over the pre-pass's depth; with
     /// this the test still runs first there (Phase 28i).
     pub early_depth_test: bool,
+    /// A fragment shader that says its own depth can promise it lies behind its triangle's
+    /// (`@early_depth_test(greater_equal)`), so the GPU still drops what is hidden before the
+    /// shader runs. Vulkan's `DepthGreater`; D3D12's shaders are written without the promise.
+    pub conservative_depth: bool,
     /// Masked meshes trace through opacity micromaps baked from their alpha (Phase 28h): asked
     /// for when the renderer was made ([`crate::opacity_micromap::allow_opacity_micromaps`] or
     /// `ACKEE_OPACITY_MICROMAPS=on`), [`RenderCaps::ray_query`] and bindless materials, and a
@@ -631,6 +635,9 @@ impl RenderCaps {
             mega_geometry: false,
             texture_feedback: false,
             early_depth_test: full && features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
+            conservative_depth: full
+                && backend == wgpu::Backend::Vulkan
+                && features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
             opacity_micromaps: false,
             // Asked of the device, not the adapter, by the renderer that makes one.
             native: crate::native_caps::NativeCaps::default(),

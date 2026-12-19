@@ -116,6 +116,20 @@ fn impostor_offset(in: ImpostorOut, closeness: f32) -> f32 {
     return (closeness * 2.0 - 1.0) * in.toward.w;
 }
 
+// The quad's point with the depth of the nearest its baked surface can be: a radius in front, and
+// a little over for the atlas's rounding. The surface says its own depth, always behind this, so
+// the GPU can drop a quad that something nearer hides before its shader has run
+// (`CONSERVATIVE_DEPTH`); where the pixel is does not change.
+fn impostor_nearest(v: ImpostorOut) -> vec4<f32> {
+    let front = v.clip_base + v.clip_toward * (v.toward.w * 1.05);
+    var nearest = 0.0;
+    if front.w > 1e-3 {
+        nearest = clamp(front.z / front.w, 0.0, 1.0);
+    }
+    let quad = v.clip_position;
+    return vec4<f32>(quad.xy, min(quad.z, nearest * quad.w), quad.w);
+}
+
 // How much coverage a pixel of the impostor needs to be drawn. Half, as a cut-out mesh's does,
 // but less for a plant that lets light through: the thin top of a conifer is never half of a
 // texel, and cut at a half it comes apart into dots.

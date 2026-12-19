@@ -24871,6 +24871,10 @@ struct RayScenePipelines<'a> {
 
 impl BuiltShaders {
     fn build(sources: &ShaderSources, caps: &RenderCaps) -> Result<Self, ShaderError> {
+        let conservative: &[&str] = match caps.conservative_depth && caps.tier == Tier::Full {
+            true => &["CONSERVATIVE_DEPTH"],
+            false => &[],
+        };
         let packed_depth = !caps.float_render_targets;
         let define_list = shader_defines(caps);
         let defines: &[&str] = &define_list;
@@ -24966,7 +24970,7 @@ impl BuiltShaders {
             vat: sources.build("vat.wgsl", defines)?,
             vat_shadow: sources.build("vat_shadow.wgsl", defines)?,
             vat_motion: sources.build("vat_motion.wgsl", defines)?,
-            impostor: sources.build("impostor.wgsl", defines)?,
+            impostor: sources.build("impostor.wgsl", &with_defines(defines, conservative))?,
             impostor_motion: sources.build("impostor_motion.wgsl", defines)?,
             impostor_bake: sources.build("impostor_bake.wgsl", defines)?,
             impostor_mip: sources.build("impostor_mip.wgsl", defines)?,

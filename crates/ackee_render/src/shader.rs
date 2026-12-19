@@ -446,6 +446,7 @@ pub const FEATURE_SETS: &[&[&str]] = &[
     &["TIER_FULL", "RAY_QUERY", "OPACITY_MICROMAPS"],
     &["TIER_FULL", "RR_GUIDES"],
     &["TIER_FULL", "TEXTURE_FEEDBACK", "EARLY_FEEDBACK"],
+    &["TIER_FULL", "CONSERVATIVE_DEPTH"],
     &["TIER_FULL", "LEAN"],
     &["TIER_FULL", "LEAN", "BARE"],
     &["TIER_FULL", "FOG_COARSE"],

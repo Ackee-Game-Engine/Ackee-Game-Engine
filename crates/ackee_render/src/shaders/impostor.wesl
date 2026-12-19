@@ -11,7 +11,7 @@ import package::common::foliage::{foliage, foliage_keeps, leaf_light};
 import package::common::impostor;
 import package::common::impostor_draw::{
     ImpostorInstance, ImpostorOut, ImpostorSurface, impostor, impostor_cut, impostor_surface,
-    impostor_vertex
+    impostor_nearest, impostor_vertex
 };
 import package::common::frame::{
     cluster_light, cluster_of, cluster_range, frame, local_light, screen_occlusion
@@ -22,6 +22,13 @@ import package::common::frame::{
 @vertex
 fn vs_impostor(@builtin(vertex_index) index: u32, instance: ImpostorInstance) -> ImpostorOut {
     return impostor_vertex(index, instance, frame.view_proj);
+}
+
+@vertex
+fn vs_impostor_nearest(@builtin(vertex_index) index: u32, instance: ImpostorInstance) -> ImpostorOut {
+    var out = impostor_vertex(index, instance, frame.view_proj);
+    out.clip_position = impostor_nearest(out);
+    return out;
 }
 
 struct ImpostorTargets {
@@ -100,6 +107,18 @@ fn shade_impostor(in: ImpostorOut, surface: ImpostorSurface) -> vec3<f32> {
 // drops here the depth buffer would have dropped, since the two hold one value.
 @fragment
 fn fs_impostor_reuse(in: ImpostorOut) -> ImpostorTargets {
+    return impostor_over_depth(in);
+}
+
+// The same, where the GPU also drops what is hidden whole before the shader runs: from the quads
+// of `vs_impostor_nearest`.
+@if(CONSERVATIVE_DEPTH)
+@fragment @early_depth_test(greater_equal)
+fn fs_impostor_reuse_early(in: ImpostorOut) -> ImpostorTargets {
+    return impostor_over_depth(in);
+}
+
+fn impostor_over_depth(in: ImpostorOut) -> ImpostorTargets {
     let surface = impostor_surface(in);
     if surface.coverage < impostor_cut() || !foliage_keeps(in.clip_position.xy, in.weights.w) {
         discard;

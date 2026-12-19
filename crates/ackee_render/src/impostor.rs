@@ -778,6 +778,10 @@ impl ImpostorGpu {
             ],
             immediate_size: 0,
         });
+        // Built into the shaders where the device can take the promise (`CONSERVATIVE_DEPTH`).
+        // Not in the depth pass, which writes the depth it tests: the same promise there lost
+        // pixels of a wood (`a_deep_wood_is_the_same_over_the_pre_pass_depth`).
+        let reuse_early = inputs.forward_shader.contains("fs_impostor_reuse_early");
         let forward = |reuse: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee impostor pipeline"),
@@ -787,7 +791,10 @@ impl ImpostorGpu {
                 }),
                 vertex: wgpu::VertexState {
                     module: &forward_shader,
-                    entry_point: Some("vs_impostor"),
+                    entry_point: Some(match reuse && reuse_early {
+                        true => "vs_impostor_nearest",
+                        false => "vs_impostor",
+                    }),
                     compilation_options: Default::default(),
                     buffers: &buffers,
                 },
@@ -799,9 +806,10 @@ impl ImpostorGpu {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &forward_shader,
-                    entry_point: Some(match reuse {
-                        true => "fs_impostor_reuse",
-                        false => "fs_impostor",
+                    entry_point: Some(match (reuse, reuse_early) {
+                        (true, true) => "fs_impostor_reuse_early",
+                        (true, false) => "fs_impostor_reuse",
+                        (false, _) => "fs_impostor",
                     }),
                     compilation_options: Default::default(),
                     targets: &[target(hdr)],

@@ -1051,20 +1051,29 @@ impl FoliageGpu {
                 let (Some(reach), Some(&bounds)) = (reach, set.bounds.get(index)) else {
                     continue;
                 };
+                // For the camera from near to far, so that what is in front hides the rest before
+                // it is shaded; for the cascades in their keys' order.
                 near.sort_unstable_by_key(|&(key, _)| key);
+                let mut seen: Vec<&Patch> = near.iter().map(|&(_, patch)| patch).collect();
+                seen.sort_by(|a, b| {
+                    let reach = |patch: &Patch| patch.center.distance(camera) - patch.radius;
+                    reach(a).total_cmp(&reach(b))
+                });
                 let near: Vec<&Patch> = near.into_iter().map(|(_, patch)| patch).collect();
-                let runs = select_runs(&near);
                 let patches = near_patches.len();
+                let runs = [select_runs(&seen), select_runs(&near)];
+                near_patches.push(seen);
                 near_patches.push(near);
                 let views = match set.desc.layers[index].shadows {
                     true => cascades.len(),
                     false => 0,
                 };
                 for view in 0..=views {
-                    jobs.extend(runs.iter().map(|&run| SelectJob {
+                    let list = usize::from(view > 0);
+                    jobs.extend(runs[list].iter().map(|&run| SelectJob {
                         reach,
                         bounds,
-                        patches,
+                        patches: patches + list,
                         run,
                         answer: answers,
                         cascade: view.checked_sub(1),
@@ -1773,6 +1782,10 @@ impl SelectJob {
                         found.impostors.push(*instance);
                     }
                 }
+                found.impostors.sort_by_cached_key(|instance| {
+                    let base = Vec3::from_slice(&instance.placement[..3]);
+                    base.distance_squared(camera).to_bits()
+                });
             }
             return found;
         }

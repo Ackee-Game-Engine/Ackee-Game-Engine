@@ -330,6 +330,11 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
+- Foliage whose cards hold a triangle each way round drew half its leaves with their normals turned
+  from the light, black in full sun, when the graphics setting `depth_reuse` was on, and baked its
+  impostors the same way. It now draws the faces its material asks for in every pass, which is also
+  half the triangles.
+
 - A game playing from its pack has its particle effects: effect files (`*.fx.ron`) and effect
   graphs were read from the disk, not the pack.
 - A `--gpu` cook no longer hangs: a GPU tool job's CPU half could pick up another task that

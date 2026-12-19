@@ -307,3 +307,93 @@ fn the_downlevel_tier_draws_its_own_depth_whatever_is_asked() {
     let after = frame(Tier::Downlevel, true, false).unwrap();
     assert_eq!(before.rgba8, after.rgba8);
 }
+
+/// A leaf card as foliage has them: two triangles each way round over the same square, with the
+/// one normal between them, facing +Z.
+fn card(normal: Vec3) -> MeshData {
+    let corners = [[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    MeshData {
+        positions: corners.iter().map(|c| [c[0], c[1], 0.0]).collect(),
+        normals: vec![normal.to_array(); 4],
+        uvs: corners
+            .iter()
+            .map(|c| [c[0] * 0.5 + 0.5, 0.5 - c[1] * 0.5])
+            .collect(),
+        indices: vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0],
+        ..Default::default()
+    }
+}
+
+/// A card that holds a triangle each way round is lit from the side it is seen from, over the
+/// pre-pass's depth as without it: drawn without culling, the triangle facing away lies at the
+/// same depth, comes second and is shaded with its normal turned away from the sun.
+#[test]
+fn a_two_way_leaf_card_is_lit_the_same_over_the_pre_pass_depth() {
+    let _guard = gpu_lock();
+    let shot = |reuse: bool| {
+        let mut renderer = headless_renderer(Tier::Full)?;
+        renderer.set_depth_reuse(reuse);
+        let mesh = renderer.upload_mesh(&card(Vec3::Z));
+        let material = renderer.create_material(MaterialDesc {
+            base_color: [0.6, 0.6, 0.6, 1.0],
+            roughness: 1.0,
+            ..Default::default()
+        });
+        let foliage = renderer.create_foliage(&FoliageDesc {
+            layers: vec![FoliageLayerDesc {
+                lods: vec![FoliageLodDesc {
+                    mesh,
+                    material,
+                    distance: 40.0,
+                }],
+                cull_distance: 40.0,
+                shadows: false,
+                wind_strength: 0.0,
+                wind_frequency: 1.0,
+                impostor: None,
+                virtual_geometry: None,
+            }],
+        });
+        assert!(renderer.set_foliage_patch(
+            foliage,
+            1,
+            0,
+            &[FoliageInstanceDesc {
+                position: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                scale: 1.0,
+            }]
+        ));
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 0.0, 3.0),
+            Camera {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y),
+            DirectionalLight {
+                shadows: false,
+                ambient: [0.0; 3],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((Transform::default(), FoliageRenderer { foliage }));
+        renderer.render_world(&world).unwrap();
+        renderer.render_world(&world).unwrap();
+        Some(renderer.read_pixels().unwrap().pixel(SIZE / 2, SIZE / 2))
+    };
+    let Some(before) = shot(false) else {
+        return;
+    };
+    let after = shot(true).unwrap();
+    assert!(before[0] > 80, "lit without the reuse: {before:?}");
+    for channel in 0..3 {
+        assert!(
+            after[channel].abs_diff(before[channel]) <= 2,
+            "{before:?} without the reuse and {after:?} with it"
+        );
+    }
+}

@@ -207,8 +207,8 @@ struct ImpostorPipelines {
 }
 
 struct BakePipelines {
-    /// `[opaque, masked]`.
-    bake: [wgpu::RenderPipeline; 2],
+    /// `masked * 2 + double_sided`.
+    bake: [wgpu::RenderPipeline; 4],
     /// `[albedo, normal and depth]`.
     mip: [wgpu::RenderPipeline; 2],
 }
@@ -604,7 +604,7 @@ impl ImpostorGpu {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         };
-        let bake = |masked: bool| {
+        let bake = |masked: bool, double_sided: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee impostor bake pipeline"),
                 layout: Some(&bake_layout),
@@ -614,8 +614,12 @@ impl ImpostorGpu {
                     compilation_options: Default::default(),
                     buffers: &buffers,
                 },
-                // Both faces: a leaf is seen from either side.
-                primitive: Default::default(),
+                // The faces the mesh draws with: a card with a triangle each way shows the one
+                // that faces the view, whose normal is its own.
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: BAKE_DEPTH_FORMAT,
                     depth_write_enabled: Some(true),
@@ -663,7 +667,12 @@ impl ImpostorGpu {
             })
         };
         BakePipelines {
-            bake: [bake(false), bake(true)],
+            bake: [
+                bake(false, false),
+                bake(false, true),
+                bake(true, false),
+                bake(true, true),
+            ],
             mip: [mip(ALBEDO_FORMAT), mip(NORMAL_DEPTH_FORMAT)],
         }
     }
@@ -989,8 +998,12 @@ impl ImpostorGpu {
                             else {
                                 continue;
                             };
-                            let masked = material.desc().template == MaterialTemplate::Masked;
-                            pass.set_pipeline(&pipelines.bake[usize::from(masked)]);
+                            let desc = material.desc();
+                            let masked = desc.template == MaterialTemplate::Masked;
+                            pass.set_pipeline(
+                                &pipelines.bake
+                                    [usize::from(masked) * 2 + usize::from(desc.double_sided)],
+                            );
                             pass.set_bind_group(1, material.bind_group(), &[]);
                             pass.set_vertex_buffer(0, vertices);
                             pass.set_index_buffer(indices, wgpu::IndexFormat::Uint32);

@@ -354,11 +354,12 @@ pub(crate) struct FoliagePipelines {
     /// Indexed by `masked as usize * 2 + double_sided as usize`.
     forward: [wgpu::RenderPipeline; 4],
     /// The two a frame takes when its forward pass tests against the pre-pass's depth
-    /// (`Renderer::set_depth_reuse`), `[opaque, masked]`: both faces, as the pre-pass drew them,
-    /// and no depth write.
-    forward_reuse: [wgpu::RenderPipeline; 2],
+    /// (`Renderer::set_depth_reuse`), in the same order: the faces the pre-pass drew, and no
+    /// depth write.
+    forward_reuse: [wgpu::RenderPipeline; 4],
     shadow: [wgpu::RenderPipeline; 2],
-    motion: [wgpu::RenderPipeline; 2],
+    /// In the order of `forward`.
+    motion: [wgpu::RenderPipeline; 4],
 }
 
 /// The shaders and layouts foliage pipelines are built from.
@@ -559,7 +560,11 @@ impl FoliageGpu {
                     buffers: &buffers,
                 },
                 primitive: wgpu::PrimitiveState {
-                    cull_mode: (!double_sided && !reuse).then_some(wgpu::Face::Back),
+                    // The same faces over the pre-pass's depth as without it, and the same the
+                    // pre-pass draws. A leaf card often holds two triangles back to back with
+                    // one normal between them: drawn without culling, the back one lies at the
+                    // same depth, comes second and is lit with its normal turned away.
+                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
                     ..Default::default()
                 },
                 depth_stencil: Some(match reuse {
@@ -621,7 +626,7 @@ impl FoliageGpu {
             target(inputs.normal_format),
             target(inputs.scatter_format),
         ];
-        let motion = |masked: bool| {
+        let motion = |masked: bool, double_sided: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee foliage motion pipeline"),
                 layout: Some(&motion_layout),
@@ -631,7 +636,10 @@ impl FoliageGpu {
                     compilation_options: Default::default(),
                     buffers: &buffers,
                 },
-                primitive: Default::default(),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
                 depth_stencil: Some(depth(Default::default())),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
@@ -653,32 +661,36 @@ impl FoliageGpu {
         enum Job {
             Forward(bool, bool, bool),
             Shadow(bool),
-            Motion(bool),
+            Motion(bool, bool),
         }
         let jobs = [
             Job::Forward(false, false, false),
             Job::Forward(false, true, false),
             Job::Forward(true, false, false),
             Job::Forward(true, true, false),
+            Job::Forward(false, false, true),
             Job::Forward(false, true, true),
+            Job::Forward(true, false, true),
             Job::Forward(true, true, true),
             Job::Shadow(false),
             Job::Shadow(true),
-            Job::Motion(false),
-            Job::Motion(true),
+            Job::Motion(false, false),
+            Job::Motion(false, true),
+            Job::Motion(true, false),
+            Job::Motion(true, true),
         ];
         let mut built = crate::renderer::build_in_order(&jobs, |job| match job {
             Job::Forward(masked, double_sided, reuse) => forward(masked, double_sided, reuse),
             Job::Shadow(masked) => shadow(masked),
-            Job::Motion(masked) => motion(masked),
+            Job::Motion(masked, double_sided) => motion(masked, double_sided),
         })
         .into_iter();
         let mut next = || built.next().expect("one pipeline a job");
         let pipelines = FoliagePipelines {
             forward: [next(), next(), next(), next()],
-            forward_reuse: [next(), next()],
+            forward_reuse: [next(), next(), next(), next()],
             shadow: [next(), next()],
-            motion: [next(), next()],
+            motion: [next(), next(), next(), next()],
         };
         let cull = self.cull_layout.as_ref().map(|cull_layout| {
             let cull_shader = module("ackee foliage cull shader", inputs.cull_shader);
@@ -1396,11 +1408,10 @@ impl FoliageGpu {
                 meshes,
                 materials,
                 &|masked, double_sided| {
+                    let which = usize::from(masked) * 2 + usize::from(double_sided);
                     Some(match reuse {
-                        true => &pipelines.forward_reuse[usize::from(masked)],
-                        false => {
-                            &pipelines.forward[usize::from(masked) * 2 + usize::from(double_sided)]
-                        }
+                        true => &pipelines.forward_reuse[which],
+                        false => &pipelines.forward[which],
                     })
                 },
                 Instances::Visible(draw.count),
@@ -1461,7 +1472,9 @@ impl FoliageGpu {
                 draw.lod,
                 meshes,
                 materials,
-                &|masked, _| Some(&pipelines.motion[usize::from(masked)]),
+                &|masked, double_sided| {
+                    Some(&pipelines.motion[usize::from(masked) * 2 + usize::from(double_sided)])
+                },
                 Instances::Visible(draw.count),
             );
         }

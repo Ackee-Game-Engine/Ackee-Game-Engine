@@ -157,8 +157,8 @@ pub use exposure::{
 pub use faces::{EyeParams, SkinParams, SurfaceKind, TeethParams, WRINKLE_MAPS, WrinkleDrive};
 pub use flares::LensFlare;
 pub use foliage::{
-    FoliageDesc, FoliageImpostor, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc,
-    FoliageRenderer, GpuFoliage, MAX_FOLIAGE_LODS,
+    FoliageDesc, FoliageGround, FoliageImpostor, FoliageInstanceDesc, FoliageLayerDesc,
+    FoliageLeaf, FoliageLodDesc, FoliageRenderer, GpuFoliage, MAX_FOLIAGE_LODS,
 };
 pub use frame_generation::{PresentRecord, PresentedImage};
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};

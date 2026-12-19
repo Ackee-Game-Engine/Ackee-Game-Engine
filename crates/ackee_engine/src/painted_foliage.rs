@@ -123,7 +123,7 @@ fn create(world: &mut World, entity: Entity, file: &str, root: &Path) -> Result<
     crate::terrain_foliage::create_foliage_renderer(
         world,
         entity,
-        &mut foliage,
+        (&mut foliage, None),
         root,
         |world, mesh| crate::game::foliage_lod(world, root, mesh),
     );

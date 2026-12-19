@@ -312,6 +312,8 @@ fn a_terrain_is_warmer_than_the_sky() {
         }],
         height_blend: 0.2,
         macro_variation: 0.0,
+        far_scale: 0.0,
+        specular: 1.0,
         detail: 2.0,
         slots: 64,
     });

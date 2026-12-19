@@ -3,7 +3,7 @@
 // the surface they give at a pixel. Include after common/foliage.wgsl (the layer's camera and
 // fade, group 2) and common/impostor.wgsl.
 
-import package::common::foliage::{foliage, foliage_mesh_fade, rotate_by};
+import package::common::foliage::{foliage, foliage_mesh_fade, foliage_tint, rotate_by};
 import package::common::impostor::{
     Impostor, impostor_frame_uv, impostor_frames, impostor_right, impostor_up
 };
@@ -25,18 +25,20 @@ struct ImpostorInstance {
 struct ImpostorOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
-    // The pixel in the first two frames' views (xy, zw) and in the third's.
+    // The pixel in the first two frames' views (xy, zw) and in the third's (xy), with the
+    // green of the plant's tint (z).
     @location(1) uv01: vec4<f32>,
-    @location(2) uv2: vec2<f32>,
+    @location(2) uv2: vec3<f32>,
     // xyz: the three frames' weights, w: the fade the impostor draws with (the complement of
     // its mesh's).
     @location(3) @interpolate(flat) weights: vec4<f32>,
     @location(4) @interpolate(flat) rotation: vec4<f32>,
     // xyz: from the instance's centre towards the camera, w: its radius in the world
     @location(5) @interpolate(flat) toward: vec4<f32>,
-    // The first two frames' cells (xy, zw), and the third's.
+    // The first two frames' cells (xy, zw), and the third's (xy), with the plant's tint over its
+    // green (`foliage_tint`: red and blue, zw).
     @location(6) @interpolate(flat) cells: vec4<f32>,
-    @location(7) @interpolate(flat) third: vec2<f32>,
+    @location(7) @interpolate(flat) third: vec4<f32>,
     // The quad's point in clip space, and how far a metre towards the camera moves it there:
     // a surface `o` metres in front of the quad is at `clip_base + o * clip_toward`, which is
     // how the fragment stage finds its depth without the view's matrix (a pre-pass's view
@@ -93,12 +95,16 @@ fn impostor_vertex_seen(index: u32, instance: ImpostorInstance, view_proj: mat4x
         impostor_frame_uv(local, picked.cells.xy, frames, impostor.info.z, hemisphere),
         impostor_frame_uv(local, picked.cells.zw, frames, impostor.info.z, hemisphere),
     );
-    out.uv2 = impostor_frame_uv(local, picked.third, frames, impostor.info.z, hemisphere);
+    let tint = foliage_tint(instance.placement.xyz);
+    out.uv2 = vec3<f32>(
+        impostor_frame_uv(local, picked.third, frames, impostor.info.z, hemisphere),
+        tint.g,
+    );
     out.weights = vec4<f32>(picked.weights, foliage_mesh_fade(instance.placement.xyz) - 1.0);
     out.rotation = rotation;
     out.toward = vec4<f32>(toward, radius);
     out.cells = picked.cells;
-    out.third = picked.third;
+    out.third = vec4<f32>(picked.third, tint.r, tint.b);
     out.clip_base = out.clip_position;
     out.clip_toward = view_proj * vec4<f32>(toward, 0.0);
     return out;
@@ -108,6 +114,13 @@ fn impostor_vertex_seen(index: u32, instance: ImpostorInstance, view_proj: mat4x
 // point and its depth.
 fn impostor_offset(in: ImpostorOut, closeness: f32) -> f32 {
     return (closeness * 2.0 - 1.0) * in.toward.w;
+}
+
+// How much coverage a pixel of the impostor needs to be drawn. Half, as a cut-out mesh's does,
+// but less for a plant that lets light through: the thin top of a conifer is never half of a
+// texel, and cut at a half it comes apart into dots.
+fn impostor_cut() -> f32 {
+    return mix(0.5, 0.3, clamp(foliage.leaf.x * 3.0, 0.0, 1.0));
 }
 
 // What the impostor shows at a pixel.
@@ -139,14 +152,14 @@ fn impostor_surface(in: ImpostorOut) -> ImpostorSurface {
     let frames = impostor.info.x;
     let a = impostor_sample(in.uv01.xy, in.cells.xy, frames);
     let b = impostor_sample(in.uv01.zw, in.cells.zw, frames);
-    let c = impostor_sample(in.uv2, in.third, frames);
+    let c = impostor_sample(in.uv2.xy, in.third.xy, frames);
     let w = in.weights.xyz;
     let albedo = a[0] * w.x + b[0] * w.y + c[0] * w.z;
     let normal_depth = a[1] * w.x + b[1] * w.y + c[1] * w.z;
     var out: ImpostorSurface;
     out.coverage = albedo.a;
     let inverse = 1.0 / max(albedo.a, 1e-4);
-    out.albedo = albedo.rgb * inverse;
+    out.albedo = albedo.rgb * inverse * vec3<f32>(in.third.z, in.uv2.z, in.third.w);
     let local = normal_depth.rgb * inverse * 2.0 - vec3<f32>(1.0);
     out.normal = normalize(rotate_by(in.rotation, local + vec3<f32>(0.0, 1e-5, 0.0)));
     let offset = impostor_offset(in, normal_depth.a * inverse);

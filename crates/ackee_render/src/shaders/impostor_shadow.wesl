@@ -1,12 +1,12 @@
 // Impostors into the sun's shadow cascades (impostor.rs, Phase 51g): each billboard turned to
 // face the light and showing the baked views nearest the light's direction, cut out where the
-// baked coverage is under half, at the depth the baked surface is at, so an impostor's shadow is
+// baked coverage is under `impostor_cut`, at the depth the baked surface is at, so an impostor's shadow is
 // its mesh's silhouette from the sun.
 
 import package::common::foliage;
 import package::common::impostor;
 import package::common::impostor_draw::{
-    ImpostorInstance, ImpostorOut, impostor_surface, impostor_vertex_seen
+    ImpostorInstance, ImpostorOut, impostor_cut, impostor_surface, impostor_vertex_seen
 };
 
 struct Light {
@@ -27,7 +27,7 @@ fn vs_impostor_shadow(@builtin(vertex_index) index: u32, instance: ImpostorInsta
 @fragment
 fn fs_impostor_shadow(in: ImpostorOut) -> @builtin(frag_depth) f32 {
     let surface = impostor_surface(in);
-    if surface.coverage < 0.5 {
+    if surface.coverage < impostor_cut() {
         discard;
     }
     return surface.depth;

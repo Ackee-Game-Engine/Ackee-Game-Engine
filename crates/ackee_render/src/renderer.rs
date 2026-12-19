@@ -8589,6 +8589,25 @@ impl Renderer {
         }
     }
 
+    /// Lays a map over a whole terrain (its first texel in the (-X, -Z) corner): rgb, linear,
+    /// the colour the layers are multiplied by, one half leaving them as they are; and alpha how
+    /// much of the sky, and past the shadow cascades of the sun, the ground there sees. `None`
+    /// takes it off. The texture should not be one that streams.
+    pub fn set_terrain_ground_map(
+        &mut self,
+        terrain: Handle<crate::GpuTerrain>,
+        map: Option<Handle<GpuTexture>>,
+    ) {
+        let view = map
+            .and_then(|map| self.assets.textures.get(map))
+            .map(|texture| texture.view().clone());
+        if let Some(gpu) = self.assets.terrains.get_mut(terrain) {
+            self.assets
+                .terrain_factory
+                .set_ground_map(&self.assets.device, gpu, view);
+        }
+    }
+
     /// Uploads (or replaces) tile `(x, z)` of a terrain. Returns false when every slot is
     /// taken or the terrain doesn't exist.
     pub fn upload_terrain_tile(
@@ -8654,7 +8673,11 @@ impl Renderer {
     /// Creates a foliage set without instances. Draw it by giving an entity a
     /// [`crate::FoliageRenderer`]; its meshes and materials must stay alive while it draws.
     pub fn create_foliage(&mut self, desc: &crate::FoliageDesc) -> Handle<crate::GpuFoliage> {
-        let set = crate::foliage::FoliageGpu::create(desc, &self.assets.meshes);
+        let ground = desc
+            .ground
+            .and_then(|ground| self.assets.textures.get(ground.map))
+            .map(|texture| texture.view().clone());
+        let set = crate::foliage::FoliageGpu::create(desc, &self.assets.meshes, ground);
         self.assets.foliage_sets.insert(set)
     }
 
@@ -16898,7 +16921,11 @@ impl RenderFrame {
                     .unwrap_or(draw_view_proj),
                 camera: camera_position,
                 sun: -light_transform.forward(),
-                sun_colour: color,
+                // As bright for its sun as the sky it hangs in is.
+                sun_colour: match &atmosphere {
+                    Some(settings) => color.map(|c| c * settings.brightness),
+                    None => color,
+                },
                 size: (self.width, self.height),
                 sky: atmosphere.is_some(),
             },
@@ -17193,7 +17220,10 @@ impl RenderFrame {
             let moon_key = moon_is_key(light);
             let (to_sun, sun_colour) = match moon_key {
                 true => (Vec3::NEG_Y, [0.0; 3]),
-                false => (-light_transform.forward(), color),
+                false => (
+                    -light_transform.forward(),
+                    color.map(|c| c * settings.brightness),
+                ),
             };
             // The moon is the light that says it is the moon. Where none does -- every scene
             // written before the flag existed -- the old guess stands: the second directional
@@ -17214,7 +17244,10 @@ impl RenderFrame {
             }
             .map(|(transform, light)| {
                 let colour = tinted(light.color, light.temperature);
-                (-transform.forward(), colour.map(|c| c * light.intensity))
+                (
+                    -transform.forward(),
+                    colour.map(|c| c * light.intensity * settings.brightness),
+                )
             });
             let air_frame = crate::atmosphere::AtmosphereFrame {
                 settings,

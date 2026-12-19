@@ -29,8 +29,8 @@ use std::path::Path;
 use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity, World};
 use ackee_render::{
-    FoliageDesc, FoliageImpostor, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc,
-    FoliageRenderer, GpuImpostor, GpuMesh, ImpostorSettings, Material, Renderer,
+    FoliageDesc, FoliageImpostor, FoliageInstanceDesc, FoliageLayerDesc, FoliageLeaf,
+    FoliageLodDesc, FoliageRenderer, GpuImpostor, GpuMesh, ImpostorSettings, Material, Renderer,
 };
 use ackee_scene::hierarchy::world_transform;
 use ackee_terrain::felled::fallen_pose;
@@ -126,7 +126,7 @@ pub fn load_foliage_layers(manifest: &TerrainManifest, asset_root: &Path) -> Ter
 pub(crate) fn create_foliage_renderer(
     world: &mut World,
     entity: Entity,
-    foliage: &mut TerrainFoliage,
+    (foliage, ground): (&mut TerrainFoliage, Option<ackee_render::FoliageGround>),
     asset_root: &std::path::Path,
     mut load_lod: impl FnMut(&mut World, &str) -> Option<(ackee_core::Handle<GpuMesh>, Handle)>,
 ) {
@@ -139,7 +139,10 @@ pub(crate) fn create_foliage_renderer(
         .map(|(layer, _)| Some(layer.clone()))
         .chain(foliage.trees.iter().cloned())
         .collect();
-    let mut desc = FoliageDesc::default();
+    let mut desc = FoliageDesc {
+        ground,
+        ..Default::default()
+    };
     foliage.render_layers.clear();
     for layer in all {
         let Some(layer) = layer else {
@@ -169,9 +172,15 @@ pub(crate) fn create_foliage_renderer(
             foliage.render_layers.push(None);
             continue;
         }
-        // An impostor of the last level of detail: through the tool jobs where the world asks
+        // An impostor of the last level of detail, or the one the layer names: through the tool jobs where the world asks
         // for that (Phase 77a, held to the CPU's rays as 57f's are), else baked by the renderer
         // with its next frame.
+        let level = layer
+            .impostor
+            .and_then(|i| i.level)
+            .map_or(lods.len().saturating_sub(1), |level| {
+                (level as usize).min(lods.len().saturating_sub(1))
+            });
         let baking = world
             .resource::<crate::impostors::ImpostorBaking>()
             .copied()
@@ -180,13 +189,8 @@ pub(crate) fn create_foliage_renderer(
                     .resource::<crate::game::GameAssets>()
                     .map(|a| a.root.clone()),
             )
-            .zip(
-                layer
-                    .lods
-                    .get(lods.len().saturating_sub(1))
-                    .map(|l| l.mesh.clone()),
-            );
-        let impostor = match (layer.impostor, lods.last()) {
+            .zip(layer.lods.get(level).map(|l| l.mesh.clone()));
+        let impostor = match (layer.impostor, lods.get(level)) {
             (Some(settings), Some(last)) => {
                 let roughness = world
                     .resource::<Renderer>()
@@ -197,6 +201,7 @@ pub(crate) fn create_foliage_renderer(
                     resolution: settings.resolution,
                     hemisphere: true,
                     roughness,
+                    occlusion: layer.leaf.map_or(0.0, |leaf| leaf.occlusion),
                 };
                 let jobbed = baking.and_then(|((jobs, root), mesh)| {
                     crate::impostors::bake_model_on(
@@ -245,6 +250,15 @@ pub(crate) fn create_foliage_renderer(
             wind_frequency: layer.wind.frequency,
             impostor,
             virtual_geometry,
+            leaf: layer
+                .leaf
+                .map(|leaf| FoliageLeaf {
+                    translucency: leaf.translucency,
+                    occlusion: leaf.occlusion,
+                    variation: leaf.variation,
+                    ground: leaf.ground,
+                })
+                .unwrap_or_default(),
         });
     }
     let Some(renderer) = world.resource_mut::<Renderer>() else {
@@ -416,6 +430,7 @@ pub fn feed_clouds(world: &mut World, camera: Vec3) {
                     top,
                     density: desc.density,
                     detail,
+                    billow: desc.billow,
                     wind_scale: desc.wind_scale,
                     shadow: desc.shadow,
                 },

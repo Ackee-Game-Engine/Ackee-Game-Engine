@@ -3137,6 +3137,7 @@ pub(crate) fn atmosphere_from(
         sun_angular_diameter: sky.sun_angular_diameter,
         limb_darkening: sky.limb_darkening,
         moon_angular_diameter: sky.moon_angular_diameter,
+        brightness: sky.brightness.max(0.0),
     }
 }
 
@@ -4205,10 +4206,23 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 // Foliage layers load on headless worlds too: their trees collide.
                 let mut foliage =
                     crate::terrain_foliage::load_foliage_layers(&manifest, asset_root);
+                let corner = world
+                    .get::<Transform>(entity)
+                    .map_or(Vec3::ZERO, |t| t.translation);
+                let layout = terrain.layout(&manifest);
+                let ground = ground_map(world, &manifest, asset_root).map(|map| {
+                    let at = layout.tile_corner_in(corner, 0, 0);
+                    let size = layout.tile_size();
+                    ackee_render::FoliageGround {
+                        map,
+                        corner: [at.x, at.z],
+                        size: [size * layout.tiles.0 as f32, size * layout.tiles.1 as f32],
+                    }
+                });
                 crate::terrain_foliage::create_foliage_renderer(
                     world,
                     entity,
-                    &mut foliage,
+                    (&mut foliage, ground),
                     asset_root,
                     |world, mesh| foliage_lod(world, asset_root, mesh),
                 );
@@ -4840,6 +4854,8 @@ struct RenderAssetCache {
     textures: HashMap<PathBuf, Handle<GpuTexture>>,
     /// Normal maps of sprites and tile sets (Phase 58c): linear, one level.
     normal_maps: HashMap<PathBuf, Handle<GpuTexture>>,
+    /// Terrains' ground maps ([`ground_map`]): linear, one level, whole.
+    ground_maps: HashMap<PathBuf, Handle<GpuTexture>>,
     /// Image files used by materials (mipmapped), by color space.
     material_textures: HashMap<(PathBuf, ColorSpace), Handle<GpuTexture>>,
     /// Images embedded in glTF files that materials use: file, image index, color space.
@@ -5919,6 +5935,8 @@ fn attach_terrain_renderer(
             .collect(),
         height_blend: manifest.height_blend,
         macro_variation: manifest.macro_variation,
+        far_scale: manifest.far_scale,
+        specular: manifest.specular,
         detail: ackee_render::scalability::TERRAIN_DETAIL,
         slots: terrain
             .tile_budget
@@ -5944,7 +5962,45 @@ fn attach_terrain_renderer(
             );
         }
     }
+    if let Some(map) = ground_map(world, manifest, asset_root)
+        && let Some(renderer) = world.resource_mut::<Renderer>()
+    {
+        renderer.set_terrain_ground_map(handle, Some(map));
+    }
     let _ = world.insert(entity, TerrainRenderer { terrain: handle });
+}
+
+/// A terrain's ground map on the GPU, uploaded once a file and whole (it never streams: the
+/// terrain and its foliage keep their own views of it). `None` without one, or where it does not
+/// load.
+pub(crate) fn ground_map(
+    world: &mut World,
+    manifest: &ackee_terrain::TerrainManifest,
+    asset_root: &Path,
+) -> Option<Handle<GpuTexture>> {
+    let path = asset_root.join(manifest.ground_map.as_deref()?);
+    world.resource::<Renderer>()?;
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    if let Some(handle) = world
+        .resource::<RenderAssetCache>()
+        .and_then(|cache| cache.ground_maps.get(&path))
+    {
+        return Some(*handle);
+    }
+    let data = crate::texture_settings::load_material_texture(&path, ColorSpace::Linear, false)
+        .map_err(|error| error.to_string())
+        .and_then(|texture| texture.data.resolved().map(|data| data.into_owned()))
+        .inspect_err(|error| ackee_core::log::warn!(%error, "cannot load a terrain's ground map"))
+        .ok()?;
+    let handle = world
+        .resource_mut::<Renderer>()?
+        .upload_texture_data(&data, ackee_render::TextureOptions::TABLE);
+    if let Some(cache) = world.resource_mut::<RenderAssetCache>() {
+        cache.ground_maps.insert(path, handle);
+    }
+    Some(handle)
 }
 
 /// The mesh and material a mesh particle is drawn as (Phase 41d), shared with every other

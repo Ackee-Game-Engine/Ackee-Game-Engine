@@ -90,6 +90,7 @@ fn layer(
     impostor: Option<FoliageImpostor>,
 ) -> Handle<GpuFoliage> {
     renderer.create_foliage(&FoliageDesc {
+        ground: None,
         layers: vec![FoliageLayerDesc {
             lods: vec![FoliageLodDesc {
                 mesh,
@@ -102,6 +103,7 @@ fn layer(
             wind_frequency: 1.0,
             impostor,
             virtual_geometry: None,
+            leaf: Default::default(),
         }],
     })
 }
@@ -508,6 +510,7 @@ fn any_mesh_bakes_an_impostor() {
             resolution: 32,
             hemisphere: false,
             roughness: 0.5,
+            occlusion: 0.0,
         },
     );
     let _: &GpuImpostor = renderer.impostor(impostor).unwrap();

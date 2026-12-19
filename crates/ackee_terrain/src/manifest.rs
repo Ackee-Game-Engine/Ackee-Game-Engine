@@ -78,6 +78,20 @@ pub struct TerrainManifest {
     /// (0 to 1), to hide texture tiling from afar.
     #[serde(default = "default_macro_variation")]
     pub macro_variation: f32,
+    /// How many times larger the layers' textures are laid in the distance, so that they do not
+    /// repeat every few metres to the horizon: 0, the default, lays them the same everywhere.
+    #[serde(default)]
+    pub far_scale: f32,
+    /// How strongly the ground mirrors light, as a share of a smooth dielectric's (0 to 1): 1, the
+    /// default, suits stone; grass and loose soil want a third or less, or a low sun bleaches them.
+    #[serde(default = "one")]
+    pub specular: f32,
+    /// A picture laid over the whole terrain, its top left in the (-X, -Z) corner, whose values
+    /// are taken as they are stored (linear): rgb multiplies the layers' colour, one half
+    /// leaving it alone, and alpha is how much of the sky the ground there sees. Grass and trees
+    /// take the colour under them by their layer's `leaf.ground`.
+    #[serde(default)]
+    pub ground_map: Option<String>,
     /// Splat layers, in weight-channel order (up to eight).
     pub layers: Vec<TerrainLayer>,
     /// Grass scattered over the foliage density map (see [`crate::foliage`]).
@@ -241,6 +255,9 @@ impl TerrainManifest {
             sparse: Vec::new(),
             height_blend: default_height_blend(),
             macro_variation: default_macro_variation(),
+            far_scale: 0.0,
+            specular: one(),
+            ground_map: None,
             grass: Vec::new(),
             trees: Vec::new(),
             stack: Vec::new(),
@@ -502,6 +519,18 @@ impl TerrainManifest {
                 self.height_blend
             ));
         }
+        if !(0.0..=1.0).contains(&self.specular) {
+            return Err(format!(
+                "specular is between 0 and 1, not {}",
+                self.specular
+            ));
+        }
+        if !(0.0..=64.0).contains(&self.far_scale) {
+            return Err(format!(
+                "far_scale is between 0 and 64, not {}",
+                self.far_scale
+            ));
+        }
         if !(0.0..=1.0).contains(&self.macro_variation) {
             return Err(format!(
                 "macro_variation is between 0 and 1, not {}",
@@ -670,6 +699,15 @@ impl TerrainManifest {
                 "    macro_variation: {},\n",
                 ron_text(&self.macro_variation)
             ));
+        }
+        if self.far_scale != 0.0 {
+            out.push_str(&format!("    far_scale: {},\n", ron_text(&self.far_scale)));
+        }
+        if self.specular != one() {
+            out.push_str(&format!("    specular: {},\n", ron_text(&self.specular)));
+        }
+        if let Some(map) = &self.ground_map {
+            out.push_str(&format!("    ground_map: Some({}),\n", ron_text(map)));
         }
         out.push_str("    layers: [\n");
         for layer in &self.layers {
@@ -933,6 +971,9 @@ mod tests {
         let mut manifest = manifest;
         manifest.height_blend = 0.5;
         manifest.macro_variation = 0.0;
+        manifest.far_scale = 5.0;
+        manifest.specular = 0.25;
+        manifest.ground_map = Some("terrain/ground.png".into());
         manifest.layers[0] = TerrainLayer::new("grass")
             .with_albedo([0.25, 0.5, 0.125])
             .with_textures(
@@ -945,7 +986,7 @@ mod tests {
         manifest.layers[1].size = 8.5;
         let text = manifest.to_ron();
         assert!(
-            text.contains("    height_blend: 0.5,\n    macro_variation: 0.0,\n    layers: [\n"),
+            text.contains("    height_blend: 0.5,\n    macro_variation: 0.0,\n    far_scale: 5.0,\n    specular: 0.25,\n    ground_map: Some(\"terrain/ground.png\"),\n    layers: [\n"),
             "{text}"
         );
         assert!(
@@ -1046,6 +1087,8 @@ mod tests {
         );
         assert!(one_layer("", "height_blend: 0.0,").contains("height_blend"));
         assert!(one_layer("", "macro_variation: 1.5,").contains("macro_variation"));
+        assert!(one_layer("", "far_scale: -1.0,").contains("far_scale"));
+        assert!(one_layer("", "specular: 2.0,").contains("specular"));
     }
 
     #[test]

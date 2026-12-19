@@ -58,6 +58,10 @@ pub struct AtmosphereSettings {
     pub limb_darkening: f32,
     /// How wide the moon looks, in degrees. Zero draws no moon.
     pub moon_angular_diameter: f32,
+    /// How bright the sky is for its sun: 1 as it always was. A surface facing a light of
+    /// `intensity` reflects its colour times the intensity, pi times what a radiance meter
+    /// would read, so a sky as bright against its surfaces as a real one is at pi.
+    pub brightness: f32,
 }
 
 impl Default for AtmosphereSettings {
@@ -68,6 +72,7 @@ impl Default for AtmosphereSettings {
             sun_angular_diameter: 0.545,
             limb_darkening: 0.6,
             moon_angular_diameter: 0.52,
+            brightness: 1.0,
         }
     }
 }

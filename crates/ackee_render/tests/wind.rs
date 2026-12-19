@@ -125,6 +125,7 @@ fn grass(renderer: &mut Renderer) -> Handle<GpuFoliage> {
         ..Default::default()
     });
     renderer.create_foliage(&FoliageDesc {
+        ground: None,
         layers: vec![FoliageLayerDesc {
             lods: vec![FoliageLodDesc {
                 mesh: post,
@@ -137,6 +138,7 @@ fn grass(renderer: &mut Renderer) -> Handle<GpuFoliage> {
             wind_frequency: 1.0,
             impostor: None,
             virtual_geometry: None,
+            leaf: Default::default(),
         }],
     })
 }

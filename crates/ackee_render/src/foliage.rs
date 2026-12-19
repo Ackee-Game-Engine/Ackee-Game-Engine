@@ -65,6 +65,33 @@ pub struct FoliageLayerDesc {
     /// Where the device cannot draw virtual geometry the layer is drawn by its levels as if
     /// this were `None`.
     pub virtual_geometry: Option<Handle<crate::VirtualMesh>>,
+    /// How its leaves take the light.
+    pub leaf: FoliageLeaf,
+}
+
+/// How light goes through a layer's leaves, and how its plants differ ([`FoliageLayerDesc`]).
+/// All zero, the default, is a plain surface like any mesh's.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FoliageLeaf {
+    /// How much of the sun on the far side of a leaf comes out on the near one, 0 to 1.
+    pub translucency: f32,
+    /// How much the mesh's second UV set's x, the share of the sky a vertex sees, counts: 0
+    /// leaves it out, 1 takes it whole.
+    pub occlusion: f32,
+    /// How far plants differ from one another in brightness and hue.
+    pub variation: f32,
+    /// How much a plant takes of the colour of the ground map under it ([`FoliageGround`]).
+    pub ground: f32,
+}
+
+/// The ground map a foliage set stands on (`Renderer::set_terrain_ground_map`): the same
+/// texture over the same square of the world, so grass is tinted as the soil under it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoliageGround {
+    pub map: Handle<crate::GpuTexture>,
+    /// The map's (-X, -Z) corner in the world, and its size along X and Z in metres.
+    pub corner: [f32; 2],
+    pub size: [f32; 2],
 }
 
 /// A layer's impostor (Phase 51g): drawn instead of its meshes from `distance` out to the
@@ -81,6 +108,8 @@ pub struct FoliageImpostor {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FoliageDesc {
     pub layers: Vec<FoliageLayerDesc>,
+    /// The ground map the plants take their tint from; `None` for none.
+    pub ground: Option<FoliageGround>,
 }
 
 /// One instance, in world space.
@@ -119,7 +148,7 @@ const INSTANCE_SIZE: u64 = size_of::<InstanceGpu>() as u64;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct WindUniform {
+pub(crate) struct WindUniform {
     wind: [f32; 4],
     direction: [f32; 4],
     /// Where the meshes fade out and the impostor in (zeros: no impostor).
@@ -128,6 +157,10 @@ struct WindUniform {
     camera: [f32; 4],
     /// The wind volume's window (Phase 53d): xyz its corner, w its spacing, zero for none.
     volume: [f32; 4],
+    /// The layer's [`FoliageLeaf`], in its order.
+    leaf: [f32; 4],
+    /// The ground map: xy its corner, zw one over its size, zeros for none.
+    ground: [f32; 4],
 }
 
 #[repr(C)]
@@ -182,6 +215,8 @@ pub struct GpuFoliage {
     patches: HashMap<u64, Patch>,
     /// Per layer, a sphere around one instance at scale 1: radius and its center's height.
     bounds: Vec<(f32, f32)>,
+    /// The ground map's view, where the set has one ([`FoliageGround`]).
+    ground: Option<wgpu::TextureView>,
 }
 
 /// How a foliage set sways in a frame ([`crate::Renderer::set_foliage_wind`]).
@@ -338,6 +373,8 @@ pub(crate) struct FoliageGpu {
     wind_layout: wgpu::BindGroupLayout,
     /// The wind volume every layer's group binds on the Full tier, and its window this frame.
     wind_volume: (wgpu::TextureView, [f32; 4]),
+    /// What a set without a ground map binds in its place.
+    no_ground: wgpu::TextureView,
     cull_layout: Option<wgpu::BindGroupLayout>,
     cull_pipeline: Option<FoliageCull>,
     pipelines: Option<FoliagePipelines>,
@@ -354,11 +391,12 @@ pub(crate) struct FoliagePipelines {
     /// Indexed by `masked as usize * 2 + double_sided as usize`.
     forward: [wgpu::RenderPipeline; 4],
     /// The two a frame takes when its forward pass tests against the pre-pass's depth
-    /// (`Renderer::set_depth_reuse`), `[opaque, masked]`: both faces, as the pre-pass drew them,
-    /// and no depth write.
-    forward_reuse: [wgpu::RenderPipeline; 2],
+    /// (`Renderer::set_depth_reuse`), in the same order: the faces the pre-pass drew, and no
+    /// depth write.
+    forward_reuse: [wgpu::RenderPipeline; 4],
     shadow: [wgpu::RenderPipeline; 2],
-    motion: [wgpu::RenderPipeline; 2],
+    /// In the order of `forward`.
+    motion: [wgpu::RenderPipeline; 4],
 }
 
 /// The shaders and layouts foliage pipelines are built from.
@@ -424,7 +462,7 @@ impl FoliageGpu {
     pub fn new(device: &wgpu::Device, compute: bool) -> Self {
         let uniform = wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -443,11 +481,22 @@ impl FoliageGpu {
             },
             count: None,
         };
+        // The ground map its plants take their tint from.
+        let ground = wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         // On both tiers, so a layer's group outlives a switch of tier: the Downlevel tier's
         // shaders never read it, and its window there is always zero.
         let wind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee foliage wind layout"),
-            entries: &[uniform, volume],
+            entries: &[uniform, volume, ground],
         });
         let cull_layout = compute.then(|| {
             let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -485,6 +534,7 @@ impl FoliageGpu {
             virtual_layers: false,
             wind_layout,
             wind_volume: (crate::wind_volume::still_air(device), [0.0; 4]),
+            no_ground: crate::terrain::no_ground_map(device),
             cull_layout,
             cull_pipeline: None,
             pipelines: None,
@@ -559,7 +609,11 @@ impl FoliageGpu {
                     buffers: &buffers,
                 },
                 primitive: wgpu::PrimitiveState {
-                    cull_mode: (!double_sided && !reuse).then_some(wgpu::Face::Back),
+                    // The same faces over the pre-pass's depth as without it, and the same the
+                    // pre-pass draws. A leaf card often holds two triangles back to back with
+                    // one normal between them: drawn without culling, the back one lies at the
+                    // same depth, comes second and is lit with its normal turned away.
+                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
                     ..Default::default()
                 },
                 depth_stencil: Some(match reuse {
@@ -621,7 +675,7 @@ impl FoliageGpu {
             target(inputs.normal_format),
             target(inputs.scatter_format),
         ];
-        let motion = |masked: bool| {
+        let motion = |masked: bool, double_sided: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee foliage motion pipeline"),
                 layout: Some(&motion_layout),
@@ -631,7 +685,10 @@ impl FoliageGpu {
                     compilation_options: Default::default(),
                     buffers: &buffers,
                 },
-                primitive: Default::default(),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
                 depth_stencil: Some(depth(Default::default())),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
@@ -653,32 +710,36 @@ impl FoliageGpu {
         enum Job {
             Forward(bool, bool, bool),
             Shadow(bool),
-            Motion(bool),
+            Motion(bool, bool),
         }
         let jobs = [
             Job::Forward(false, false, false),
             Job::Forward(false, true, false),
             Job::Forward(true, false, false),
             Job::Forward(true, true, false),
+            Job::Forward(false, false, true),
             Job::Forward(false, true, true),
+            Job::Forward(true, false, true),
             Job::Forward(true, true, true),
             Job::Shadow(false),
             Job::Shadow(true),
-            Job::Motion(false),
-            Job::Motion(true),
+            Job::Motion(false, false),
+            Job::Motion(false, true),
+            Job::Motion(true, false),
+            Job::Motion(true, true),
         ];
         let mut built = crate::renderer::build_in_order(&jobs, |job| match job {
             Job::Forward(masked, double_sided, reuse) => forward(masked, double_sided, reuse),
             Job::Shadow(masked) => shadow(masked),
-            Job::Motion(masked) => motion(masked),
+            Job::Motion(masked, double_sided) => motion(masked, double_sided),
         })
         .into_iter();
         let mut next = || built.next().expect("one pipeline a job");
         let pipelines = FoliagePipelines {
             forward: [next(), next(), next(), next()],
-            forward_reuse: [next(), next()],
+            forward_reuse: [next(), next(), next(), next()],
             shadow: [next(), next()],
-            motion: [next(), next()],
+            motion: [next(), next(), next(), next()],
         };
         let cull = self.cull_layout.as_ref().map(|cull_layout| {
             let cull_shader = module("ackee foliage cull shader", inputs.cull_shader);
@@ -708,7 +769,11 @@ impl FoliageGpu {
     }
 
     /// A foliage set without instances. `meshes` gives each level's bounds.
-    pub fn create(desc: &FoliageDesc, meshes: &PoolSnapshot<GpuMesh>) -> GpuFoliage {
+    pub fn create(
+        desc: &FoliageDesc,
+        meshes: &PoolSnapshot<GpuMesh>,
+        ground: Option<wgpu::TextureView>,
+    ) -> GpuFoliage {
         let bounds = desc
             .layers
             .iter()
@@ -736,11 +801,17 @@ impl FoliageGpu {
             desc: desc.clone(),
             patches: HashMap::new(),
             bounds,
+            ground,
         }
     }
 
     /// A set's per-frame buffers, made the first frame it is drawn.
-    fn create_layers(&self, device: &wgpu::Device, desc: &FoliageDesc) -> Vec<LayerGpu> {
+    fn create_layers(
+        &self,
+        device: &wgpu::Device,
+        desc: &FoliageDesc,
+        ground: Option<&wgpu::TextureView>,
+    ) -> Vec<LayerGpu> {
         desc.layers
             .iter()
             .map(|layer| {
@@ -758,10 +829,14 @@ impl FoliageGpu {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&self.wind_volume.0),
                 };
+                let ground = wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(ground.unwrap_or(&self.no_ground)),
+                };
                 let wind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ackee foliage wind"),
                     layout: &self.wind_layout,
-                    entries: &[uniform, volume],
+                    entries: &[uniform, volume, ground],
                 });
                 let mut gpu = LayerGpu {
                     wind,
@@ -1027,12 +1102,13 @@ impl FoliageGpu {
                 desc,
                 patches: _,
                 bounds,
+                ground: _,
             } = set;
             let FoliageSway { time, wind } = sways.get(&handle).copied().unwrap_or_default();
             let layers = buffers
                 .sets
                 .entry(handle)
-                .or_insert_with(|| self.create_layers(device, desc));
+                .or_insert_with(|| self.create_layers(device, desc, set.ground.as_ref()));
             for (index, ((layer_desc, layer), &(radius, center_height))) in desc
                 .layers
                 .iter()
@@ -1070,6 +1146,24 @@ impl FoliageGpu {
                             .map_or([0.0; 4], |(_, _, start, end)| [start, end, 0.0, 0.0]),
                         camera: camera.extend(1.0).to_array(),
                         volume: self.wind_volume.1,
+                        leaf: {
+                            let leaf = layer_desc.leaf;
+                            [
+                                leaf.translucency,
+                                leaf.occlusion,
+                                leaf.variation,
+                                leaf.ground,
+                            ]
+                        },
+                        ground: match (desc.ground, &set.ground) {
+                            (Some(g), Some(_)) => [
+                                g.corner[0],
+                                g.corner[1],
+                                1.0 / g.size[0].max(1e-3),
+                                1.0 / g.size[1].max(1e-3),
+                            ],
+                            _ => [0.0; 4],
+                        },
                     }),
                 );
                 let Selected {
@@ -1403,11 +1497,10 @@ impl FoliageGpu {
                 meshes,
                 materials,
                 &|masked, double_sided| {
+                    let which = usize::from(masked) * 2 + usize::from(double_sided);
                     Some(match reuse {
-                        true => &pipelines.forward_reuse[usize::from(masked)],
-                        false => {
-                            &pipelines.forward[usize::from(masked) * 2 + usize::from(double_sided)]
-                        }
+                        true => &pipelines.forward_reuse[which],
+                        false => &pipelines.forward[which],
                     })
                 },
                 Instances::Visible(draw.count),
@@ -1468,7 +1561,9 @@ impl FoliageGpu {
                 draw.lod,
                 meshes,
                 materials,
-                &|masked, _| Some(&pipelines.motion[usize::from(masked)]),
+                &|masked, double_sided| {
+                    Some(&pipelines.motion[usize::from(masked) * 2 + usize::from(double_sided)])
+                },
                 Instances::Visible(draw.count),
             );
         }
@@ -1816,7 +1911,7 @@ mod tests {
     #[test]
     fn gpu_structs_match_the_shaders() {
         assert_eq!(size_of::<InstanceGpu>(), 32);
-        assert_eq!(size_of::<WindUniform>(), 80);
+        assert_eq!(size_of::<WindUniform>(), 112);
         assert_eq!(size_of::<CullUniform>(), 6 * 16 + 4 * 16);
     }
 

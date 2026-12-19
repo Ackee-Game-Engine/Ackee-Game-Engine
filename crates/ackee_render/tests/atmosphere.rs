@@ -894,3 +894,28 @@ fn a_fast_day_does_not_pop() {
         worst.1,
     );
 }
+
+/// `brightness` scales the whole sky against the surfaces under it, and one is the sky as it was.
+#[test]
+fn a_brighter_sky_is_the_same_sky_times_its_brightness() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let view = Vec3::new(0.2, 1.0, 0.0).normalize();
+    let mut sky = |brightness: f32| {
+        renderer.set_atmosphere(Some(AtmosphereSettings {
+            brightness,
+            ..Default::default()
+        }));
+        centre(&render(&mut renderer, &sky_world(view, 30.0)))
+    };
+    let (once, thrice) = (sky(1.0), sky(3.0));
+    for channel in 0..3 {
+        assert!(
+            (thrice[channel] - once[channel] * 3.0).abs()
+                <= (thrice[channel] * 0.03).max(3.0 / 255.0),
+            "channel {channel}: {once:?} and {thrice:?}"
+        );
+    }
+}

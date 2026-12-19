@@ -6,7 +6,7 @@ import package::common::octahedral::octahedral_encode;
 import package::common::foliage::foliage_keeps;
 import package::common::impostor;
 import package::common::impostor_draw::{
-    ImpostorInstance, ImpostorOut, impostor, impostor_surface, impostor_vertex
+    ImpostorInstance, ImpostorOut, impostor, impostor_cut, impostor_surface, impostor_vertex
 };
 
 struct MotionView {
@@ -23,12 +23,12 @@ struct MotionOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
     @location(1) uv01: vec4<f32>,
-    @location(2) uv2: vec2<f32>,
+    @location(2) uv2: vec3<f32>,
     @location(3) @interpolate(flat) weights: vec4<f32>,
     @location(4) @interpolate(flat) rotation: vec4<f32>,
     @location(5) @interpolate(flat) toward: vec4<f32>,
     @location(6) @interpolate(flat) cells: vec4<f32>,
-    @location(7) @interpolate(flat) third: vec2<f32>,
+    @location(7) @interpolate(flat) third: vec4<f32>,
     @location(8) clip_base: vec4<f32>,
     @location(9) @interpolate(flat) clip_toward: vec4<f32>,
     @location(10) current_base: vec4<f32>,
@@ -88,7 +88,7 @@ fn fs_impostor_motion(m: MotionOut) -> MotionTargets {
         m.clip_toward,
     );
     let surface = impostor_surface(in);
-    if surface.coverage < 0.5 || !foliage_keeps(in.clip_position.xy, in.weights.w) {
+    if surface.coverage < impostor_cut() || !foliage_keeps(in.clip_position.xy, in.weights.w) {
         discard;
     }
     let current = m.current_base + m.current_toward * surface.offset;

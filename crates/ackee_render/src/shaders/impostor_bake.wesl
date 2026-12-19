@@ -11,7 +11,8 @@ struct BakeView {
     view_proj: mat4x4<f32>,
     // xyz: from the centre towards the viewer, w: the sphere's radius
     toward: vec4<f32>,
-    // xyz: the sphere's centre in the mesh's space
+    // xyz: the sphere's centre in the mesh's space, w: how much the second UV set's x, the share
+    // of the sky a vertex sees, darkens the colour (ImpostorSettings::occlusion)
     center: vec4<f32>,
 };
 
@@ -54,7 +55,8 @@ fn bake_targets(in: BakeOut, front_facing: bool, albedo: vec4<f32>) -> BakeTarge
     let n = normalize(select(-in.normal, in.normal, front_facing));
     let closeness = dot(in.local - bake.center.xyz, bake.toward.xyz) / bake.toward.w * 0.5 + 0.5;
     var out: BakeTargets;
-    out.albedo = vec4<f32>(albedo.rgb, 1.0);
+    let open = mix(1.0, clamp(in.uv1.x, 0.0, 1.0), bake.center.w);
+    out.albedo = vec4<f32>(albedo.rgb * open, 1.0);
     out.normal_depth = vec4<f32>(n * 0.5 + vec3<f32>(0.5), clamp(closeness, 0.0, 1.0));
     return out;
 }

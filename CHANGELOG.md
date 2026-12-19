@@ -16,6 +16,17 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Added
 
+- A foliage layer's `impostor` takes `level`, the level of detail it is baked from: the nearest makes a
+  picture with leaves in it where the last, still the default, makes a blob.
+- Foliage layers take `leaf`: sun through the leaves, shade inside the crown from the mesh's second
+  UV set, plants that differ in colour, and the colour of the ground they stand on. Terrains take
+  `ground_map`, a picture over the whole terrain that colours and shades its layers, and
+  `far_scale`, which lays the layers larger in the distance, and `specular`, so that a low sun does
+  not bleach grass. `sky_atmosphere` takes `brightness`, so that a computed sky can be as bright for
+  its sun as a real one, and `volumetric_clouds` takes `billow` for deeper-cut clouds. All are off by
+  default
+  ([ADR 0163](docs/adr/0163-leaves-ground-maps-and-a-sky-as-bright-as-its-sun.md)).
+
 - `ackee run --pack` plays the game from its pack, as it ships, cooking first if an asset is
   newer than the pack; its saves stay where a loose run keeps them. `ackee cook --if-changed`
   makes the same check, in well under a second, before it cooks at all.
@@ -329,6 +340,16 @@ the Apple half of Phase 100 (100A) record it.
   same to the bit.
 
 ### Fixed
+
+- A surface whose `specular` is turned down under half no longer mirrors all the light at a grazing angle:
+  a matt field or a leaf turned white towards a low sun. Every other material is as it was.
+- The `AgX` tonemapper's picture was encoded twice, which turned its shadows and middle tones pale: middle
+  grey came out at 187 of 255 where it is now 128. A scene that uses it comes out darker and with more
+  contrast; raise `compensation` by about half a stop and take out any `contrast` that made up for it.
+- Foliage whose cards hold a triangle each way round drew half its leaves with their normals turned
+  from the light, black in full sun, when the graphics setting `depth_reuse` was on, and baked its
+  impostors the same way. It now draws the faces its material asks for in every pass, which is also
+  half the triangles.
 
 - A game playing from its pack has its particle effects: effect files (`*.fx.ron`) and effect
   graphs were read from the disk, not the pack.

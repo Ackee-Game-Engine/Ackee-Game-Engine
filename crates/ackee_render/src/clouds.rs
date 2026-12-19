@@ -125,6 +125,9 @@ pub struct CloudSettings {
     /// How fine the billows are, as a multiple of the default: above one is smaller clouds
     /// with more of them, below one is a softer, larger sky.
     pub detail: f32,
+    /// How deep the billows cut, 0 to 1: 0 is a smooth deck lit evenly by the sky, 1 one whose
+    /// edges are eaten into and whose shape the sun models, over a grey base.
+    pub billow: f32,
     /// How fast the deck is carried by the weather's wind, as a multiple of the wind itself.
     /// A cloud five hundred metres up does not travel at the speed the grass is bending at.
     pub wind_scale: f32,
@@ -139,6 +142,7 @@ impl Default for CloudSettings {
             top: DEFAULT_TOP,
             density: DEFAULT_DENSITY,
             detail: 1.0,
+            billow: 0.0,
             wind_scale: 0.35,
             shadow: true,
         }
@@ -763,7 +767,12 @@ impl Clouds {
                     f32::from(u8::from(history_valid)),
                     HISTORY_BLEND,
                 ],
-                flash_colour,
+                flash_colour: [
+                    flash_colour[0],
+                    flash_colour[1],
+                    flash_colour[2],
+                    frame.settings.billow.clamp(0.0, 1.0),
+                ],
             }),
         );
         march

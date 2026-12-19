@@ -124,7 +124,9 @@ fn agx(color: [f32; 3]) -> [f32; 3] {
             - 0.00232)
             .clamp(0.0, 1.0)
     });
-    matrix(OUTSET, curved).map(|c| c.clamp(0.0, 1.0))
+    // The curve answers in display code values and the surface encodes what it is given, so they
+    // are decoded here, as every other curve's are linear.
+    matrix(OUTSET, curved).map(|c| c.clamp(0.0, 1.0).powf(2.2))
 }
 
 /// The Khronos PBR neutral tone mapper.
@@ -740,6 +742,16 @@ mod tests {
             "aces {aces:?} agx {agx:?}"
         );
         assert!(agx[2] > 0.8, "and it is still bright: {agx:?}");
+    }
+
+    #[test]
+    fn agx_keeps_middle_grey_and_a_dark_shadow() {
+        // In linear light, which the surface then encodes: undecoded, middle grey came out at 0.5
+        // and a shadow three stops under it at 0.17.
+        let grey = apply(Tonemapper::AgX, [0.18; 3])[0];
+        assert!((0.14..0.26).contains(&grey), "middle grey became {grey}");
+        let shadow = apply(Tonemapper::AgX, [0.0225; 3])[0];
+        assert!(shadow < 0.04, "a shadow became {shadow}");
     }
 
     #[test]

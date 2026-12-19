@@ -18840,6 +18840,7 @@ impl RenderFrame {
             .map(|c| c.view_proj)
             .chain(occlusion_view.map(|view| view.view_proj))
             .collect();
+        let terrain_scope = ackee_core::profile::scope("prepare terrain");
         let (terrain_draws, terrain_nodes, terrain_shadow_nodes) = self.terrain.prepare(
             &self.device,
             &self.queue,
@@ -18855,6 +18856,8 @@ impl RenderFrame {
         // pre-pass: that pass draws every static mesh, so the pyramid it gives is this frame's
         // whole opaque depth rather than a phase of it. Without the pre-pass — no temporal
         // filter, no ambient occlusion, no reflections — the frustum and the cones cull alone.
+        drop(terrain_scope);
+        let meshlet_scope = ackee_core::profile::scope("prepare meshlets");
         let gpu_driven = self.gpu_driven();
         let occlusion = gpu_driven && pre_pass && self.caps.float_render_targets;
         self.meshlet_frame = match self.meshlets.as_mut().filter(|_| gpu_driven) {
@@ -18918,6 +18921,7 @@ impl RenderFrame {
             }
             None => MeshletFrame::default(),
         };
+        drop(meshlet_scope);
         self.meshlet_buckets = meshlet_buckets;
         let meshlet_counts = self.meshlets.as_ref().map(MeshletRenderer::counts);
         let virtual_counts = self
@@ -18963,6 +18967,7 @@ impl RenderFrame {
             .filter(|_| !self.virtual_raster_frame.is_empty())
             .map_or(crate::RasterPath::Vertex, VirtualRasterer::path);
         self.foliage_layers.retain_live(&self.drawn.foliage_sets);
+        let foliage_scope = ackee_core::profile::scope("prepare foliage");
         let foliage_frame = self.foliage.prepare(
             &self.device,
             &self.queue,
@@ -18976,6 +18981,7 @@ impl RenderFrame {
             &self.scalability,
             &self.drawn.impostors,
         );
+        drop(foliage_scope);
         if foliage_frame.has_impostors() {
             self.impostor.ensure_pipelines(&self.device);
         }

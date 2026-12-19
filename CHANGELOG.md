@@ -351,6 +351,8 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
+- A plant over wet ground is only as wet as the rain makes it. Trees on the shore of a water body read
+  the shore's wetness up to their crowns, which flashed white and blue as mirrors of the sky.
 - A surface whose `specular` is turned down under half no longer mirrors all the light at a grazing angle:
   a matt field or a leaf turned white towards a low sun. Every other material is as it was.
 - A `render_scale` set together with the upscaler it is for, as a game putting its saved settings back

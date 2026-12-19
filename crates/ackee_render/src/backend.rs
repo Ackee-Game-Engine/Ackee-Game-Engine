@@ -979,7 +979,10 @@ mod tests {
         available(wgpu::Backend::Vulkan, None);
         available(wgpu::Backend::Dx12, None);
         assert!(start.elapsed() < std::time::Duration::from_millis(50));
-        assert!(available(wgpu::Backend::Vulkan, Some(wgpu::Backend::Vulkan)));
+        assert!(available(
+            wgpu::Backend::Vulkan,
+            Some(wgpu::Backend::Vulkan)
+        ));
         assert!(!available(wgpu::Backend::Gl, None));
     }
 

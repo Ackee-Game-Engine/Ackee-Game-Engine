@@ -13,7 +13,7 @@ use ackee_ecs::World;
 use ackee_render::{
     AmbientOcclusion, AntiAliasing, Camera, DirectionalLight, FoliageDesc, FoliageInstanceDesc,
     FoliageLayerDesc, FoliageLeaf, FoliageLodDesc, FoliageRenderer, GpuFoliage, Material,
-    MaterialDesc, MeshRenderer, RenderError, Renderer, Tier,
+    MaterialDesc, MeshRenderer, RenderError, Renderer, SURFACE_RESOLUTION, SurfaceStateFrame, Tier,
 };
 use ackee_scene::Transform;
 
@@ -424,6 +424,88 @@ fn the_sun_comes_through_a_leaf_that_lets_it() {
             "{tier:?}: {through:?} in the open and {deep:?} deep in the crown"
         );
     }
+}
+
+/// The wet ground of a shore does not wet the leaves over it: the surface state has no height in
+/// it, and a crown that read it stood there as a mirror of the sky. A plain mesh there still does.
+#[test]
+fn the_wet_ground_below_does_not_wet_a_leaf() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let cells = SURFACE_RESOLUTION * SURFACE_RESOLUTION;
+    let ground = |wet: u8| vec![[wet, 0, 0, 0]; cells as usize].concat();
+    let (dry, wet) = (ground(0), ground(255));
+    let corner = -(SURFACE_RESOLUTION as f32) * 0.5;
+    let mut version = 900;
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        // A card held up to the sun that bounces it at the camera, as a wet one would.
+        let mesh = renderer.upload_mesh(&card(Vec3::Y));
+        let material = colored(&mut renderer, [0.2, 0.4, 0.1]);
+        let mut shot = |leaf: bool, rgba: &[u8]| {
+            version += 1;
+            renderer.set_surface_state(Some(SurfaceStateFrame {
+                origin: [corner, corner],
+                cell_size: 1.0,
+                resolution: SURFACE_RESOLUTION,
+                rgba,
+                exposure: &[],
+                detail: &[],
+                deep: &[],
+                version,
+            }));
+            let mut world = World::new();
+            world.spawn_bundle((Transform::from_xyz(0.0, 0.0, 3.0), Camera::default()));
+            world.spawn_bundle((
+                Transform::default().looking_to(Vec3::new(0.0, -0.2, -1.0), Vec3::Y),
+                DirectionalLight {
+                    shadows: false,
+                    ..Default::default()
+                },
+            ));
+            if leaf {
+                let foliage = renderer.create_foliage(&FoliageDesc {
+                    ground: None,
+                    layers: vec![FoliageLayerDesc {
+                        lods: vec![FoliageLodDesc {
+                            mesh,
+                            material,
+                            distance: 40.0,
+                        }],
+                        cull_distance: 40.0,
+                        shadows: false,
+                        wind_strength: 0.0,
+                        wind_frequency: 1.0,
+                        impostor: None,
+                        virtual_geometry: None,
+                        leaf: Default::default(),
+                    }],
+                });
+                assert!(renderer.set_foliage_patch(foliage, 1, 0, &[instance(0.0, 0.0, 1.0)]));
+                world.spawn_bundle((Transform::default(), FoliageRenderer { foliage }));
+            } else {
+                world.spawn_bundle((Transform::default(), MeshRenderer { mesh, material }));
+            }
+            renderer.render_world(&world).unwrap();
+            renderer.read_pixels().unwrap()
+        };
+        let differ = |a: &ImageData, b: &ImageData| {
+            a.rgba8
+                .iter()
+                .zip(&b.rgba8)
+                .filter(|(a, b)| a.abs_diff(**b) > 2)
+                .count()
+        };
+        let mesh = differ(&shot(false, &dry), &shot(false, &wet));
+        assert!(
+            mesh > 500,
+            "{tier:?}: wet ground wets what lies on it ({mesh})"
+        );
+        let leaf = differ(&shot(true, &dry), &shot(true, &wet));
+        assert_eq!(leaf, 0, "{tier:?}: and not the leaf over it");
+    }
+    renderer.set_surface_state(None);
 }
 
 /// Leaves cast one side of each card, and their shadow is the one both sides cast.

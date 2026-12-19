@@ -182,6 +182,7 @@ fn cs_surface(@builtin(global_invocation_id) id: vec3<u32>) {
             v,
             normalize(-frame.light_direction.xyz),
             porosity,
+            1.0,
         );
         let weathered = any(w.albedo != s.albedo) || w.roughness != s.roughness
             || w.metallic != s.metallic || any(w.normal != s.normal) || w.snow > 0.0

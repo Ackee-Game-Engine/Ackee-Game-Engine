@@ -341,6 +341,10 @@ fn surface_track_slope(world_xz: vec2<f32>) -> vec2<f32> {
 //
 // `geometry_normal` is the surface's own, before any map: the snow lies on what faces up, and a
 // normal map must not be able to say a wall faces the sky.
+//
+// `soaked` is how much of the wetness of the ground below reaches this surface: 1 for whatever
+// lies on that ground. The state is a map with no height in it, so a leaf held up over a lake's
+// shore reads the shore's; only the rain wets a leaf, so it passes how hard it rains.
 fn weather_surface(
     world: vec3<f32>,
     geometry_normal: vec3<f32>,
@@ -351,6 +355,7 @@ fn weather_surface(
     v: vec3<f32>,
     l: vec3<f32>,
     porosity: f32,
+    soaked: f32,
 ) -> Weathered {
     var out: Weathered;
     out.albedo = albedo;
@@ -368,6 +373,7 @@ fn weather_surface(
     if s.inside <= 0.0 {
         return out;
     }
+    s.wetness *= soaked;
     let noise = surface_noise(world);
     // Phase 53f. A face at the top of the static world over its cell is under the open sky
     // whatever the ground beneath it can see, so it takes the snow open sky gathered there:
@@ -376,7 +382,7 @@ fn weather_surface(
     if detail.w > -1.0e29 && world.y >= detail.w - SURFACE_TOP_TOLERANCE {
         s.snow = max(s.snow, detail.r);
     }
-    let mud = detail.g * clamp(geometry_normal.y * 2.0 - 1.0, 0.0, 1.0);
+    let mud = detail.g * soaked * clamp(geometry_normal.y * 2.0 - 1.0, 0.0, 1.0);
     if mud > 0.0 {
         let rut = surface_shape(mud, noise);
         s.wetness = max(s.wetness, rut * 0.9);

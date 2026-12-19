@@ -695,6 +695,12 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     //
     // A material opts out with `weather: false`, and skin, eyes, teeth and hair never take it.
     // A scene with no surface state gets a function that returns its arguments.
+    // The ground's wetness is the ground's: a plant standing by the water is as wet as the rain
+    // makes it.
+    @if(!FOLIAGE)
+    let soaked = 1.0;
+    @if(FOLIAGE)
+    let soaked = clamp(frame.surface_weather.y, 0.0, 1.0);
     let weather = weather_surface(
         in.world_position,
         geometry_normal,
@@ -705,6 +711,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         to_eye,
         normalize(-frame.light_direction.xyz),
         material_porosity(),
+        soaked,
     );
     albedo = vec4<f32>(weather.albedo, albedo.a);
     // What a thermal imager sees: the surface by how warm it is, with the entity's heat where a

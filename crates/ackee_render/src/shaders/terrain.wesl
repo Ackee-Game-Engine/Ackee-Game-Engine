@@ -376,6 +376,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         v,
         l,
         TERRAIN_POROSITY,
+        1.0,
     );
     albedo = weather.albedo;
     let n = weather.normal;

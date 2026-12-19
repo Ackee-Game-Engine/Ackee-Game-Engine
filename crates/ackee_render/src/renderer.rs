@@ -16921,7 +16921,11 @@ impl RenderFrame {
                     .unwrap_or(draw_view_proj),
                 camera: camera_position,
                 sun: -light_transform.forward(),
-                sun_colour: color,
+                // As bright for its sun as the sky it hangs in is.
+                sun_colour: match &atmosphere {
+                    Some(settings) => color.map(|c| c * settings.brightness),
+                    None => color,
+                },
                 size: (self.width, self.height),
                 sky: atmosphere.is_some(),
             },
@@ -17216,7 +17220,10 @@ impl RenderFrame {
             let moon_key = moon_is_key(light);
             let (to_sun, sun_colour) = match moon_key {
                 true => (Vec3::NEG_Y, [0.0; 3]),
-                false => (-light_transform.forward(), color),
+                false => (
+                    -light_transform.forward(),
+                    color.map(|c| c * settings.brightness),
+                ),
             };
             // The moon is the light that says it is the moon. Where none does -- every scene
             // written before the flag existed -- the old guess stands: the second directional
@@ -17237,7 +17244,10 @@ impl RenderFrame {
             }
             .map(|(transform, light)| {
                 let colour = tinted(light.color, light.temperature);
-                (-transform.forward(), colour.map(|c| c * light.intensity))
+                (
+                    -transform.forward(),
+                    colour.map(|c| c * light.intensity * settings.brightness),
+                )
             });
             let air_frame = crate::atmosphere::AtmosphereFrame {
                 settings,

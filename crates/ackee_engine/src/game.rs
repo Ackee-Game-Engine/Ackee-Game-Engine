@@ -3137,6 +3137,7 @@ pub(crate) fn atmosphere_from(
         sun_angular_diameter: sky.sun_angular_diameter,
         limb_darkening: sky.limb_darkening,
         moon_angular_diameter: sky.moon_angular_diameter,
+        brightness: sky.brightness.max(0.0),
     }
 }
 

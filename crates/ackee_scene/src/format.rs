@@ -3166,6 +3166,12 @@ pub struct AtmosphereDesc {
     #[reflect(range(0.0, 0.2))]
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub earthshine: f32,
+    /// How bright the sky, its haze and its clouds are for their sun. 1 is the sky as it has
+    /// always been drawn; 3.14 is as bright against the surfaces under it as a real sky is, and
+    /// fills their shadows with its own blue.
+    #[reflect(range(0.0, 8.0))]
+    #[serde(skip_serializing_if = "is_one_f32")]
+    pub brightness: f32,
 }
 
 impl Default for AtmosphereDesc {
@@ -3190,6 +3196,7 @@ impl Default for AtmosphereDesc {
             milky_way: 0.0,
             moon_phase: false,
             earthshine: 0.0,
+            brightness: 1.0,
         }
     }
 }

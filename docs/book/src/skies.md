@@ -143,6 +143,14 @@ Since ABI 1.49 gameplay also sets how much of the scene's sky image shows under 
 and whether the moon is lit by its phase rather than drawn as a flat disc). Both take effect at
 the end of the frame; a render volume's profile may still override the image's weight.
 
+## How bright the sky is
+
+`sky_atmosphere`'s `brightness` (1) multiplies the sky, its haze, its clouds and the light it puts
+in shadows, but not the sun on a surface. A surface reflects its colour times a light's intensity,
+which is pi times what it would be for a light measured as the sky is. At 1, then, the sky is dimmer
+for its sun than a real one, and shadows are dark. At 3.14 it is as bright as a real one, and they
+fill with blue. The exposure has to go up with it.
+
 ## The night
 
 The computed sky's night (Phase 50e), all of it off by default so a scene's night is the one it

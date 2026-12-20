@@ -1303,24 +1303,24 @@ impl FoliageGpu {
 
                 // The impostor: every candidate past where it starts and within reach, in
                 // view, the same on both tiers.
-                if let Some((handle_of, ..)) = impostor {
-                    if !chosen.is_empty() {
-                        let needed = chosen.len() as u64;
-                        if needed > layer.impostor_capacity {
-                            layer.impostor_capacity = needed.next_power_of_two();
-                            layer.impostors = create_buffer(
-                                device,
-                                "ackee foliage impostor instances",
-                                layer.impostor_capacity * INSTANCE_SIZE,
-                                false,
-                            );
-                        }
-                        queue.write_buffer(&layer.impostors, 0, bytemuck::cast_slice(&chosen));
-                        frame.impostor_instances += chosen.len() as u32;
-                        frame
-                            .impostors
-                            .push((handle, index, handle_of, chosen.len() as u32));
+                if let Some((handle_of, ..)) = impostor
+                    && !chosen.is_empty()
+                {
+                    let needed = chosen.len() as u64;
+                    if needed > layer.impostor_capacity {
+                        layer.impostor_capacity = needed.next_power_of_two();
+                        layer.impostors = create_buffer(
+                            device,
+                            "ackee foliage impostor instances",
+                            layer.impostor_capacity * INSTANCE_SIZE,
+                            false,
+                        );
                     }
+                    queue.write_buffer(&layer.impostors, 0, bytemuck::cast_slice(&chosen));
+                    frame.impostor_instances += chosen.len() as u32;
+                    frame
+                        .impostors
+                        .push((handle, index, handle_of, chosen.len() as u32));
                 }
 
                 // Shadows: per cascade, the instances in the cascade's view, by the level the

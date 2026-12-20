@@ -1075,6 +1075,38 @@ pub(crate) fn mesh_stage_options<'a>() -> wgpu::PipelineCompilationOptions<'a> {
 mod tests {
     use super::*;
 
+    /// The soft shadows' taps are written out in `common/lighting.wesl`: each table is the disk its
+    /// comment says it is.
+    #[test]
+    fn the_shadow_taps_are_the_disk_they_are_said_to_be() {
+        let text = include_str!("shaders/common/lighting.wesl");
+        for (name, count) in [
+            ("BLOCKER_DISK", 16),
+            ("PENUMBRA_DISK", 24),
+            ("NARROW_DISK", 8),
+        ] {
+            let start = format!("const {name} = array<vec2<f32>, {count}>(");
+            let body = text.split_once(&start).expect(name).1;
+            let body = body.split_once(");").expect(name).0;
+            let points: Vec<[f32; 2]> = body
+                .split("vec2<f32>(")
+                .skip(1)
+                .map(|point| {
+                    let point = point.split_once(')').expect(name).0;
+                    let (x, y) = point.split_once(", ").expect(name);
+                    [x.parse().expect(name), y.parse().expect(name)]
+                })
+                .collect();
+            assert_eq!(points.len(), count, "{name}");
+            for (i, [x, y]) in points.into_iter().enumerate() {
+                let angle = i as f32 * 2.3999632;
+                let radius = ((i as f32 + 0.5) / count as f32).sqrt();
+                let off = (x - angle.cos() * radius).hypot(y - angle.sin() * radius);
+                assert!(off < 1e-5, "{name} {i}: {off} off");
+            }
+        }
+    }
+
     fn files(name: &str) -> Result<String, String> {
         Ok(match name {
             "main.wgsl" => "#include \"lib.wgsl\"\n#include \"lib.wgsl\"\nfn main() {}\n#ifdef FAST\nfast\n#else\nslow\n#ifndef QUIET\nloud\n#endif\n#endif\n",

@@ -545,21 +545,81 @@ fn pcf(maps: texture_depth_2d_array, layer: u32, clip: vec4<f32>, bias: f32, tex
     return lit / 9.0;
 }
 
-// A point of a disk of `count` points, spiralling out at the golden angle: an even cover with
-// no repeats and no table. The phase is fixed, so two renders of a frame agree bit for bit --
-// a rotation per pixel would trade this ring's faint banding for noise, and Ackee's frames
-// have to repeat.
-fn vogel_disk(index: u32, count: u32) -> vec2<f32> {
-    let angle = f32(index) * 2.3999632;
-    let radius = sqrt((f32(index) + 0.5) / f32(count));
-    return vec2<f32>(cos(angle), sin(angle)) * radius;
-}
+// Points of a disk, spiralling out at the golden angle: an even cover with no repeats. Point `i`
+// of `n` is at the angle `i * 2.3999632` and the radius `sqrt((i + 0.5) / n)`; they are written out
+// because a pixel takes up to forty, and a sine and a cosine each showed (shader.rs checks them).
+// The phase is fixed, so two renders of a frame agree bit for bit -- a rotation per pixel would
+// trade this ring's faint banding for noise, and Ackee's frames have to repeat.
+@if(TIER_FULL)
+const BLOCKER_DISK = array<vec2<f32>, 16>(
+    vec2<f32>(0.176776695, 0.000000000),
+    vec2<f32>(-0.225772182, 0.206825825),
+    vec2<f32>(0.034558029, -0.393771181),
+    vec2<f32>(0.284571253, 0.371172739),
+    vec2<f32>(-0.522223198, -0.092373867),
+    vec2<f32>(0.494695345, -0.314684788),
+    vec2<f32>(-0.165465817, 0.615525031),
+    vec2<f32>(-0.315561594, -0.607594338),
+    vec2<f32>(0.684642221, 0.250030057),
+    vec2<f32>(-0.712256008, 0.294009149),
+    vec2<f32>(0.343354281, -0.733728722),
+    vec2<f32>(0.253730505, 0.808931907),
+    vec2<f32>(-0.764746050, -0.443185603),
+    vec2<f32>(0.897133907, -0.197232736),
+    vec2<f32>(-0.547506581, 0.778772460),
+    vec2<f32>(-0.126487208, -0.976089640),
+);
+@if(TIER_FULL)
+const PENUMBRA_DISK = array<vec2<f32>, 24>(
+    vec2<f32>(0.144337567, 0.000000000),
+    vec2<f32>(-0.184342214, 0.168872579),
+    vec2<f32>(0.028216512, -0.321512823),
+    vec2<f32>(0.232351455, 0.303061272),
+    vec2<f32>(-0.426393456, -0.075422946),
+    vec2<f32>(0.403917058, -0.256939054),
+    vec2<f32>(-0.135102274, 0.502574083),
+    vec2<f32>(-0.257654963, -0.496098700),
+    vec2<f32>(0.559008033, 0.204148686),
+    vec2<f32>(-0.581554595, 0.240057465),
+    vec2<f32>(0.280347596, -0.599086993),
+    vec2<f32>(0.207170090, 0.660490136),
+    vec2<f32>(-0.624412535, -0.361859530),
+    vec2<f32>(0.732506768, -0.161039855),
+    vec2<f32>(-0.447037251, 0.635865051),
+    vec2<f32>(-0.103276373, -0.796973854),
+    vec2<f32>(0.634013708, 0.534346908),
+    vec2<f32>(-0.853183351, 0.035282242),
+    vec2<f32>(0.622331442, -0.619303568),
+    vec2<f32>(-0.041635898, 0.900425706),
+    vec2<f32>(-0.592151102, -0.709594066),
+    vec2<f32>(0.938032139, 0.126210301),
+    vec2<f32>(-0.794792305, 0.552996556),
+    vec2<f32>(0.217182412, -0.965400677),
+);
+@if(TIER_FULL)
+const NARROW_DISK = array<vec2<f32>, 8>(
+    vec2<f32>(0.250000000, 0.000000000),
+    vec2<f32>(-0.319290081, 0.292495887),
+    vec2<f32>(0.048872433, -0.556876544),
+    vec2<f32>(0.402444525, 0.524917521),
+    vec2<f32>(-0.738535130, -0.130636375),
+    vec2<f32>(0.699604866, -0.445031495),
+    vec2<f32>(-0.234004003, 0.870483846),
+    vec2<f32>(-0.446271487, -0.859268154),
+);
 
 // Taps of the blocker search, and of the filter that follows it.
 @if(TIER_FULL)
 const BLOCKER_TAPS: u32 = 16u;
 @if(TIER_FULL)
 const PENUMBRA_TAPS: u32 = 24u;
+// The sun's penumbra at most this wide to a side, in texels, is filtered with `NARROW_TAPS`: the
+// map is read filtered, and more taps than that fall on each other. It is most of them, a few
+// metres from what casts the shadow or in any cascade but the nearest.
+@if(TIER_FULL)
+const NARROW_PENUMBRA: f32 = 1.5;
+@if(TIER_FULL)
+const NARROW_TAPS: u32 = 8u;
 // How wide a penumbra the filter will resolve, in texels of the map it reads. Past this the
 // shadow stops softening rather than growing a kernel no frame can afford.
 @if(TIER_FULL)
@@ -603,7 +663,7 @@ fn pcss_cascade(
     var sum = 0.0;
     var found = 0.0;
     for (var i = 0u; i < BLOCKER_TAPS; i++) {
-        let at = shadow_texel(uv, vogel_disk(i, BLOCKER_TAPS) * search, size);
+        let at = shadow_texel(uv, BLOCKER_DISK[i] * search, size);
         let depth = textureLoad(shadow_map, at, i32(cascade), 0);
         if depth < receiver {
             sum += depth;
@@ -618,8 +678,15 @@ fn pcss_cascade(
     let blocker = (receiver - sum / found) * depth_range;
     let radius = clamp(scale * blocker * 0.5 / texel_world, 0.75, MAX_PENUMBRA);
     var lit = 0.0;
+    if radius <= NARROW_PENUMBRA {
+        for (var i = 0u; i < NARROW_TAPS; i++) {
+            let offset = NARROW_DISK[i] * radius * frame.shadow_params.z;
+            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, i32(cascade), receiver);
+        }
+        return lit / f32(NARROW_TAPS);
+    }
     for (var i = 0u; i < PENUMBRA_TAPS; i++) {
-        let offset = vogel_disk(i, PENUMBRA_TAPS) * radius * frame.shadow_params.z;
+        let offset = PENUMBRA_DISK[i] * radius * frame.shadow_params.z;
         lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, i32(cascade), receiver);
     }
     return lit / f32(PENUMBRA_TAPS);
@@ -649,7 +716,7 @@ fn pcss_local(light: LocalLight, layer: u32, clip: vec4<f32>, axis_depth: f32) -
     var sum = 0.0;
     var found = 0.0;
     for (var i = 0u; i < BLOCKER_TAPS; i++) {
-        let at = shadow_texel(uv, vogel_disk(i, BLOCKER_TAPS) * search, size);
+        let at = shadow_texel(uv, BLOCKER_DISK[i] * search, size);
         let depth = textureLoad(local_shadow_maps, at, i32(layer), 0);
         if depth < receiver {
             sum += depth;
@@ -666,7 +733,7 @@ fn pcss_local(light: LocalLight, layer: u32, clip: vec4<f32>, axis_depth: f32) -
     let radius = clamp(penumbra * 0.5 / texel_world, 0.75, MAX_PENUMBRA);
     var lit = 0.0;
     for (var i = 0u; i < PENUMBRA_TAPS; i++) {
-        let offset = vogel_disk(i, PENUMBRA_TAPS) * radius * frame.shadow_params.w;
+        let offset = PENUMBRA_DISK[i] * radius * frame.shadow_params.w;
         lit += textureSampleCompareLevel(local_shadow_maps, shadow_sampler, uv + offset, i32(layer), receiver);
     }
     return lit / f32(PENUMBRA_TAPS);

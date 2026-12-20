@@ -297,6 +297,9 @@ the Apple half of Phase 100 (100A) record it.
   longer handed to the GPU to be culled, which is timed as the pass `foliage cull`; and materials
   that say the same thing, as the parts and levels of detail of one model often do, are drawn as
   one.
+- The sun's soft shadows take eight taps rather than twenty-four where their edge is no more than a
+  texel and a half wide to a side, and the procedural sky keeps the two tables that depend only on the
+  air until it changes.
 - A glTF's images kept in files beside it are read as material textures, once a file, and not
   kept in the model (ADR 0161): a game whose models share 4096-pixel sheets -- every part and
   level of detail of a vehicle -- held each sheet decoded once per file naming it, 40 GB in a

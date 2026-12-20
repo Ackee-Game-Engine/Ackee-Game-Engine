@@ -20207,6 +20207,15 @@ impl RenderFrame {
             });
             visible
         });
+        // The foliage's cull, which writes the arguments and the instances its draws are issued with.
+        let visible_foliage = foliage_frame.culls().then(|| {
+            let visible = graph.declare("visible foliage");
+            let foliage_frame = &foliage_frame;
+            graph.add_pass("foliage cull", &[], &[visible], move |ctx| {
+                foliage.record_cull(ctx.encoder, foliage_frame);
+            });
+            visible
+        });
         // Hair, before anything that reads it: the guides are stepped, the strands are grown
         // into the points every later pass draws ribbons over, and the main light's deep
         // opacity maps are built from the guides alone.
@@ -20682,6 +20691,7 @@ impl RenderFrame {
         forward_reads.extend(sky_blend);
         forward_reads.extend(cloud_shadow);
         forward_reads.extend(posed_geometry);
+        forward_reads.extend(visible_foliage);
         // The planar reflection (planar.rs, ADR 0153): the frame's mirror's view of the
         // scene, drawn before anything that reads it. The opaque draws in its view through
         // the forward pipelines, under the mirror's own frame group; what it leaves clear
@@ -20932,7 +20942,11 @@ impl RenderFrame {
                 true => depth,
                 false => graph.import_scratch("pre-pass depth", screen_space.depth_buffer_view()),
             };
-            let motion_reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
+            let motion_reads: Vec<_> = visible_meshlets
+                .into_iter()
+                .chain(posed_geometry)
+                .chain(visible_foliage)
+                .collect();
             let mut motion_writes = vec![scene_depth, velocity, normals, scatter, pre_pass_depth];
             motion_writes.extend(guide_targets.into_iter().flatten());
             graph.add_pass(

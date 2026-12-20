@@ -5,7 +5,7 @@
 //! mesh-and-material levels of detail) and their instances, in patches set with
 //! [`Renderer::set_foliage_patch`](crate::Renderer::set_foliage_patch). Instances are in world
 //! space. Every frame:
-//! 1. patches farther than their layer's cull distance or outside the view are skipped (both
+//! 1. patches farther than their layer's meshes are drawn, or outside the view, are skipped (both
 //!    tiers);
 //! 2. every remaining instance is tested against the view frustum and the cull distance and
 //!    sorted into its level of detail:
@@ -358,11 +358,20 @@ pub(crate) struct FoliageFrame {
     pub impostor_instances: u32,
     /// Per cascade: the shadow draws.
     shadows: Vec<Vec<ShadowDraw>>,
-    /// Instances in patches that passed patch culling.
+    /// Instances in patches that passed patch culling, near enough for their meshes.
     pub candidates: u32,
     /// Instances drawn (Downlevel) or handed to the compute pass (Full).
     pub drawn: u32,
     pub shadow_instances: u32,
+    /// Full: per layer with candidates, what its culling binds and the workgroups it takes.
+    culls: Vec<(wgpu::BindGroup, u32)>,
+}
+
+impl FoliageFrame {
+    /// Whether the frame has instances for the GPU to cull ([`FoliageGpu::record_cull`]).
+    pub fn culls(&self) -> bool {
+        !self.culls.is_empty()
+    }
 }
 
 /// The renderer's foliage pipelines and layouts.
@@ -1120,7 +1129,6 @@ impl FoliageGpu {
         }
         let mut selected = selected.into_iter();
         ackee_core::profile_scope!("foliage upload");
-        let mut encoder = None;
         for &handle in placed {
             let Some(set) = foliage.get(handle) else {
                 continue;
@@ -1206,12 +1214,7 @@ impl FoliageGpu {
                 }
                 frame.candidates += candidates.len() as u32;
                 self.grow(device, layer, layer_desc, candidates.len() as u64);
-                if let (
-                    Some(pipeline),
-                    Some(candidate_buffer),
-                    Some(draws),
-                    Some((uniform, group)),
-                ) = (
+                if let (Some(_), Some(candidate_buffer), Some(draws), Some((uniform, group))) = (
                     &self.cull_pipeline,
                     &layer.candidates,
                     &layer.draws,
@@ -1251,27 +1254,8 @@ impl FoliageGpu {
                         }),
                     );
                     if !candidates.is_empty() {
-                        let encoder = encoder.get_or_insert_with(|| {
-                            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("ackee foliage culling"),
-                            })
-                        });
                         let workgroups = (candidates.len() as u32).div_ceil(CULL_WORKGROUP);
-                        // A pass each, so each reads what the one before it wrote.
-                        for (compute, groups) in [
-                            (&pipeline.cull, workgroups),
-                            (&pipeline.scan, 1),
-                            (&pipeline.scatter, workgroups),
-                        ] {
-                            let mut pass =
-                                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                                    label: Some("ackee foliage culling"),
-                                    timestamp_writes: None,
-                                });
-                            pass.set_pipeline(compute);
-                            pass.set_bind_group(0, group, &[]);
-                            pass.dispatch_workgroups(groups, 1, 1);
-                        }
+                        frame.culls.push((group.clone(), workgroups));
                     }
                     frame.drawn += candidates.len() as u32;
                     for lod in 0..lods {
@@ -1380,10 +1364,31 @@ impl FoliageGpu {
                 }
             }
         }
-        if let Some(encoder) = encoder {
-            queue.submit([encoder.finish()]);
-        }
         frame
+    }
+
+    /// Records the Full tier's culling of the frame's layers, before anything that draws them.
+    pub fn record_cull(&self, encoder: &mut wgpu::CommandEncoder, frame: &FoliageFrame) {
+        let Some(pipeline) = &self.cull_pipeline else {
+            return;
+        };
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ackee foliage culling"),
+            timestamp_writes: None,
+        });
+        // A stage of every layer before the next stage of any: the layers share nothing, so only
+        // the stages wait for one another.
+        for (compute, scans) in [
+            (&pipeline.cull, false),
+            (&pipeline.scan, true),
+            (&pipeline.scatter, false),
+        ] {
+            pass.set_pipeline(compute);
+            for (group, workgroups) in &frame.culls {
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(if scans { 1 } else { *workgroups }, 1, 1);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1717,7 +1722,8 @@ fn select_runs(patches: &[&Patch]) -> Vec<(usize, usize)> {
 /// What a [`SelectJob`] found.
 #[derive(Debug, Default)]
 struct Selected {
-    /// The camera's: every instance of a patch in view, for the culling pass.
+    /// The camera's: every instance of a patch in view and near enough for its meshes, for the
+    /// culling pass.
     candidates: Vec<InstanceGpu>,
     /// The camera's: those drawn as the impostor.
     impostors: Vec<InstanceGpu>,
@@ -1761,8 +1767,8 @@ impl SelectJob {
             lods,
             reach,
             impostor,
+            mesh_reach,
             lod_ends,
-            ..
         } = self.reach;
         let thinned = scalability.foliage_density < 1.0;
         let kept = |instance: &InstanceGpu| {
@@ -1780,15 +1786,24 @@ impl SelectJob {
                 if !sphere_in(planes, patch.center, patch_radius(patch)) {
                     continue;
                 }
-                match thinned {
-                    true => found
-                        .candidates
-                        .extend(patch.instances.iter().filter(|i| kept(i)).copied()),
-                    false => found.candidates.extend_from_slice(&patch.instances),
+                let away = patch.center.distance(camera);
+                // The meshes end where the impostor has taken over: past that there is nothing for
+                // the culling pass to keep, and a wood runs on for kilometres.
+                if away - patch.radius <= mesh_reach {
+                    match thinned {
+                        true => found
+                            .candidates
+                            .extend(patch.instances.iter().filter(|i| kept(i)).copied()),
+                        false => found.candidates.extend_from_slice(&patch.instances),
+                    }
                 }
-            }
-            if let Some((_, (center, radius), start, _)) = impostor {
-                for instance in &found.candidates {
+                let Some((_, (center, radius), start, _)) = impostor else {
+                    continue;
+                };
+                if away + patch.radius <= start {
+                    continue;
+                }
+                for instance in patch.instances.iter().filter(|i| kept(i)) {
                     let scale = instance.placement[3];
                     let base = Vec3::from_slice(&instance.placement[..3]);
                     let distance = base.distance(camera);
@@ -1800,6 +1815,8 @@ impl SelectJob {
                         found.impostors.push(*instance);
                     }
                 }
+            }
+            if impostor.is_some() {
                 found.impostors.sort_by_cached_key(|instance| {
                     let base = Vec3::from_slice(&instance.placement[..3]);
                     base.distance_squared(camera).to_bits()

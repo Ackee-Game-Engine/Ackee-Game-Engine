@@ -293,8 +293,10 @@ the Apple half of Phase 100 (100A) record it.
 - Forests and crowded scenes draw faster, with the same picture. Distant trees drawn as impostors are
   dropped where nearer ones hide them before they are lit (on Vulkan before their shader runs at
   all); the sun's cascades leave out the foliage whose shadows cannot fall into the view, as they
-  did meshes; foliage is picked on the worker pool; and materials that say the same thing, as the
-  parts and levels of detail of one model often do, are drawn as one.
+  did meshes; foliage is picked on the worker pool; plants too far away for their meshes are no
+  longer handed to the GPU to be culled, which is timed as the pass `foliage cull`; and materials
+  that say the same thing, as the parts and levels of detail of one model often do, are drawn as
+  one.
 - A glTF's images kept in files beside it are read as material textures, once a file, and not
   kept in the model (ADR 0161): a game whose models share 4096-pixel sheets -- every part and
   level of detail of a vehicle -- held each sheet decoded once per file naming it, 40 GB in a

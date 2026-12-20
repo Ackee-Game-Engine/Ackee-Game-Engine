@@ -3,7 +3,7 @@
 // block of their level of detail, whose indirect draw counts them. The Downlevel tier runs the
 // same test on the CPU.
 //
-// Three dispatches, each a pass of its own, so that the blocks hold the visible instances in
+// Three dispatches, each reading what the one before it wrote, so that the blocks hold the visible instances in
 // the order the candidates came in, every run:
 //
 // 1. `cs_foliage_cull`, a thread a candidate: the test, and the candidate's place among the

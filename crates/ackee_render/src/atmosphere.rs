@@ -1,4 +1,5 @@
-//! The procedural sky's tables, rebuilt on the GPU each frame.
+//! The procedural sky's tables, rebuilt on the GPU each frame but for the two that depend on
+//! nothing but the air, which are kept while it is the same.
 //!
 //! The model is Hillaire's and lives in `shaders/atmosphere.wgsl`; this owns the textures it
 //! writes into, the pipelines that write them and the order they run in. There are four:
@@ -183,6 +184,11 @@ pub(crate) struct CloudBackground {
     pub target: usize,
 }
 
+/// All that the transmittance and multiple-scattering tables depend on: what the air is made of,
+/// the ground's albedo, and the radii of the planet and of the top of the air. Not the sun, nor
+/// where the camera is.
+type AirKey = [[f32; 4]; 5];
+
 /// The tables, and everything that writes them.
 pub(crate) struct AtmosphereGpu {
     params: wgpu::Buffer,
@@ -212,6 +218,10 @@ pub(crate) struct AtmosphereGpu {
     scope_background: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     downsample_groups: Vec<wgpu::BindGroup>,
     pipelines: Pipelines,
+    /// The air this frame's tables are of.
+    air: AirKey,
+    /// The air the transmittance and multiple-scattering tables hold, once they are drawn.
+    tables_of: std::sync::Mutex<Option<AirKey>>,
     /// The cloud targets the background reads, kept so the group can be made again when the
     /// night sky's map changes.
     clouds: [wgpu::TextureView; 2],
@@ -459,6 +469,8 @@ impl AtmosphereGpu {
             scope_background: None,
             downsample_groups,
             pipelines,
+            air: AirKey::default(),
+            tables_of: std::sync::Mutex::new(None),
             clouds: clouds.clone(),
             night_sky,
             night_sky_present: false,
@@ -515,6 +527,7 @@ impl AtmosphereGpu {
     ) {
         let layouts = Layouts::new(device);
         self.pipelines = Pipelines::new(device, shaders, &layouts, cache);
+        *self.tables_of.get_mut().expect("not poisoned") = None;
     }
 
     /// The sky as a lat-long image, or 1x1 black where the scene has no atmosphere.
@@ -538,8 +551,15 @@ impl AtmosphereGpu {
     }
 
     /// Writes this frame's parameters, including one copy per aerial slice.
-    pub fn prepare(&self, queue: &wgpu::Queue, frame: &AtmosphereFrame) {
+    pub fn prepare(&mut self, queue: &wgpu::Queue, frame: &AtmosphereFrame) {
         let mut params = self.params(frame);
+        self.air = [
+            params.rayleigh,
+            params.mie,
+            params.ozone,
+            params.ground,
+            [params.planet[0], params.planet[1], 0.0, 0.0],
+        ];
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         for (slice, buffer) in self.slice_params.iter().enumerate() {
             params.camera[3] = slice as f32;
@@ -683,24 +703,30 @@ impl AtmosphereGpu {
         }
     }
 
-    /// Builds every table, in the order each depends on the one before.
+    /// Builds every table, in the order each depends on the one before. The first two are of the
+    /// air alone, and are kept for as long as it is the same.
     pub fn record(&self, encoder: &mut wgpu::CommandEncoder) {
-        pass(
-            encoder,
-            "ackee atmosphere transmittance",
-            &self.transmittance,
-            None,
-            &self.pipelines.transmittance,
-            &self.transmittance_group,
-        );
-        pass(
-            encoder,
-            "ackee atmosphere multiple scattering",
-            &self.multiscatter,
-            None,
-            &self.pipelines.multiscatter,
-            &self.multiscatter_group,
-        );
+        let mut tables_of = self.tables_of.lock().expect("not poisoned");
+        if *tables_of != Some(self.air) {
+            *tables_of = Some(self.air);
+            pass(
+                encoder,
+                "ackee atmosphere transmittance",
+                &self.transmittance,
+                None,
+                &self.pipelines.transmittance,
+                &self.transmittance_group,
+            );
+            pass(
+                encoder,
+                "ackee atmosphere multiple scattering",
+                &self.multiscatter,
+                None,
+                &self.pipelines.multiscatter,
+                &self.multiscatter_group,
+            );
+        }
+        drop(tables_of);
         pass(
             encoder,
             "ackee sky view",

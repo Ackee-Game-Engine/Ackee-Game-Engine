@@ -614,6 +614,50 @@ fn turning_the_sky_off_gives_back_the_frame_it_had() {
     );
 }
 
+/// Two of the sky's tables are of the air alone and are kept while it is the same, so a sky whose
+/// air has changed, and changed back, must be the one a renderer that never saw another draws.
+#[test]
+fn a_change_of_air_is_drawn_as_if_there_had_been_no_other() {
+    let _guard = gpu_lock();
+    let clear = Atmosphere::default();
+    let mut hazy = clear;
+    hazy.mie_scattering *= 6.0;
+    let mut bright_ground = clear;
+    bright_ground.ground_albedo = [0.9; 3];
+    // Low over the horizon, where both tables tell, and the sun moved between frames of one air:
+    // a table kept must not keep the sun.
+    let view = Vec3::new(1.0, 0.05, 0.0).normalize();
+    let sky = |renderer: &mut Renderer, air: Atmosphere, elevation: f32| {
+        renderer.set_atmosphere(Some(AtmosphereSettings {
+            air,
+            ..Default::default()
+        }));
+        render(renderer, &sky_world(view, elevation)).rgba8
+    };
+    let Some(mut kept) = headless_renderer() else {
+        return;
+    };
+    let mut seen = Vec::new();
+    for (name, air, elevation) in [
+        ("clear", clear, 40.0),
+        ("clear, a lower sun", clear, 10.0),
+        ("hazy", hazy, 10.0),
+        ("over bright ground", bright_ground, 10.0),
+        ("clear again", clear, 10.0),
+    ] {
+        let got = sky(&mut kept, air, elevation);
+        let mut fresh = headless_renderer().expect("there was an adapter a moment ago");
+        assert!(
+            got == sky(&mut fresh, air, elevation),
+            "{name}: not the sky a new renderer draws"
+        );
+        seen.push(got);
+    }
+    assert_ne!(seen[0], seen[1], "the sun's height shows");
+    assert_ne!(seen[1], seen[2], "the haze shows");
+    assert_eq!(seen[1], seen[4], "and leaves nothing behind");
+}
+
 // ----- The time of day -----------------------------------------------------------------------
 
 /// A night sky with a moon in it: a moonlit sky, a moon to see, and stars around it.

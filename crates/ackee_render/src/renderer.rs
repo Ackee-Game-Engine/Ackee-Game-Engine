@@ -24985,7 +24985,8 @@ impl BuiltShaders {
             vat_shadow: sources.build("vat_shadow.wgsl", defines)?,
             vat_motion: sources.build("vat_motion.wgsl", defines)?,
             impostor: sources.build("impostor.wgsl", &with_defines(defines, conservative))?,
-            impostor_motion: sources.build("impostor_motion.wgsl", defines)?,
+            impostor_motion: sources
+                .build("impostor_motion.wgsl", &with_defines(defines, conservative))?,
             impostor_bake: sources.build("impostor_bake.wgsl", defines)?,
             impostor_mip: sources.build("impostor_mip.wgsl", defines)?,
             impostor_shadow: sources.build("impostor_shadow.wgsl", defines)?,

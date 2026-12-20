@@ -6,7 +6,8 @@ import package::common::octahedral::octahedral_encode;
 import package::common::foliage::foliage_keeps;
 import package::common::impostor;
 import package::common::impostor_draw::{
-    ImpostorInstance, ImpostorOut, impostor, impostor_cut, impostor_surface, impostor_vertex
+    ImpostorInstance, ImpostorOut, impostor, impostor_cut, impostor_nearest, impostor_surface,
+    impostor_vertex
 };
 
 struct MotionView {
@@ -39,7 +40,19 @@ struct MotionOut {
 
 @vertex
 fn vs_impostor_motion(@builtin(vertex_index) index: u32, instance: ImpostorInstance) -> MotionOut {
+    return motion_vertex(impostor_vertex(index, instance, view.view_proj));
+}
+
+// The quad at the nearest depth its surface can have, for `fs_impostor_motion_early`.
+@vertex
+fn vs_impostor_motion_nearest(@builtin(vertex_index) index: u32, instance: ImpostorInstance) -> MotionOut {
     let v = impostor_vertex(index, instance, view.view_proj);
+    var out = motion_vertex(v);
+    out.clip_position = impostor_nearest(v);
+    return out;
+}
+
+fn motion_vertex(v: ImpostorOut) -> MotionOut {
     var out: MotionOut;
     out.clip_position = v.clip_position;
     out.world_position = v.world_position;
@@ -74,6 +87,18 @@ struct MotionTargets {
 
 @fragment
 fn fs_impostor_motion(m: MotionOut) -> MotionTargets {
+    return motion_targets(m);
+}
+
+// The same, where the GPU drops what is hidden whole before the shader runs: from the quads of
+// `vs_impostor_motion_nearest`. The trees come from near to far, so in a wood that is most of them.
+@if(CONSERVATIVE_DEPTH)
+@fragment @early_depth_test(greater_equal)
+fn fs_impostor_motion_early(m: MotionOut) -> MotionTargets {
+    return motion_targets(m);
+}
+
+fn motion_targets(m: MotionOut) -> MotionTargets {
     let in = ImpostorOut(
         m.clip_position,
         m.world_position,

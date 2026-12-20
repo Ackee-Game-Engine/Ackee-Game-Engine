@@ -67,6 +67,7 @@ pub const PASS_FEATURES: &[(&str, &[&str])] = &[
     ("fog.wgsl", &["FOG_COARSE"]),
     ("forward.wgsl", &["DEFERRED", "LEAN", "BARE"]),
     ("impostor.wgsl", &["CONSERVATIVE_DEPTH"]),
+    ("impostor_motion.wgsl", &["CONSERVATIVE_DEPTH"]),
     ("meshlet_draw.wgsl", &["DEFERRED", "LEAN", "BARE"]),
     ("meshlet_mesh.wgsl", &["DEFERRED"]),
     ("meshlet_motion.wgsl", &["RR_GUIDES"]),

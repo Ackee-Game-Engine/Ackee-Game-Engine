@@ -292,7 +292,7 @@ the Apple half of Phase 100 (100A) record it.
   same shadow for about half the work.
 - Forests and crowded scenes draw faster, with the same picture. Distant trees drawn as impostors are
   dropped where nearer ones hide them before they are lit (on Vulkan before their shader runs at
-  all); the sun's cascades leave out the foliage whose shadows cannot fall into the view, as they
+  all, in the depth pre-pass too, which in a wooded view halves it); the sun's cascades leave out the foliage whose shadows cannot fall into the view, as they
   did meshes; foliage is picked on the worker pool; plants too far away for their meshes are no
   longer handed to the GPU to be culled, which is timed as the pass `foliage cull`; and materials
   that say the same thing, as the parts and levels of detail of one model often do, are drawn as

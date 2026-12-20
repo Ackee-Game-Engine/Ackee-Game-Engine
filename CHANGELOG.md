@@ -356,6 +356,8 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Fixed
 
+- On Windows a game whose window was covered, or taken for covered, could fall to 64 frames a second:
+  its waits went by the coarse 15.6 ms timer. The player asks for a fine one and to keep it.
 - A plant over wet ground is only as wet as the rain makes it. Trees on the shore of a water body read
   the shore's wetness up to their crowns, which flashed white and blue as mirrors of the sky.
 - A surface whose `specular` is turned down under half no longer mirrors all the light at a grazing angle:

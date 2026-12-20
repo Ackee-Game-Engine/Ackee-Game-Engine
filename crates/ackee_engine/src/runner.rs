@@ -258,6 +258,11 @@ pub fn run_beside_a_window(work: Box<dyn FnOnce() -> bool + Send>) -> ! {
 
 pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
     let event_loop = EventLoop::new().map_err(EngineError::EventLoop)?;
+    #[cfg(windows)]
+    {
+        let (fine, held) = crate::timer_windows::keep_fine();
+        ackee_core::log::debug!(fine, held, "a 1 ms timer asked for");
+    }
     let mut runner = Runner {
         app,
         window: None,

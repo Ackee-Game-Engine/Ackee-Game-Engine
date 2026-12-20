@@ -114,6 +114,8 @@ pub mod reverb_zones;
 pub mod rigs;
 pub mod rollback;
 mod runner;
+#[cfg(windows)]
+mod timer_windows;
 pub mod value_json;
 #[cfg(target_os = "ios")]
 pub use runner::run_beside_a_window;

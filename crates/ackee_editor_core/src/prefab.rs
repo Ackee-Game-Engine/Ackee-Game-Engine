@@ -108,6 +108,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         render_volume: differs(&template.render_volume, &edited.render_volume),
         sky_atmosphere: differs(&template.sky_atmosphere, &edited.sky_atmosphere),
         fog_volume: differs(&template.fog_volume, &edited.fog_volume),
+        smoke_volume: differs(&template.smoke_volume, &edited.smoke_volume),
         decal: differs(&template.decal, &edited.decal),
         terrain: differs(&template.terrain, &edited.terrain),
         streaming_source: differs(&template.streaming_source, &edited.streaming_source),

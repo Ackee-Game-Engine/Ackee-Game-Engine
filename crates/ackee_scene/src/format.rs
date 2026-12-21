@@ -1253,6 +1253,10 @@ pub struct EntityDesc {
     /// A box or a sphere of thicker air around the entity (see the rendering chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fog_volume: Option<FogVolumeDesc>,
+    /// A cloud of smoke standing on the ground where the entity is: a smoke grenade's, a smoke
+    /// pot's. Ray-marched as a volume on the Full tier (see [`SmokeVolumeDesc`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoke_volume: Option<SmokeVolumeDesc>,
     /// A box that paints the surfaces inside it (see the rendering chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decal: Option<DecalDesc>,
@@ -3108,6 +3112,76 @@ impl Default for FogVolumeDesc {
                 density: 0.05,
                 ..Default::default()
             },
+        }
+    }
+}
+
+/// A cloud of smoke that grows where the entity stands, billows, drifts with the wind and
+/// thins away: a smoke grenade's screen. The renderer ray-marches it as a volume of
+/// noise-eroded billows lit by the sun and the sky (the Full tier); it hides what is behind
+/// it from a thermal imager too when `blocks_thermal` says so.
+///
+/// Its clock starts when the entity is spawned. Sizes are the grown cloud's, in metres; the
+/// entity's position is the middle of its base.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SmokeVolumeDesc {
+    /// The grown cloud's radius across the ground, to the tip of its biggest lobe: most of it
+    /// is three quarters as wide.
+    pub radius: f32,
+    /// How tall it may stand, likewise: most of it is five sixths as tall.
+    pub height: f32,
+    /// How much of the light a metre of its core takes. A few is a core no one sees through;
+    /// the billows at its edge are thinner by however much the noise eats them.
+    pub density: f32,
+    /// How wide one billow is, in metres: the size of the cauliflower its surface is made of.
+    pub billow: f32,
+    /// How wide the wisps on a billow's edge are, in metres.
+    pub detail: f32,
+    /// How deep the billows cut into the cloud, 0 to 1: 0 a smooth dome, 1 a heap of separate
+    /// puffs.
+    pub erosion: f32,
+    /// The colour it scatters: white-grey for a screening smoke.
+    pub albedo: [f32; 3],
+    /// How fast it climbs, in metres a second.
+    pub rise: f32,
+    /// Seconds from the burst to the grown cloud.
+    pub growth: f32,
+    /// Seconds from the burst until it is gone.
+    pub lifetime: f32,
+    /// The last seconds of its life, over which it thins away.
+    pub fade: f32,
+    /// How much wider it spreads over its life, as a share of its radius.
+    pub spread: f32,
+    /// How much of the wind's speed carries it, 0 to 1.
+    pub wind: f32,
+    /// Whether a thermal imager sees a cool, flat mass rather than what is behind it.
+    pub blocks_thermal: bool,
+    /// How much warmer than the air it is, in kelvin, to a thermal imager.
+    pub kelvin: f32,
+    /// Whether the entity (and what is under it) is despawned when the cloud is gone.
+    pub despawn_when_done: bool,
+}
+
+impl Default for SmokeVolumeDesc {
+    fn default() -> Self {
+        Self {
+            radius: 6.5,
+            height: 10.5,
+            density: 7.5,
+            billow: 2.5,
+            detail: 0.7,
+            erosion: 0.6,
+            albedo: [0.9, 0.9, 0.88],
+            rise: 0.12,
+            growth: 1.8,
+            lifetime: 24.0,
+            fade: 9.0,
+            spread: 0.3,
+            wind: 0.7,
+            blocks_thermal: true,
+            kelvin: 2.0,
+            despawn_when_done: true,
         }
     }
 }
@@ -6645,6 +6719,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         render_volume,
         sky_atmosphere,
         fog_volume,
+        smoke_volume,
         decal,
         terrain,
         streaming_source,
@@ -6727,6 +6802,33 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_smoke_volume_reads_with_defaults_for_what_it_leaves_out() {
+        let entity: super::EntityDesc = ron::from_str(
+            "(name: Some(\"smoke\"), smoke_volume: Some((radius: 6.0, blocks_thermal: false)))",
+        )
+        .unwrap();
+        let smoke = entity.smoke_volume.unwrap();
+        assert_eq!(smoke.radius, 6.0);
+        assert!(!smoke.blocks_thermal);
+        let defaults = super::SmokeVolumeDesc::default();
+        assert_eq!(
+            super::SmokeVolumeDesc {
+                radius: 6.0,
+                blocks_thermal: false,
+                ..defaults
+            },
+            smoke
+        );
+        assert!(defaults.lifetime > defaults.fade && defaults.despawn_when_done);
+        // An instance's smoke overrides its prefab's.
+        let merged = super::merge_prefab(super::EntityDesc::default(), &entity);
+        assert_eq!(merged.smoke_volume, Some(smoke));
+        // And an entity without one writes nothing for it.
+        let text = ron::to_string(&super::EntityDesc::default()).unwrap();
+        assert!(!text.contains("smoke_volume"), "{text}");
+    }
 
     #[test]
     fn a_flipbook_plays_its_frames_once_over_life_or_loops_at_its_rate() {

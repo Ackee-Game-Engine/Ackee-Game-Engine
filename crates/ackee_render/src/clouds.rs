@@ -582,6 +582,11 @@ impl Clouds {
         std::mem::take(&mut self.targets_changed)
     }
 
+    /// The shape and detail volumes, which the smoke clouds (`crate::smoke`) are cut from too.
+    pub fn noise(&self) -> (&wgpu::TextureView, &wgpu::TextureView) {
+        (&self.shape, &self.detail)
+    }
+
     /// The cloud shadow map. Always the real texture: what says whether it holds anything is
     /// the window in the frame uniform, so a frame that turns the clouds off does not have to
     /// rebuild the bind group that names it.

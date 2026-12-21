@@ -2153,6 +2153,8 @@ pub(crate) struct FrameContent {
     captured_probes: Vec<(Entity, Vec3, Vec3)>,
     /// Boxes and spheres of thicker air, where their entities put them.
     fog_volumes: Vec<crate::fog::PlacedFogVolume>,
+    /// Smoke clouds ([`crate::smoke`]), where their entities stand.
+    smoke_volumes: Vec<crate::smoke::PlacedSmoke>,
     /// Decals, where their entities put them.
     decals: Vec<crate::decals::PlacedDecal>,
     /// Blendshape weights by entity, in the world's order, for every entity that drives any.
@@ -4683,6 +4685,8 @@ pub(crate) struct RenderFrame {
     post_effect_seconds: f32,
     /// The cloud deck overhead, and the shadow it throws on the ground.
     clouds: crate::clouds::Clouds,
+    /// Smoke clouds ([`crate::smoke`]), marched as volumes. The Full tier's alone.
+    smoke: Option<crate::smoke::Smoke>,
     /// Timestamp queries per graph pass, where the device supports them.
     gpu_timer: Option<crate::gpu_timing::GpuTimer>,
     /// Compiled pipelines kept between runs (Vulkan, when a directory is set).
@@ -5430,6 +5434,8 @@ impl Renderer {
         // Before the sky, which samples it: the background is where a shaft of light shows.
         let fog = (caps.tier == Tier::Full)
             .then(|| crate::fog::FogGpu::new(&device, frame_layout, &shaders.fog, cache));
+        let smoke = (caps.tier == Tier::Full)
+            .then(|| crate::smoke::Smoke::new(&device, frame_layout, &shaders.smoke, cache));
         let empty_fog = crate::environment::empty_3d_texture(&device, &queue);
         let fog_view = match fog.as_ref() {
             Some(fog) => fog.view(),
@@ -6281,6 +6287,7 @@ impl Renderer {
                 post_effect_list: Default::default(),
                 post_effect_seconds: 0.0,
                 clouds,
+                smoke,
                 gpu_timer,
                 pipeline_cache,
                 gpu_driven: caps.gpu_driven,
@@ -8499,6 +8506,11 @@ impl RenderFrame {
             cache,
         );
         self.clouds = clouds;
+        self.smoke = self
+            .frame_layout_full
+            .as_ref()
+            .filter(|_| full)
+            .map(|layout| crate::smoke::Smoke::new(&self.device, layout, &shaders.smoke, cache));
         self.precipitation.set_frame(&self.queue, falling);
         self.clouds.set(overhead);
         // The frame group names the cloud shadow map, and the map is a new texture now.
@@ -15568,6 +15580,18 @@ impl Renderer {
                     kept
                 })
                 .collect(),
+            smoke_volumes: world
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::smoke::SmokeVolume,
+                )>()
+                .map(|(t, g, i, volume)| crate::smoke::PlacedSmoke {
+                    volume: *volume,
+                    origin: render_transform(t, g, i, alpha).translation,
+                })
+                .collect(),
             decals: world
                 .query_ref::<(
                     &Transform,
@@ -16403,6 +16427,8 @@ impl RenderFrame {
         // Point and spot lights whose range reaches into the view (perspective cameras only),
         // nearest first when there are more than the tier's budget, binned into clusters.
         let camera_frustum = Frustum::new(&view_proj);
+        // The scene's size, for the smoke's composite (in the graph, so it must outlive it).
+        let smoke_size = (self.width, self.height);
         let mut local_lights: Vec<&LocalLight> = content
             .local_lights
             .iter()
@@ -19313,6 +19339,24 @@ impl RenderFrame {
             self.width as f32 / self.height.max(1) as f32,
         );
         let sky_events_drawn = self.sky_events.active();
+        // Smoke clouds (smoke.rs): this frame's, nearest first, and the march's uniform.
+        if let Some(smoke) = self.smoke.as_mut() {
+            smoke.prepare(
+                &self.device,
+                &self.queue,
+                &content.smoke_volumes,
+                &crate::smoke::SmokeView {
+                    view_proj: draw_view_proj,
+                    previous_view_proj: self
+                        .screen_space
+                        .history
+                        .view_proj
+                        .unwrap_or(draw_view_proj),
+                    camera: camera_position,
+                    size: (self.width, self.height),
+                },
+            );
+        }
         // Lens flares (Phase 63a), read against the depth pyramid where one is built and a frame
         // has filled it; on a renderer's first frame, against the depth target.
         let flare_pyramid = occlusion
@@ -20082,6 +20126,7 @@ impl RenderFrame {
             ref flares,
             ref post_effects_gpu,
             ref clouds,
+            ref smoke,
             ref mut gpu_timer,
             ref environment,
             ref fog,
@@ -21888,11 +21933,15 @@ impl RenderFrame {
             .into_iter()
             .chain(upscale_ids.map(|(opaque, ..)| opaque))
             .collect();
-        // With outlines the forward pass is the opaque scene alone, and the ink and what
-        // blends over it are passes of their own after it.
-        let opaque_writes: &[crate::graph::TextureId] = match outline_pass {
-            Some(_) => &[hdr, depth],
-            None => &forward_writes,
+        // Smoke clouds (smoke.rs) go where the ink does: over the opaque scene and under
+        // everything that blends, so a muzzle flash in front of the smoke is not dimmed by it.
+        let smoke_pass = smoke.as_ref().filter(|smoke| smoke.active());
+        // With outlines or smoke the forward pass is the opaque scene alone, and the ink, the
+        // smoke and what blends over them are passes of their own after it.
+        let split = outline_pass.is_some() || smoke_pass.is_some();
+        let opaque_writes: &[crate::graph::TextureId] = match split {
+            true => &[hdr, depth],
+            false => &forward_writes,
         };
         // The deferred pipeline's own passes (ADR 0069), between the pre-pass and the forward
         // pass: the G-buffer over the pre-pass's depth, the decals and the weather over it in
@@ -22150,7 +22199,7 @@ impl RenderFrame {
             // Kept for the pass it may be cut in two for (below), and for whatever later passes
             // test against it; a phone's plain frame has neither, and never writes it out.
             let last_store = ctx.store(depth);
-            let first_store = match opaque_copy.is_some() && outline_pass.is_none() {
+            let first_store = match opaque_copy.is_some() && !split {
                 true => wgpu::StoreOp::Store,
                 false => last_store,
             };
@@ -22192,7 +22241,7 @@ impl RenderFrame {
                 ),
             };
             draw_opaque(&mut pass);
-            if outline_pass.is_some() {
+            if split {
                 return;
             }
             // With an upscaler, the pass is cut in two after the opaque scene and its sky, and
@@ -22222,31 +22271,53 @@ impl RenderFrame {
                     outline_gpu.record(ctx.encoder, &post.hdr_view, frame_bind_group);
                 },
             );
-            // Then everything that blends, over the inked scene. An upscaler keeps the scene
-            // here, ink and all: the ink is part of the surface it is drawn on and moves with
-            // it, and is not something the reactive mask should call reactive.
+        }
+        if split {
+            // Then the smoke, and everything that blends, over the inked scene. An upscaler
+            // keeps the scene here, ink and all, before the smoke: the ink is part of the
+            // surface it is drawn on and moves with it, and is not something the reactive mask
+            // should call reactive; the smoke has no motion vectors of its own, and is.
             let mut reads = forward_reads.clone();
             reads.extend([hdr, depth]);
+            if let Some(smoke) = smoke_pass {
+                // A pass of its own, so the profile shows what the smoke costs.
+                let writes: Vec<_> = [hdr]
+                    .into_iter()
+                    .chain(upscale_ids.map(|(opaque, ..)| opaque))
+                    .collect();
+                graph.add_pass("smoke", &[hdr, depth], &writes, move |ctx| {
+                    if let Some((targets, scene)) = opaque_copy {
+                        copy_opaque(ctx.encoder, scene, &targets.opaque);
+                    }
+                    smoke.record(
+                        device,
+                        ctx.encoder,
+                        frame_bind_group,
+                        clouds.noise(),
+                        ctx.view(hdr),
+                        ctx.view(depth),
+                        smoke_size,
+                    );
+                });
+            }
             graph.add_pass(
                 "forward pass over the ink",
                 &reads,
                 &forward_writes,
                 |ctx| {
+                    if let (None, Some((targets, scene))) = (smoke_pass, opaque_copy) {
+                        copy_opaque(ctx.encoder, scene, &targets.opaque);
+                    }
                     let store = ctx.store(depth);
                     let (color, depth) = (ctx.view(hdr), ctx.view(depth));
-                    let mut pass = match opaque_copy {
-                        Some((targets, scene)) => {
-                            keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth, store)
-                        }
-                        None => begin_forward_pass(
-                            ctx.encoder,
-                            "ackee forward pass over the ink",
-                            color,
-                            depth,
-                            None,
-                            store,
-                        ),
-                    };
+                    let mut pass = begin_forward_pass(
+                        ctx.encoder,
+                        "ackee forward pass over the ink",
+                        color,
+                        depth,
+                        None,
+                        store,
+                    );
                     draw_blended(&mut pass);
                 },
             );
@@ -24674,9 +24745,7 @@ fn keep_opaque<'e>(
     depth: &wgpu::TextureView,
     depth_store: wgpu::StoreOp,
 ) -> wgpu::RenderPass<'e> {
-    // The scene's size: pooled (dynamic resolution), the copy is bigger and keeps the scene in
-    // its corner.
-    encoder.copy_texture_to_texture(scene.as_image_copy(), opaque.as_image_copy(), scene.size());
+    copy_opaque(encoder, scene, opaque);
     begin_forward_pass(
         encoder,
         "ackee forward pass over the opaque scene",
@@ -24685,6 +24754,14 @@ fn keep_opaque<'e>(
         None,
         depth_store,
     )
+}
+
+/// Keeps the opaque scene for the upscaler's reactive mask: everything drawn after it is what has
+/// no motion vectors of its own.
+fn copy_opaque(encoder: &mut wgpu::CommandEncoder, scene: &wgpu::Texture, opaque: &wgpu::Texture) {
+    // The scene's size: pooled (dynamic resolution), the copy is bigger and keeps the scene in
+    // its corner.
+    encoder.copy_texture_to_texture(scene.as_image_copy(), opaque.as_image_copy(), scene.size());
 }
 
 /// Preprocessed WGSL for every pipeline, for one tier.
@@ -24728,6 +24805,7 @@ struct BuiltShaders {
     water_fft: Option<String>,
     /// Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
     sky_events: String,
+    smoke: String,
     flares: String,
     water_refracts: bool,
     precipitation_debug: String,
@@ -24947,6 +25025,7 @@ impl BuiltShaders {
             sky: sources.build("sky.wgsl", defines)?,
             sky_compose: sources.build("sky_compose.wgsl", defines)?,
             sky_events: sources.build("sky_events.wgsl", defines)?,
+            smoke: sources.build("smoke.wgsl", defines)?,
             flares: sources.build("flares.wgsl", defines)?,
             motion: sources.build("motion.wgsl", defines)?,
             ao: sources.build("ao.wgsl", defines)?,

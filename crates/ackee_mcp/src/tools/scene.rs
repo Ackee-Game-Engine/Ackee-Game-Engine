@@ -61,6 +61,7 @@ pub const SECTIONS: &[&str] = &[
     "render_volume",
     "sky_atmosphere",
     "fog_volume",
+    "smoke_volume",
     "decal",
     "terrain",
     "streaming_source",

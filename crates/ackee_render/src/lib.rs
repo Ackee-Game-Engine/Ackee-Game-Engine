@@ -91,6 +91,7 @@ pub mod shadows;
 mod shared_pool;
 mod skinning;
 pub mod sky_events;
+pub mod smoke;
 pub mod splash;
 mod subsurface;
 pub mod surface_state;
@@ -219,6 +220,7 @@ pub use renderer::{
 pub use renderer::{GRAPH_GLOBALS, GRAPH_PARAMETERS, GraphId, GraphMaterial, GraphShader};
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::{Scalability, TextureGroupLimits};
+pub use smoke::{SmokeState, SmokeVolume, smoke_state};
 
 /// Reads a texture again from where it was first loaded, on a VFS worker: what a texture that
 /// streams from memory makes its levels from rather than keeping them (ADR 0161,

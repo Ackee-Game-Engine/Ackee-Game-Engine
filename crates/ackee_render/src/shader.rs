@@ -296,6 +296,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("sky.wesl", include_str!("shaders/sky.wesl")),
     ("sky_compose.wesl", include_str!("shaders/sky_compose.wesl")),
     ("sky_events.wesl", include_str!("shaders/sky_events.wesl")),
+    ("smoke.wesl", include_str!("shaders/smoke.wesl")),
     ("ssr.wesl", include_str!("shaders/ssr.wesl")),
     ("subsurface.wesl", include_str!("shaders/subsurface.wesl")),
     ("taa.wesl", include_str!("shaders/taa.wesl")),

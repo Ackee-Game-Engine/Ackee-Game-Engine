@@ -1076,6 +1076,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     .writes::<ackee_render::Sprite>()
                     .writes::<MorphWeights>()
                     .writes::<ParticleEmitter>()
+                    .writes::<ackee_render::SmokeVolume>()
                     .reads::<Transform>()
                     .reads::<ackee_scene::Parent>()
                     // The animation level of detail measures each animator against the active
@@ -1094,6 +1095,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     crate::animation::update_animations(view, seconds);
                     crate::animation::update_sprite_animations(view, seconds);
                     update_particles(view, seconds);
+                    update_smoke_volumes(view, seconds);
                 },
             )
             .label(ANIMATION),
@@ -1779,6 +1781,33 @@ pub fn update_particles(
     }
     // Despawning is structural, so it is queued: the stage applies it once every system has
     // finished, still within this stage and still before anything renders.
+    for entity in finished {
+        world.commands().push(move |world: &mut World| {
+            if world.resource::<ScriptHost>().is_some() {
+                world.resource_scope::<ScriptHost, _>(|world, host| host.despawn(world, entity));
+            } else {
+                despawn_entity(world, entity);
+            }
+        });
+    }
+}
+
+/// Ages every smoke cloud ([`ackee_render::SmokeVolume`]) by `delta` seconds in the wind where
+/// it stands, and despawns the ones that have thinned away and say so.
+pub fn update_smoke_volumes(
+    world: &mut (impl WorldView + ackee_scene::hierarchy::Hierarchy),
+    delta: f32,
+) {
+    let field = crate::wind::field_snapshot(world);
+    let mut finished = Vec::new();
+    for (entity, transform, smoke) in
+        world.query::<(Entity, &Transform, &mut ackee_render::SmokeVolume)>()
+    {
+        smoke.advance(delta, field.at(transform.translation + smoke.drift));
+        if smoke.desc.despawn_when_done && smoke.finished() {
+            finished.push(entity);
+        }
+    }
     for entity in finished {
         world.commands().push(move |world: &mut World| {
             if world.resource::<ScriptHost>().is_some() {
@@ -4044,6 +4073,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 fog: fog_from(&volume.fog),
             },
         );
+    }
+    if let Some(smoke) = &desc.smoke_volume {
+        let _ = world.insert(entity, ackee_render::SmokeVolume::new(*smoke));
     }
     if let Some(zone) = &desc.wind_zone {
         let _ = world.insert(entity, crate::wind::WindZone::from_desc(zone));

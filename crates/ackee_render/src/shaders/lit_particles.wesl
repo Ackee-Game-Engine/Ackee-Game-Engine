@@ -87,10 +87,16 @@ fn fs_lit_particle(in: VertexOut) -> @location(0) vec4<f32> {
     let albedo = texel.rgb;
     let f0 = vec3<f32>(0.04);
     let l = normalize(-frame.light_direction.xyz);
-    let n_dot_l = max(dot(n, l), 0.0);
+    // Smoke and dust are not a hard ball: light goes into a puff on its sunny side and comes out
+    // all round it, so the side away from the sun is a soft grey, not black, and a cloud of
+    // them reads as one mass. The sun shades a normal bent toward it, and the ambient comes
+    // from a normal bent toward the sky, as a puff takes most of its fill from above.
+    let n_sun = normalize(n + l * 0.85);
+    let n_sky = normalize(n + vec3<f32>(0.0, 1.2, 0.0));
+    let n_dot_l = max(dot(n_sun, l), 0.0);
     let view_depth = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
-    var direct = light_contribution(n, v, l, frame.light_color.rgb, albedo, 0.0, 1.0, f0)
-        * shadow_factor(position, n, n_dot_l, view_depth);
+    var direct = light_contribution(n_sun, v, l, frame.light_color.rgb, albedo, 0.0, 1.0, f0)
+        * shadow_factor(position, n_sun, n_dot_l, view_depth);
     for (var i = 0u; i < frame.light_counts.x; i++) {
         direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo, 0.0, 1.0, f0);
     }
@@ -103,13 +109,13 @@ fn fs_lit_particle(in: VertexOut) -> @location(0) vec4<f32> {
     }
     var ambient: vec3<f32>;
     if frame.probe_min.w > 0.0 {
-        ambient = probe_ambient(in.clip_position, position, n, v, albedo, 0.0, 1.0, f0);
+        ambient = probe_ambient(in.clip_position, position, n_sky, v, albedo, 0.0, 1.0, f0);
     } else if frame.environment.x > 0.0 {
-        ambient = environment_light(in.clip_position, position, n, v, albedo, 0.0, 1.0, f0);
+        ambient = environment_light(in.clip_position, position, n_sky, v, albedo, 0.0, 1.0, f0);
     } else {
-        ambient = frame.ambient_color.rgb * (0.6 + 0.4 * n.y) * albedo;
+        ambient = frame.ambient_color.rgb * (0.6 + 0.4 * n_sky.y) * albedo;
     }
-    ambient = dynamic_ambient(ambient, in.clip_position, position, n, v, albedo, 0.0, 1.0, f0);
+    ambient = dynamic_ambient(ambient, in.clip_position, position, n_sky, v, albedo, 0.0, 1.0, f0);
     // Fog in front of a particle as much as in front of a wall: a spark in smoke is dimmer
     // than a spark in clear air, and the smoke between glows.
     var colour = direct * PI + ambient;

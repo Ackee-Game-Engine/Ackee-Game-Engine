@@ -190,6 +190,11 @@ fn cloud_sun_transmittance(field: CloudField, p: vec3<f32>, to_sun: vec3<f32>) -
     // the air under a cloud brighter than the ground it shades.
     let entry = p + to_sun * max((field.bottom - p.y) / slope, 0.0);
     var optical = 0.0;
+    // A broken sky's columns are mostly air between the heaps; an overcast one is a solid stratus
+    // deck that lets only a sixth or so of the sun through, as diffuse light: the fill goes from the cumulus figure
+    // towards solid as the whole sky closes, so overcast light is shadowless and broken light is
+    // patchy, as they are.
+    let fill = mix(CLOUD_COLUMN_FILL, 0.2, smoothstep(0.7, 0.95, field.coverage));
     for (var i = 0.0; i < 6.0; i += 1.0) {
         let at = entry + to_sun * (i + 0.5) * step;
         let coverage = cloud_coverage(field, at.xz);
@@ -199,7 +204,7 @@ fn cloud_sun_transmittance(field: CloudField, p: vec3<f32>, to_sun: vec3<f32>) -
             // weather map's coverage is how much of a column is cloud, and a column that is a
             // third cloud is not a third as opaque as one that is solid -- it is far less,
             // because what is in it is spread over the whole height rather than packed.
-            optical += pow(coverage, 1.5) * field.density * CLOUD_COLUMN_FILL * step;
+            optical += pow(coverage, 1.5) * field.density * fill * step;
         }
     }
     return exp(-optical);

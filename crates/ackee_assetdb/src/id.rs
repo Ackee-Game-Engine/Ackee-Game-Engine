@@ -3,6 +3,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::Digest;
 
 /// What a derived id is hashed under, so it can never collide with a hash of anything else.
 const DERIVED_DOMAIN: &[u8] = b"ackee-asset-id\0";
@@ -17,7 +18,7 @@ impl AssetId {
     /// slashes). The same path gives the same id on every machine, so a project nobody has
     /// assigned ids to still has stable ones for as long as its files stay where they are.
     pub fn derived(path: &str) -> Self {
-        let mut hash = hmac_sha256::Hash::new();
+        let mut hash = sha2::Sha256::new();
         hash.update(DERIVED_DOMAIN);
         hash.update(path.as_bytes());
         let digest = hash.finalize();
@@ -79,7 +80,7 @@ impl<'de> Deserialize<'de> for AssetId {
 /// SHA-256 of `bytes`, as 64 hex digits: the content hash the registry keeps and the cook's
 /// cache keys are built from.
 pub fn content_hash(bytes: &[u8]) -> String {
-    hex(&hmac_sha256::Hash::hash(bytes))
+    hex(&sha2::Sha256::digest(bytes))
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

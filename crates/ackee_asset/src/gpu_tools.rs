@@ -296,6 +296,16 @@ pub enum BlockSource<'a> {
     Rgba16f(&'a [u8]),
 }
 
+impl<'a> BlockSource<'a> {
+    /// The texture format, a texel's bytes and the texels.
+    fn parts(self) -> (wgpu::TextureFormat, usize, &'a [u8]) {
+        match self {
+            Self::Rgba8(bytes) => (wgpu::TextureFormat::Rgba8Unorm, 4, bytes),
+            Self::Rgba16f(bytes) => (wgpu::TextureFormat::Rgba16Float, 8, bytes),
+        }
+    }
+}
+
 /// How many rows of texels one submission encodes: a 16K BC7 level is 64 of them, each far
 /// inside a driver's timeout.
 const BLOCK_ROWS_PER_SUBMIT: u32 = 256;
@@ -318,6 +328,40 @@ impl BlockEncoder {
     }
 }
 
+/// A level to block-compress on the GPU: its texels, whole blocks each way.
+#[derive(Debug)]
+pub(crate) struct BlockLevel<'a> {
+    pub variant: block_compression::CompressionVariant,
+    pub source: BlockSource<'a>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Levels' blocks on their way back from the GPU: each buffer with the sizes of the levels in it.
+#[derive(Debug)]
+pub(crate) struct PendingBlocks(Vec<(ackee_gpu_jobs::Pending, Vec<usize>)>);
+
+impl PendingBlocks {
+    /// Waits for them: each level's blocks, in order.
+    pub fn wait(self) -> Result<Vec<Vec<u8>>, String> {
+        let mut levels = Vec::new();
+        for (pending, sizes) in self.0 {
+            let bytes = pending.wait()?;
+            let mut rest = bytes.as_slice();
+            for size in sizes {
+                let (level, after) = rest.split_at(size);
+                levels.push(level.to_vec());
+                rest = after;
+            }
+        }
+        Ok(levels)
+    }
+}
+
+/// How many bytes of texels are on their way to the GPU at once: an upload waits in memory the
+/// driver sees until the GPU has read it, and a 16K half-float level is two gigabytes.
+const UPLOADS_IN_FLIGHT: usize = 256 << 20;
+
 /// Block-compresses one level on the GPU with `block_compression`'s compute encoders, which
 /// share their algorithm with the CPU encoders the cook uses (Phase 57b). `width` and `height`
 /// are whole blocks.
@@ -328,22 +372,42 @@ pub fn compress_on(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
-    jobs.begin()?;
-    if !width.is_multiple_of(4) || !height.is_multiple_of(4) || width == 0 || height == 0 {
-        return Err(format!("{width} × {height} is not whole blocks"));
-    }
-    let largest = jobs.device().limits().max_texture_dimension_2d;
-    if width.max(height) > largest {
-        return Err(format!(
-            "{width} × {height} is larger than the device's textures ({largest})"
-        ));
-    }
-    let (format, texel_bytes, bytes) = match source {
-        BlockSource::Rgba8(bytes) => (wgpu::TextureFormat::Rgba8Unorm, 4, bytes),
-        BlockSource::Rgba16f(bytes) => (wgpu::TextureFormat::Rgba16Float, 8, bytes),
+    let level = BlockLevel {
+        variant,
+        source,
+        width,
+        height,
     };
-    if bytes.len() != width as usize * height as usize * texel_bytes {
-        return Err(format!("{} bytes for {width} × {height}", bytes.len()));
+    Ok(submit_blocks(jobs, &[level])?.wait()?.remove(0))
+}
+
+/// [`compress_on`] for all of a texture's levels, submitted together and read back once, so the
+/// GPU goes from one to the next without this thread between them.
+pub(crate) fn submit_blocks(
+    jobs: &mut GpuJobs,
+    levels: &[BlockLevel<'_>],
+) -> Result<PendingBlocks, String> {
+    jobs.begin()?;
+    let largest = jobs.device().limits().max_texture_dimension_2d;
+    for &BlockLevel {
+        source,
+        width,
+        height,
+        ..
+    } in levels
+    {
+        if !width.is_multiple_of(4) || !height.is_multiple_of(4) || width == 0 || height == 0 {
+            return Err(format!("{width} × {height} is not whole blocks"));
+        }
+        if width.max(height) > largest {
+            return Err(format!(
+                "{width} × {height} is larger than the device's textures ({largest})"
+            ));
+        }
+        let (_, texel_bytes, bytes) = source.parts();
+        if bytes.len() != width as usize * height as usize * texel_bytes {
+            return Err(format!("{} bytes for {width} × {height}", bytes.len()));
+        }
     }
     if jobs.compiles_with_fxc() {
         return Err(format!(
@@ -352,90 +416,125 @@ pub fn compress_on(
             jobs.adapter_name()
         ));
     }
-    let size = variant.blocks_byte_size(width, height) as u64;
-    jobs.check_buffer(&format!("a {width} × {height} level's blocks"), size, true)?;
-    // One band of rows at a time through a texture a band tall: a level's texels are never on
-    // the GPU all at once (a 16K half-float level is two gigabytes), and every band is
-    // encoded from the top of its texture. `block_compression` 0.10's BC1-BC5 shaders ignore
-    // the row offset its tasks take (only BC6H's and BC7's add it), so a band read from
-    // further down one tall texture would encode the first band's rows again.
-    let band = height.min(BLOCK_ROWS_PER_SUBMIT);
     let device = jobs.device().clone();
     let queue = jobs.queue().clone();
-    let (texture, view, blocks) = jobs.scoped(
-        &format!("cannot hold a {width} × {height} level"),
-        |device| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("block source"),
-                size: wgpu::Extent3d {
-                    width,
-                    height: band,
-                    depth_or_array_layers: 1,
+    let mut pending = Vec::new();
+    let mut uploading = 0;
+    let mut rest = levels;
+    while !rest.is_empty() {
+        // As many levels as one buffer of blocks holds: all of them but for the largest images.
+        let mut sizes: Vec<usize> = Vec::new();
+        for level in rest {
+            let size = level.variant.blocks_byte_size(level.width, level.height);
+            let total = sizes.iter().sum::<usize>() + size;
+            if !sizes.is_empty() && total as u64 > jobs.largest_storage_buffer() {
+                break;
+            }
+            sizes.push(size);
+        }
+        let (group, after) = rest.split_at(sizes.len());
+        rest = after;
+        let total = sizes.iter().sum::<usize>() as u64;
+        let (width, height) = (group[0].width, group[0].height);
+        jobs.check_buffer(&format!("a {width} × {height} level's blocks"), total, true)?;
+        let blocks = jobs.scoped(
+            &format!("cannot hold a {width} × {height} level"),
+            |device| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("blocks"),
+                    size: total,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                })
+            },
+        )?;
+        let mut start = 0;
+        for (level, size) in group.iter().zip(&sizes) {
+            let (variant, width, height) = (level.variant, level.width, level.height);
+            let (format, texel_bytes, bytes) = level.source.parts();
+            // One band of rows at a time through a texture a band tall: a level's texels are
+            // never on the GPU all at once, and every band is encoded from the top of its
+            // texture. `block_compression` 0.10's BC1-BC5 shaders ignore the row offset its
+            // tasks take (only BC6H's and BC7's add it), so a band read from further down one
+            // tall texture would encode the first band's rows again.
+            let band = height.min(BLOCK_ROWS_PER_SUBMIT);
+            let (texture, view) = jobs.scoped(
+                &format!("cannot hold a {width} × {height} level"),
+                |device| {
+                    let texture = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("block source"),
+                        size: wgpu::Extent3d {
+                            width,
+                            height: band,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    });
+                    let view = texture.create_view(&Default::default());
+                    (texture, view)
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&Default::default());
-            let blocks = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("blocks"),
-                size,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
-            (texture, view, blocks)
-        },
-    )?;
-    let row_bytes = width as usize * texel_bytes;
-    let mut row = 0;
-    while row < height {
-        let rows = (height - row).min(band);
-        queue.write_texture(
-            texture.as_image_copy(),
-            &bytes[row as usize * row_bytes..(row + rows) as usize * row_bytes],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row_bytes as u32),
-                rows_per_image: Some(rows),
-            },
-            wgpu::Extent3d {
-                width,
-                height: rows,
-                depth_or_array_layers: 1,
-            },
-        );
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let encoder = match &mut jobs.kept(BlockEncoder::build).0 {
-            Ok(encoder) => encoder,
-            Err(reason) => return Err(reason.clone()),
-        };
-        encoder.add_compression_task(
-            variant,
-            &view,
-            width,
-            rows,
-            &blocks,
-            None,
-            Some(variant.blocks_byte_size(width, row) as u32),
-        );
-        let mut commands =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        {
-            let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("block compression"),
-                timestamp_writes: None,
-            });
-            encoder.compress(&mut pass);
+            )?;
+            let row_bytes = width as usize * texel_bytes;
+            let mut row = 0;
+            while row < height {
+                let rows = (height - row).min(band);
+                let texels = &bytes[row as usize * row_bytes..(row + rows) as usize * row_bytes];
+                if uploading + texels.len() > UPLOADS_IN_FLIGHT {
+                    jobs.wait()?;
+                    uploading = 0;
+                }
+                uploading += texels.len();
+                queue.write_texture(
+                    texture.as_image_copy(),
+                    texels,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row_bytes as u32),
+                        rows_per_image: Some(rows),
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height: rows,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let encoder = match &mut jobs.kept(BlockEncoder::build).0 {
+                    Ok(encoder) => encoder,
+                    Err(reason) => return Err(reason.clone()),
+                };
+                encoder.add_compression_task(
+                    variant,
+                    &view,
+                    width,
+                    rows,
+                    &blocks,
+                    None,
+                    Some((start + variant.blocks_byte_size(width, row)) as u32),
+                );
+                let mut commands =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                {
+                    let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("block compression"),
+                        timestamp_writes: None,
+                    });
+                    encoder.compress(&mut pass);
+                }
+                jobs.submit([commands.finish()]);
+                if let Some(error) = pollster::block_on(scope.pop()) {
+                    return Err(format!("the block encoder failed: {error}"));
+                }
+                row += rows;
+            }
+            start += size;
         }
-        jobs.submit([commands.finish()]);
-        if let Some(error) = pollster::block_on(scope.pop()) {
-            return Err(format!("the block encoder failed: {error}"));
-        }
-        jobs.wait()?;
-        row += rows;
+        pending.push((jobs.read_later(&blocks, total)?, sizes));
     }
-    jobs.read_buffer(&blocks, size)
+    Ok(PendingBlocks(pending))
 }

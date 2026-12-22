@@ -16,6 +16,12 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Added
 
+- Cooking on the GPU is several times faster. Textures are made ready on the CPU's threads while the GPU
+  compresses the ones before, a scene's sky-exposure bake no longer decodes every texture of every model,
+  packs are hashed and compressed on every core and written once, and cooked images are kept across
+  rebuilds of the engine that do not change how they are cooked. A pack is a little larger, by the room
+  left for its index, and BC7 textures with no alpha differ in their last bits.
+
 - `volumetric_clouds` takes `fly_through`: the deck is then marched against the scene, so that clouds
   hide what is behind them, are seen from above and close round a camera inside them, and the moon
   lights them at night. Off by default.

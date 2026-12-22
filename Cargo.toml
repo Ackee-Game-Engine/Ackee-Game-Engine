@@ -297,6 +297,9 @@ renet2_netcode = { version = "0.16", default-features = false, features = ["nati
 # SHA-256 hash. Both were already in the tree through renet2's netcode and rand_core.
 getrandom = "0.2"
 hmac-sha256 = "1.1"
+# SHA-256 of whole assets, with the processor's SHA instructions where it has them: the cook's
+# cache and packs hash gigabytes, ten times as fast as hmac-sha256 does. The same digests.
+sha2 = "0.10"
 # Native crash reports (ackee_report, Phase 29b): the handler in the game, the minidump
 # writer in the monitor process, and a reader for the tests. Embark Studios', MIT or Apache-2.0
 # (minidump-writer MIT).

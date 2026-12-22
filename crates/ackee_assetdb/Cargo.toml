@@ -14,7 +14,7 @@ ackee_project.workspace = true
 # Only to read an image's size from its header, for the validation rules and the video-memory
 # estimate; nothing here decodes pixels.
 image.workspace = true
-hmac-sha256.workspace = true
+sha2.workspace = true
 ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true

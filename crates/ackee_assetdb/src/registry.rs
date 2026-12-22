@@ -392,7 +392,7 @@ impl Registry {
         // Side-cars, by owner: `robot.gltf.model.ron` belongs to `robot.gltf`.
         let mut side_cars: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for name in &names {
-            if let Some(owner) = owner_of(name, &names) {
+            if let Some(owner) = owner_of(name, |name| names.contains(name)) {
                 side_cars.entry(owner).or_default().push(name.clone());
             }
         }
@@ -733,8 +733,7 @@ impl Registry {
 
     /// The asset a side-car belongs to.
     pub fn owner(&self, path: &str) -> Option<String> {
-        let names: HashSet<String> = self.assets.keys().cloned().collect();
-        owner_of(path, &names)
+        owner_of(path, |name| self.assets.contains_key(name))
     }
 
     /// Every tag in use, sorted.
@@ -797,7 +796,7 @@ fn implied_dependencies(assets: &BTreeMap<String, AssetRecord>) -> BTreeMap<Stri
 
 /// The asset a side-car belongs to: the longest proper prefix of its name, cut at a dot, that
 /// is an asset (`robot.gltf.model.ron` is `robot.gltf`'s).
-fn owner_of(name: &str, names: &HashSet<String>) -> Option<String> {
+fn owner_of(name: &str, is_asset: impl Fn(&str) -> bool) -> Option<String> {
     let file_start = name.rfind('/').map_or(0, |slash| slash + 1);
     name[file_start..]
         .match_indices('.')
@@ -805,7 +804,7 @@ fn owner_of(name: &str, names: &HashSet<String>) -> Option<String> {
         // An owner has an extension of its own: `brick.png` owns `brick.png.texture.ron`.
         .filter(|prefix| prefix[file_start..].contains('.'))
         .rev()
-        .find(|prefix| names.contains(*prefix))
+        .find(|prefix| is_asset(prefix))
         .map(str::to_owned)
 }
 
@@ -1102,10 +1101,10 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(
-            owner_of("m/robot.gltf.model.ron", &names).as_deref(),
+            owner_of("m/robot.gltf.model.ron", |name| names.contains(name)).as_deref(),
             Some("m/robot.gltf")
         );
-        assert_eq!(owner_of("m/robot.gltf", &names), None);
+        assert_eq!(owner_of("m/robot.gltf", |name| names.contains(name)), None);
     }
 
     #[test]

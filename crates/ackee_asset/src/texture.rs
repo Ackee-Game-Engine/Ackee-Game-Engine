@@ -159,6 +159,7 @@ impl ImageData {
     pub fn downsample(&self, space: ColorSpace) -> ImageData {
         let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
         let decode = srgb_to_linear_table();
+        let encode = linear_to_srgb_table();
         let mut rgba8 = Vec::with_capacity((width * height * 4) as usize);
         for y in 0..height {
             let rows = [2 * y, (2 * y + 1).min(self.height - 1)];
@@ -172,7 +173,7 @@ impl ImageData {
                             .iter()
                             .map(|t| u32::from(decode[usize::from(t[channel])]))
                             .sum();
-                        linear_to_srgb(decode, (sum + 2) / 4)
+                        encode[((sum + 2) / 4) as usize]
                     } else {
                         let sum: u32 = texels.iter().map(|t| u32::from(t[channel])).sum();
                         ((sum + 2) / 4) as u8
@@ -285,6 +286,17 @@ pub(crate) fn linear_to_srgb_value(linear: f64) -> f64 {
     } else {
         1.055 * linear.powf(1.0 / 2.4) - 0.055
     }
+}
+
+/// [`linear_to_srgb`] of every value.
+fn linear_to_srgb_table() -> &'static [u8] {
+    static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let decode = srgb_to_linear_table();
+        (0..=65535)
+            .map(|linear| linear_to_srgb(decode, linear))
+            .collect()
+    })
 }
 
 /// The sRGB byte whose linear value is nearest `linear` (16-bit fixed point).

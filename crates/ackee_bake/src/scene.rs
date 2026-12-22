@@ -155,7 +155,10 @@ impl BakeScene {
 /// sky-exposure map: it asks whether a ray reaches the sky, not what colour anything is).
 /// Prefabs must already be resolved ([`SceneFile::resolve_prefabs`]).
 pub fn gather_triangles(scene: &SceneFile, asset_root: &Path) -> Result<Vec<Triangle>, String> {
-    let mut gathered = Gathered::default();
+    let mut gathered = Gathered {
+        models: load_models(scene, asset_root),
+        ..Default::default()
+    };
     for entity in &scene.entities {
         gathered.entity(entity, &Transform::default(), asset_root)?;
     }
@@ -253,6 +256,7 @@ pub fn gather_at(
     time: Option<SkyTime>,
 ) -> Result<(BakeScene, Vec<VolumeRequest>), String> {
     let mut gathered = Gathered {
+        models: load_models(scene, asset_root),
         time,
         ..Default::default()
     };
@@ -336,8 +340,47 @@ pub fn gather_at(
     Ok((scene, gathered.volumes))
 }
 
+/// What the bake reads of a model: its first primitive's mesh and material, or `None` for one
+/// with no primitives.
+type BakedModel = Option<(MeshData, ackee_asset::MaterialData)>;
+
+/// Every model the scene names, once each and on the workers, without the images it keeps in
+/// files of their own: the bake reads a material's factors and no texture, and decoding a
+/// scene's sheets again for every entity that wears them took minutes.
+fn load_models(
+    scene: &SceneFile,
+    asset_root: &Path,
+) -> std::collections::HashMap<String, Result<BakedModel, String>> {
+    let mut names = std::collections::BTreeSet::new();
+    for entity in &scene.entities {
+        entity.visit(&mut |e| {
+            if let Some(MeshDesc::Gltf(path) | MeshDesc::Virtual(path)) = &e.mesh {
+                names.insert(path.clone());
+            }
+        });
+    }
+    ackee_core::tasks::par_map(names.into_iter().collect(), |name| {
+        let model = ackee_asset::load_gltf_deferred(asset_root.join(&name))
+            .map_err(|e| e.to_string())
+            .map(|(mut model, _)| {
+                if model.primitives.is_empty() {
+                    return None;
+                }
+                let primitive = model.primitives.swap_remove(0);
+                let material = primitive
+                    .material
+                    .and_then(|i| model.materials.get(i).cloned());
+                Some((primitive.mesh, material.unwrap_or_default()))
+            });
+        (name, model)
+    })
+    .into_iter()
+    .collect()
+}
+
 #[derive(Default)]
 struct Gathered {
+    models: std::collections::HashMap<String, Result<BakedModel, String>>,
     triangles: Vec<Triangle>,
     materials: Vec<Material>,
     /// (light, ambient) and whether it has shadows.
@@ -435,16 +478,14 @@ impl Gathered {
                 half_height,
             } => (MeshData::capsule(*radius, *half_height, 24, 8), None),
             MeshDesc::Gltf(path) | MeshDesc::Virtual(path) => {
-                let mut model =
-                    ackee_asset::load_gltf(asset_root.join(path)).map_err(|e| e.to_string())?;
-                if model.primitives.is_empty() {
-                    return Ok(());
+                let model = self
+                    .models
+                    .get(path)
+                    .ok_or_else(|| format!("`{path}` was not loaded"))?;
+                match model.as_ref().map_err(String::clone)? {
+                    Some((mesh, material)) => (mesh.clone(), Some(material.clone())),
+                    None => return Ok(()),
                 }
-                let primitive = model.primitives.swap_remove(0);
-                let material = primitive
-                    .material
-                    .and_then(|i| model.materials.get(i).cloned());
-                (primitive.mesh, Some(material.unwrap_or_default()))
             }
         };
         let file = material

@@ -72,7 +72,7 @@ use ackee_scene::format::{
     EntityDesc, MaterialDesc, MeshDesc, ModelSettings, PhysicsMaterialDesc, SceneFile, ShapeDesc,
 };
 use ackee_scene::texture_settings::{TEXTURE_SETTINGS_SUFFIX, TextureSettings};
-use ackee_vfs::{PackSink, PackWriter};
+use ackee_vfs::{PackFile, PackSink, PackWriter};
 
 /// What to cook.
 #[derive(Debug, Clone)]
@@ -750,6 +750,11 @@ fn cook_into(options: &CookOptions, pack: &mut dyn PackSink) -> Result<CookRepor
             .as_ref()
             .map(|_| settings_key(options))
             .unwrap_or_default(),
+        device: options
+            .derived_data
+            .as_ref()
+            .map(|_| device_key(options.tool_device))
+            .unwrap_or_default(),
     };
 
     // Files are cooked on the worker pool — decoding a glTF and block-compressing its textures
@@ -758,66 +763,99 @@ fn cook_into(options: &CookOptions, pack: &mut dyn PackSink) -> Result<CookRepor
     // therefore byte-identical however many threads cooked it. With a derived-data cache, a
     // file whose key is there is read back instead: exactly the entries a cook would write.
     let mut measured: Vec<(String, u64, u64)> = Vec::new();
-    let mut files = files.into_iter();
-    let mut batches = 0;
-    loop {
-        let batch: Vec<(String, PathBuf)> = files.by_ref().take(cook_batch_size()).collect();
-        if batch.is_empty() {
-            break;
-        }
-        context.model_images.prepare(&context, &batch, batches);
-        batches += 1;
-        let cooked = ackee_core::tasks::par_map(batch, |(name, path)| {
-            let key = context.key(&name);
-            if let Some(key) = &key
-                && let Some((entries, shared)) = context.cached(key)
-            {
-                return Ok((name, entries, Some(shared)));
+    // Images are cooked a stretch of batches ahead, on threads of their own: compressing them is
+    // the GPU's work and most of a cook's, and the workers cook and write what came before
+    // meanwhile.
+    let mut batches: Vec<Vec<(String, PathBuf)>> = Vec::new();
+    // A pack entry is its name and 36 bytes; a model has one of its own and one for each of its
+    // images' larger levels, a dozen or so.
+    pack.expect_index(
+        files
+            .iter()
+            .map(|(name, _)| (name.len() as u64 + 44) * 16)
+            .sum(),
+    );
+    let mut files = files.into_iter().peekable();
+    while files.peek().is_some() {
+        batches.push(files.by_ref().take(cook_batch_size()).collect());
+    }
+    let mut batches = batches.into_iter();
+    let mut next_stretch =
+        move || -> Vec<Vec<(String, PathBuf)>> { batches.by_ref().take(IMAGES_AHEAD).collect() };
+    let mut stretch = next_stretch();
+    let mut index = 0;
+    context.model_images.prepare(&context, &stretch, index);
+    while !stretch.is_empty() {
+        let coming = next_stretch();
+        index += 1;
+        std::thread::scope(|scope| -> Result<(), String> {
+            if !coming.is_empty() {
+                let (context, coming) = (&context, &coming);
+                scope.spawn(move || context.model_images.prepare(context, coming, index));
             }
-            let entries = cook_one(&context, &name, &path).map_err(|e| (name.clone(), e))?;
-            if let (Some(key), Some(cache)) = (&key, context.derived_data) {
-                cache.put(key, &encode_entries(&entries, Some(cache)));
-            }
-            Ok((name, entries, None))
-        });
-        for result in cooked {
-            let (source, entries, cached) = result.map_err(|(_, e): (String, String)| e)?;
-            if context.derived_data.is_some() {
-                match cached {
-                    Some(shared) => {
-                        report.cache.hits += 1;
-                        report.cache.shared_hits += usize::from(shared);
-                        report.cached.push(source.clone());
+            for batch in std::mem::take(&mut stretch) {
+                let cooked = ackee_core::tasks::par_map(batch, |(name, path)| {
+                    let key = context.key(&name);
+                    if let Some(key) = &key
+                        && let Some((entries, shared)) = context.cached(key)
+                    {
+                        return Ok((name, entries, Some(shared)));
                     }
-                    None => report.cache.misses += 1,
-                }
-            }
-            let bytes = entries.iter().map(|e| e.data.len() as u64).sum();
-            let video = entries
-                .iter()
-                .map(|e| video_memory_of(&registry, &source, e))
-                .sum();
-            measured.push((source, bytes, video));
-            for entry in entries {
-                if entry.kind == CookKind::Sound
-                    && let Some(loudness) = SoundLoudness::read(&entry.name, &entry.data)
-                {
-                    report.loudness.push(loudness);
-                }
-                report.files.push(CookedFile {
-                    name: entry.name.clone(),
-                    kind: entry.kind,
-                    source_size: entry.source_size,
-                    cooked_size: entry.data.len() as u64,
-                    meshlets: entry.meshlets.0,
-                    meshlet_triangles: entry.meshlets.1,
-                    clusters: entry.clusters.0,
-                    dag_levels: entry.clusters.1,
+                    let entries =
+                        cook_one(&context, &name, &path).map_err(|e| (name.clone(), e))?;
+                    if let (Some(key), Some(cache)) = (&key, context.derived_data) {
+                        cache.put(key, &encode_entries(&entries, Some(cache)));
+                    }
+                    Ok((name, entries, None))
                 });
-                pack.add(&entry.name, entry.data, entry.compress)
-                    .map_err(|e| format!("cannot add `{}`: {e}", entry.name))?;
+                let mut packed = Vec::new();
+                for result in cooked {
+                    let (source, entries, cached) = result.map_err(|(_, e): (String, String)| e)?;
+                    if context.derived_data.is_some() {
+                        match cached {
+                            Some(shared) => {
+                                report.cache.hits += 1;
+                                report.cache.shared_hits += usize::from(shared);
+                                report.cached.push(source.clone());
+                            }
+                            None => report.cache.misses += 1,
+                        }
+                    }
+                    let bytes = entries.iter().map(|e| e.data.len() as u64).sum();
+                    let video = entries
+                        .iter()
+                        .map(|e| video_memory_of(&registry, &source, e))
+                        .sum();
+                    measured.push((source, bytes, video));
+                    for entry in entries {
+                        if entry.kind == CookKind::Sound
+                            && let Some(loudness) = SoundLoudness::read(&entry.name, &entry.data)
+                        {
+                            report.loudness.push(loudness);
+                        }
+                        report.files.push(CookedFile {
+                            name: entry.name.clone(),
+                            kind: entry.kind,
+                            source_size: entry.source_size,
+                            cooked_size: entry.data.len() as u64,
+                            meshlets: entry.meshlets.0,
+                            meshlet_triangles: entry.meshlets.1,
+                            clusters: entry.clusters.0,
+                            dag_levels: entry.clusters.1,
+                        });
+                        packed.push(PackFile {
+                            name: entry.name,
+                            data: entry.data,
+                            compress: entry.compress,
+                        });
+                    }
+                }
+                pack.add_all(packed)
+                    .map_err(|e| format!("cannot write to the pack: {e}"))?;
             }
-        }
+            Ok(())
+        })?;
+        stretch = coming;
     }
     if !atlases.index.sprites.is_empty() {
         let data = atlases.index.to_ron().into_bytes();
@@ -1071,20 +1109,7 @@ fn encode_entries(
         out.number(u64::from(entry.meshlets.1));
         out.number(u64::from(entry.clusters.0));
         out.number(u64::from(entry.clusters.1));
-        match cache.filter(|_| entry.data.len() >= SHARED_DATA_BYTES) {
-            Some(cache) => {
-                let key = shared_data_key(&entry.data);
-                if !cache.contains(&key) {
-                    cache.put(&key, &entry.data);
-                }
-                out.number(1);
-                out.bytes(&key.0);
-            }
-            None => {
-                out.number(0);
-                out.bytes(&entry.data);
-            }
-        }
+        write_data(&mut out, &entry.data, cache);
     }
     out.0
 }
@@ -1109,14 +1134,7 @@ fn decode_entries(
         let mut small = || -> Option<u32> { u32::try_from(input.number()?).ok() };
         let meshlets = (small()?, small()?);
         let clusters = (small()?, small()?);
-        let data = match input.number()? {
-            0 => input.bytes()?.to_vec(),
-            1 => {
-                let key = ackee_assetdb::CacheKey(input.bytes()?.try_into().ok()?);
-                cache?.get(&key)?.0
-            }
-            _ => return None,
-        };
+        let data = read_data(&mut input, cache)?;
         entries.push(CookedEntry {
             name,
             kind,
@@ -1128,6 +1146,82 @@ fn decode_entries(
         });
     }
     input.is_empty().then_some(entries)
+}
+
+/// A cooked texture as [`CookContext::cooked_image`] keeps it, its large levels stored by their
+/// contents: the very data the files' own entries name.
+fn encode_image(
+    texture: &CookedTexture,
+    cache: &ackee_assetdb::DerivedDataCache,
+) -> Option<Vec<u8>> {
+    let encoding = ackee_asset::TextureEncoding::ALL
+        .iter()
+        .position(|e| *e == texture.encoding)?;
+    let mut out = ackee_assetdb::ddc::Writer::default();
+    out.number(u64::from(texture.width));
+    out.number(u64::from(texture.height));
+    out.number(encoding as u64);
+    out.number(texture.levels.len() as u64);
+    for level in &texture.levels {
+        write_data(&mut out, level, Some(cache));
+    }
+    Some(out.0)
+}
+
+/// Reads [`encode_image`]'s bytes; `None` for anything else, or whose levels are gone.
+fn decode_image(bytes: &[u8], cache: &ackee_assetdb::DerivedDataCache) -> Option<CookedTexture> {
+    let mut input = ackee_assetdb::ddc::Reader(bytes);
+    let width = u32::try_from(input.number()?).ok()?;
+    let height = u32::try_from(input.number()?).ok()?;
+    let encoding =
+        *ackee_asset::TextureEncoding::ALL.get(usize::try_from(input.number()?).ok()?)?;
+    let levels = (0..input.number()?)
+        .map(|_| read_data(&mut input, Some(cache)))
+        .collect::<Option<_>>()?;
+    let texture = CookedTexture {
+        width,
+        height,
+        encoding,
+        levels,
+    };
+    (input.is_empty() && texture.validate().is_ok()).then_some(texture)
+}
+
+/// Writes `data`, or where it is large and there is a cache, the key it is stored there under.
+fn write_data(
+    out: &mut ackee_assetdb::ddc::Writer,
+    data: &[u8],
+    cache: Option<&ackee_assetdb::DerivedDataCache>,
+) {
+    match cache.filter(|_| data.len() >= SHARED_DATA_BYTES) {
+        Some(cache) => {
+            let key = shared_data_key(data);
+            if !cache.contains(&key) {
+                cache.put(&key, data);
+            }
+            out.number(1);
+            out.bytes(&key.0);
+        }
+        None => {
+            out.number(0);
+            out.bytes(data);
+        }
+    }
+}
+
+/// Reads what [`write_data`] wrote.
+fn read_data(
+    input: &mut ackee_assetdb::ddc::Reader<'_>,
+    cache: Option<&ackee_assetdb::DerivedDataCache>,
+) -> Option<Vec<u8>> {
+    match input.number()? {
+        0 => Some(input.bytes()?.to_vec()),
+        1 => {
+            let key = ackee_assetdb::CacheKey(input.bytes()?.try_into().ok()?);
+            Some(cache?.get(&key)?.0)
+        }
+        _ => None,
+    }
 }
 
 /// What every file's cook needs to see: the options, and what the whole asset set contains.
@@ -1158,6 +1252,8 @@ struct CookContext<'a> {
     derived_data: Option<&'a ackee_assetdb::DerivedDataCache>,
     /// [`settings_key`], with a cache.
     settings: Vec<u8>,
+    /// [`device_key`], with a cache.
+    device: String,
 }
 
 impl CookContext<'_> {
@@ -1260,6 +1356,48 @@ impl CookContext<'_> {
         Some(key.finish())
     }
 
+    /// An image cooked to a texture, kept in the derived-data cache under what makes it and no
+    /// more: the image's bytes, how it is cooked, the device, and the code of the crates that
+    /// cook one ([`ackee_asset::COOK_CODE`]) rather than the whole build. A file's own entries go
+    /// with any rebuild of the engine; compressing every image again for a change to, say, the
+    /// renderer is most of a big project's cook for the same bytes.
+    fn cooked_image(
+        &self,
+        hash: Option<&str>,
+        usage: TextureUsage,
+        processing: &ackee_asset::TextureProcessing,
+        make: impl FnOnce() -> Result<CookedTexture, String>,
+    ) -> Result<CookedTexture, String> {
+        let (Some(cache), Some(hash), Some(code)) =
+            (self.derived_data, hash, ackee_asset::COOK_CODE)
+        else {
+            return make();
+        };
+        if self.options.verify_gpu {
+            return make();
+        }
+        let mut key = ackee_assetdb::KeyBuilder::new();
+        key.text("cooked image")
+            .number(u64::from(COOK_CACHE_VERSION))
+            .text(code)
+            .text(hash)
+            .text(&format!("{usage:?} {processing:?}"))
+            .text(&format!("{:?}", self.options.texture_target()))
+            .text(&self.device);
+        let key = key.finish();
+        if let Some(texture) = cache
+            .get(&key)
+            .and_then(|(bytes, _)| decode_image(&bytes, cache))
+        {
+            return Ok(texture);
+        }
+        let texture = make()?;
+        if let Some(bytes) = encode_image(&texture, cache) {
+            cache.put(&key, &bytes);
+        }
+        Ok(texture)
+    }
+
     /// The cached entries for a key, and whether they came from the shared directory.
     fn cached(&self, key: &ackee_assetdb::CacheKey) -> Option<(Vec<CookedEntry>, bool)> {
         let (bytes, shared) = self.derived_data?.get(key)?;
@@ -1272,12 +1410,12 @@ impl CookContext<'_> {
 /// same few sheets, and a map's tiles the same ground, so each sheet is decoded and compressed
 /// once rather than once a model (ADR 0161).
 ///
-/// A batch's images are cooked before its files ([`ModelImages::prepare`]), so no worker ever
+/// A stretch of batches' images are cooked before its files ([`ModelImages::prepare`]), so no worker ever
 /// waits on another's image: a worker waiting inside the task pool runs other tasks, and one
 /// that picked up a model naming the image it was itself cooking would wait on itself. The cook
-/// goes through the files in name order, a folder's models together; what the next batch may
-/// still want is kept up to [`MODEL_IMAGE_CACHE_BYTES`], the batch's own images whatever they
-/// come to. A model whose image is not here cooks it itself, to the same bytes.
+/// goes through the files in name order, a folder's models together; what the next stretch may
+/// still want is kept up to [`MODEL_IMAGE_CACHE_BYTES`], its own images and those of the one
+/// before whatever they come to. A model whose image is not here cooks it itself, to the same bytes.
 #[derive(Default)]
 struct ModelImages {
     state: std::sync::Mutex<ModelImagesState>,
@@ -1285,21 +1423,60 @@ struct ModelImages {
 
 #[derive(Default)]
 struct ModelImagesState {
-    /// Each cooked image, its size and the batch that last wanted it.
+    /// Each cooked image, its size and the stretch that last wanted it.
     cooked: HashMap<(PathBuf, TextureUsage), (std::sync::Arc<CookedTexture>, u64, usize)>,
     bytes: u64,
 }
 
-/// What [`ModelImages`] keeps beyond what the batch in hand wants.
+/// How many batches' images are cooked together, ahead of the batches.
+const IMAGES_AHEAD: usize = 4;
+
+/// Threads images are cooked on: each decodes one and then mostly waits for the GPU, so they are
+/// not the pool's workers, which cook the batch before meanwhile.
+const IMAGE_THREADS: usize = 6;
+
+/// Maps over `items` on [`IMAGE_THREADS`] threads, the results in the items' order.
+fn on_image_threads<T: Send, R: Send>(
+    items: Vec<T>,
+    body: impl Fn(T) -> R + Send + Sync,
+) -> Vec<R> {
+    let threads = IMAGE_THREADS.min(ackee_core::tasks::thread_count());
+    if threads <= 1 || items.len() <= 1 {
+        return items.into_iter().map(body).collect();
+    }
+    let count = items.len();
+    let queue = std::sync::Mutex::new(items.into_iter().enumerate());
+    let done = std::sync::Mutex::new(Vec::with_capacity(count));
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(count) {
+            scope.spawn(|| {
+                loop {
+                    let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+                    let Some((index, item)) = next else { break };
+                    let result = body(item);
+                    done.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((index, result));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.sort_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
+/// What [`ModelImages`] keeps beyond what the stretches in hand want.
 const MODEL_IMAGE_CACHE_BYTES: u64 = 384 << 20;
 
 impl ModelImages {
-    /// Cooks the images the models in `batch` (number `index`) name that are not cooked yet,
-    /// on the workers, and lets go of the oldest that no model of the batch wants once the
-    /// cache is past its size. Errors are left for the model's own cook to report.
-    fn prepare(&self, context: &CookContext<'_>, batch: &[(String, PathBuf)], index: usize) {
-        let models: Vec<&(String, PathBuf)> = batch
+    /// Cooks the images the models in `stretch` (number `index`) name that are not cooked yet,
+    /// and lets go of the oldest that no model of it or of the stretch before, which is being
+    /// cooked meanwhile, wants once the cache is past its size. Errors are left for the model's own cook to report.
+    fn prepare(&self, context: &CookContext<'_>, stretch: &[Vec<(String, PathBuf)>], index: usize) {
+        let models: Vec<&(String, PathBuf)> = stretch
             .iter()
+            .flatten()
             .filter(|(name, _)| {
                 (name.ends_with(".gltf") || name.ends_with(".glb"))
                     && !context.geometry.contains(name)
@@ -1338,17 +1515,27 @@ impl ModelImages {
                 .collect()
         };
         let options = context.options;
-        let cooked = ackee_core::tasks::par_map(missing, |(file, usage)| {
-            let texture = ackee_asset::load_image(&file).ok().and_then(|image| {
-                ackee_asset::cooked::cook_model_image_on(
-                    &image,
-                    usage,
-                    options.texture_target(),
-                    options.tool_device,
-                    options.verify_gpu,
-                )
+        let cooked = on_image_threads(missing, |(file, usage)| {
+            let hash = pack_name(context.root, &file)
                 .ok()
-            });
+                .and_then(|name| Some(context.registry.get(&name)?.hash.clone()));
+            let texture = context
+                .cooked_image(
+                    hash.as_deref(),
+                    usage,
+                    &ackee_asset::TextureProcessing::default(),
+                    || {
+                        let image = ackee_asset::load_image(&file).map_err(|e| e.to_string())?;
+                        ackee_asset::cooked::cook_model_image_on(
+                            &image,
+                            usage,
+                            options.texture_target(),
+                            options.tool_device,
+                            options.verify_gpu,
+                        )
+                    },
+                )
+                .ok();
             ((file, usage), texture)
         });
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1364,7 +1551,7 @@ impl ModelImages {
             let oldest = state
                 .cooked
                 .iter()
-                .filter(|(_, (_, _, batch))| *batch < index)
+                .filter(|(_, (_, _, stretch))| *stretch + 1 < index)
                 .min_by(|a, b| (a.1.2, &a.0.0).cmp(&(b.1.2, &b.0.0)))
                 .map(|(key, _)| key.clone());
             let Some(oldest) = oldest else { break };
@@ -1530,8 +1717,8 @@ fn cook_one(
             )
         }
         extension if ackee_asset::TEXTURE_EXTENSIONS.contains(&extension) => {
-            let source =
-                ackee_asset::SourceImage::decode(path, &bytes).map_err(|e| e.to_string())?;
+            let decode =
+                || ackee_asset::SourceImage::decode(path, &bytes).map_err(|e| e.to_string());
             match context.usages.get(name).filter(|usage| usage.is_material()) {
                 Some(&usage) => {
                     // A texture with no settings file cooks as textures always have: with the
@@ -1543,15 +1730,19 @@ fn cook_one(
                     {
                         processing.compression = ackee_asset::TextureCompression::Small;
                     }
-                    let (texture, _) = CookedTexture::cook_source_on(
-                        &source,
-                        usage,
-                        &processing,
-                        context.options.texture_target(),
-                        context.options.tool_device,
-                        context.options.verify_gpu,
-                    )
-                    .map_err(|e| format!("`{name}`: {e}"))?;
+                    let hash = context.registry.get(name).map(|r| r.hash.as_str());
+                    let texture = context.cooked_image(hash, usage, &processing, || {
+                        CookedTexture::cook_source_on(
+                            &decode()?,
+                            usage,
+                            &processing,
+                            context.options.texture_target(),
+                            context.options.tool_device,
+                            context.options.verify_gpu,
+                        )
+                        .map(|(texture, _)| texture)
+                        .map_err(|e| format!("`{name}`: {e}"))
+                    })?;
                     let streamed = context
                         .options
                         .stream_textures
@@ -1583,6 +1774,8 @@ fn cook_one(
                 // WebP are already compressed as far as the pack can tell; TGA, TIFF, DDS and
                 // EXR often are not.
                 None => {
+                    // Read to be sure it can be, which a game would otherwise find out.
+                    decode()?;
                     let compressed = matches!(extension, "png" | "jpg" | "jpeg" | "webp");
                     (CookKind::Texture, bytes, !compressed)
                 }

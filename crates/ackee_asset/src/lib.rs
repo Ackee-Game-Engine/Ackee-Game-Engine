@@ -3,6 +3,12 @@
 //! Loads go through [`ackee_vfs`], so they read mounted content packs as well as the disk.
 //! [`AssetLoader`] loads and decodes in the background instead of blocking the caller.
 
+/// The code that cooks an image, by its contents: this crate's and that of the crates in the
+/// workspace it is built on, and the versions of the rest (`build.rs`). The same for two builds
+/// of the engine that cook an image to the same bytes. `None` where it was not built from the
+/// engine's own workspace.
+pub const COOK_CODE: Option<&str> = option_env!("ACKEE_ASSET_COOK_CODE");
+
 pub mod animation;
 pub mod animation_compression;
 pub mod astc;

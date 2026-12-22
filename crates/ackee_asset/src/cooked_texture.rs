@@ -43,6 +43,21 @@ pub enum TextureEncoding {
     Astc8x8,
 }
 
+impl TextureEncoding {
+    /// Every encoding, for a cache to store one by its place here; new ones go at the end.
+    pub const ALL: [Self; 9] = [
+        Self::Rgba8,
+        Self::Bc7,
+        Self::Bc5,
+        Self::Bc6h,
+        Self::Rgba16f,
+        Self::Bc1,
+        Self::Bc4,
+        Self::Astc4x4,
+        Self::Astc8x8,
+    ];
+}
+
 /// What the cook compresses material textures into: nothing, the desktop's BC formats, or the
 /// ASTC of phones and tablets (Phase 100A11). `true` and `false` are BC and nothing, as the
 /// cook's `compress` flag always was.
@@ -97,6 +112,18 @@ impl TextureEncoding {
             Self::Bc1 => Some(CompressionVariant::BC1),
             Self::Bc4 => Some(CompressionVariant::BC4),
             Self::Astc4x4 | Self::Astc8x8 => None,
+        }
+    }
+
+    /// [`Self::variant`] for a level's own texels: BC7 looks for no alpha in one that has none,
+    /// the same colour a quarter sooner. (Either way BC7 may store an opaque texel's alpha one
+    /// step short of full.)
+    fn variant_for(self, rgba8: &[u8]) -> Option<CompressionVariant> {
+        match self {
+            Self::Bc7 if rgba8.as_chunks::<4>().0.iter().all(|t| t[3] == 255) => {
+                Some(CompressionVariant::BC7(BC7Settings::opaque_basic()))
+            }
+            _ => self.variant(),
         }
     }
 
@@ -434,6 +461,58 @@ impl CookedTexture {
         (skip, (width, height), planned, space)
     }
 
+    /// A texture the GPU has blocks to encode for, ready for it: its levels, padded to whole
+    /// blocks. `None` for one it has none for (uncompressed, or ASTC).
+    fn prepare_blocks(
+        source: &SourceImage,
+        usage: TextureUsage,
+        processing: &TextureProcessing,
+        target: TextureTarget,
+    ) -> Option<PreparedBlocks> {
+        let source = remapped(source, processing);
+        let (skip, (width, height), planned, space) =
+            Self::plan(&source, usage, processing, target);
+        planned.encoding.variant()?;
+        let options = mip_options(usage, processing, planned.encoding);
+        let mut encoding = planned.encoding;
+        let eight_bit = |level: ImageData| match level.width.is_multiple_of(4)
+            && level.height.is_multiple_of(4)
+        {
+            true => (LevelTexels::Rgba8(level.rgba8), level.width, level.height),
+            false => {
+                let (padded, width, height) = padded_rgba8(&level);
+                (LevelTexels::Rgba8(padded), width, height)
+            }
+        };
+        let levels = if !source.is_high_precision() && !encoding.is_float() {
+            let chain = source.to_rgba8(space).mip_chain_options(space, &options);
+            encoding = planned.settle(&chain[skip]);
+            chain.into_iter().skip(skip).map(eight_bit).collect()
+        } else {
+            let chain = float_chain(source.float_level(space), &options);
+            if planned.fallback.is_some() {
+                encoding = planned.settle(&chain[skip].to_rgba8(space));
+            }
+            chain
+                .iter()
+                .skip(skip)
+                .map(|level| match encoding.is_float() {
+                    true => {
+                        let (padded, width, height) = padded_rgba16f(level);
+                        (LevelTexels::Rgba16f(padded), width, height)
+                    }
+                    false => eight_bit(level.to_rgba8(space)),
+                })
+                .collect()
+        };
+        Some(PreparedBlocks {
+            width,
+            height,
+            encoding,
+            levels,
+        })
+    }
+
     /// [`Self::cook_source`] on a GPU the caller holds, with no fallback: the GPU half of
     /// [`Self::cook_source_on`].
     pub fn cook_source_gpu(
@@ -443,9 +522,14 @@ impl CookedTexture {
         processing: &TextureProcessing,
         target: impl Into<TextureTarget>,
     ) -> Result<Self, String> {
+        let target = target.into();
+        if let Some(prepared) = Self::prepare_blocks(source, usage, processing, target) {
+            let pending = prepared.submit(jobs)?;
+            return prepared.finish(pending);
+        }
         let source = remapped(source, processing);
         let (skip, (width, height), planned, space) =
-            Self::plan(&source, usage, processing, target.into());
+            Self::plan(&source, usage, processing, target);
         let options = mip_options(usage, processing, planned.encoding);
         let mut encoding = planned.encoding;
         let levels = if !source.is_high_precision() && !encoding.is_float() {
@@ -502,6 +586,27 @@ impl CookedTexture {
         let cpu = || Self::cook_source(source, usage, processing, target);
         if device == ToolDevice::Cpu && !verify {
             return Ok((cpu(), Ran::Cpu { reason: None }));
+        }
+        // A texture the GPU encodes: everything but its blocks is made here, on this worker,
+        // before the device is asked for, and the device is free again while they come back.
+        // The mips are the CPU's, which the GPU's are byte for byte.
+        if let Some(prepared) = Self::prepare_blocks(source, usage, processing, target) {
+            let task = Task {
+                name: "texture",
+                equivalence: Equivalence::Within(GPU_BLOCK_PSNR),
+                compare: &|on_gpu: &Self, reference: &Self| on_gpu.held_to(reference),
+            };
+            if device == ToolDevice::Auto && !verify {
+                return Ok((cpu(), Ran::Cpu { reason: None }));
+            }
+            return ackee_gpu_jobs::run_in_halves(
+                device,
+                verify,
+                &task,
+                |jobs| prepared.submit(jobs),
+                |pending| prepared.finish(pending),
+                cpu,
+            );
         }
         let encoding = Self::plan(&remapped(source, processing), usage, processing, target)
             .2
@@ -790,7 +895,7 @@ fn encode_level(level: &ImageData, encoding: TextureEncoding) -> Vec<u8> {
     if let Some(block) = encoding.astc_block() {
         return encode_astc_level(level, block);
     }
-    let Some(variant) = encoding.variant() else {
+    let Some(variant) = encoding.variant_for(&level.rgba8) else {
         return level.rgba8.clone();
     };
     let (padded, width, height) = padded_rgba8(level);
@@ -912,7 +1017,7 @@ fn encode_level_on(
     if encoding.astc_block().is_some() {
         return Ok(encode_level(level, encoding));
     }
-    let Some(variant) = encoding.variant() else {
+    let Some(variant) = encoding.variant_for(&level.rgba8) else {
         return Ok(level.rgba8.clone());
     };
     let (padded, width, height) = padded_rgba8(level);
@@ -1079,6 +1184,54 @@ fn float_chain(top: FloatLevel, options: &crate::mips::MipOptions) -> Vec<FloatL
 /// Unreal gives opaque colour by default); a map of fine colour noise, which BC1's four
 /// colours a block cannot follow, falls well under this and keeps BC7.
 pub const BC1_MIN_PSNR: f64 = 35.0;
+
+enum LevelTexels {
+    Rgba8(Vec<u8>),
+    Rgba16f(Vec<f16>),
+}
+
+/// See [`CookedTexture::prepare_blocks`].
+struct PreparedBlocks {
+    width: u32,
+    height: u32,
+    encoding: TextureEncoding,
+    /// Each level's texels, and its size in whole blocks' texels.
+    levels: Vec<(LevelTexels, u32, u32)>,
+}
+
+impl PreparedBlocks {
+    fn submit(&self, jobs: &mut GpuJobs) -> Result<crate::gpu_tools::PendingBlocks, String> {
+        let levels: Vec<_> = self
+            .levels
+            .iter()
+            .map(|(texels, width, height)| crate::gpu_tools::BlockLevel {
+                variant: match texels {
+                    LevelTexels::Rgba8(bytes) => self.encoding.variant_for(bytes),
+                    LevelTexels::Rgba16f(_) => self.encoding.variant(),
+                }
+                .expect("only block-compressed textures are prepared"),
+                source: match texels {
+                    LevelTexels::Rgba8(bytes) => crate::gpu_tools::BlockSource::Rgba8(bytes),
+                    LevelTexels::Rgba16f(halves) => {
+                        crate::gpu_tools::BlockSource::Rgba16f(bytemuck::cast_slice(halves))
+                    }
+                },
+                width: *width,
+                height: *height,
+            })
+            .collect();
+        crate::gpu_tools::submit_blocks(jobs, &levels)
+    }
+
+    fn finish(&self, pending: crate::gpu_tools::PendingBlocks) -> Result<CookedTexture, String> {
+        Ok(CookedTexture {
+            width: self.width,
+            height: self.height,
+            encoding: self.encoding,
+            levels: pending.wait()?,
+        })
+    }
+}
 
 /// The encoding [`choose_encoding`] plans, and the one it falls back to if a trial fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

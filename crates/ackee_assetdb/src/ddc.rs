@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use crate::id::hex;
 
 /// What every entry starts with.
@@ -25,7 +27,7 @@ impl CacheKey {
 
 /// Builds a [`CacheKey`] from parts. Each part is written with its length, so `("ab", "c")`
 /// and `("a", "bc")` are different keys.
-pub struct KeyBuilder(hmac_sha256::Hash);
+pub struct KeyBuilder(Sha256);
 
 impl std::fmt::Debug for KeyBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -41,7 +43,7 @@ impl Default for KeyBuilder {
 
 impl KeyBuilder {
     pub fn new() -> Self {
-        Self(hmac_sha256::Hash::new())
+        Self(Sha256::new())
     }
 
     pub fn bytes(&mut self, bytes: &[u8]) -> &mut Self {
@@ -63,7 +65,7 @@ impl KeyBuilder {
     }
 
     pub fn finish(self) -> CacheKey {
-        CacheKey(self.0.finalize())
+        CacheKey(self.0.finalize().into())
     }
 }
 
@@ -129,13 +131,13 @@ fn read_entry(path: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let payload = &bytes[40..];
-    (hmac_sha256::Hash::hash(payload)[..] == bytes[8..40]).then(|| payload.to_vec())
+    (Sha256::digest(payload)[..] == bytes[8..40]).then(|| payload.to_vec())
 }
 
 fn write_entry(path: &Path, payload: &[u8]) -> Result<(), String> {
     let mut bytes = Vec::with_capacity(payload.len() + 40);
     bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(&hmac_sha256::Hash::hash(payload));
+    bytes.extend_from_slice(&Sha256::digest(payload));
     bytes.extend_from_slice(payload);
     crate::registry::write_atomically(path, &bytes)
 }

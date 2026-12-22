@@ -414,7 +414,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ==============================================================================
-Rust crates (590)
+Rust crates (591)
 ==============================================================================
 
 Each crate, the licence it is offered under and the one this list follows. The
@@ -832,6 +832,7 @@ texts are below, grouped where crates share one word for word.
   serde_core 1.0.229: MIT OR Apache-2.0 (as MIT)
   serde_json 1.0.151: MIT OR Apache-2.0 (as MIT)
   serde_spanned 1.1.1: MIT OR Apache-2.0 (as MIT)
+  sha2 0.10.9: MIT OR Apache-2.0 (as MIT)
   sharded-slab 0.1.7: MIT
   signal-hook-registry 1.4.8: MIT OR Apache-2.0 (as MIT)
   simba 0.10.2: Apache-2.0
@@ -6744,7 +6745,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Used by: md-5 0.10.6
+Used by: md-5 0.10.6, sha2 0.10.9
   (LICENSE-MIT)
 ------------------------------------------------------------------------------
 

@@ -179,7 +179,7 @@ impl PackWriter {
             blobs.push(stored);
         }
 
-        let head = header_and_index(entries, &self.removed);
+        let head = header_and_index(entries, &self.removed, None);
         let mut bytes = Vec::with_capacity(head.len() + offset as usize);
         bytes.extend_from_slice(&head);
         for blob in blobs {
@@ -200,11 +200,12 @@ impl PackWriter {
 }
 
 /// The header and index of a pack whose stored data follows them, for `entries` (offsets from
-/// the start of the data) and the `removed` names. Sorted by name, so equal inputs give
-/// identical bytes.
+/// the start of the data) and the `removed` names. The data starts at `data_at`, or right behind
+/// the index without one. Sorted by name, so equal inputs give identical bytes.
 fn header_and_index(
     mut entries: Vec<PackEntry>,
     removed: &std::collections::BTreeSet<String>,
+    data_at: Option<u64>,
 ) -> Vec<u8> {
     for name in removed {
         entries.push(PackEntry {
@@ -228,7 +229,7 @@ fn header_and_index(
         index.extend_from_slice(&entry.flags.to_le_bytes());
         index.extend_from_slice(&entry.hash.to_le_bytes());
     }
-    let data_start = HEADER_SIZE + index.len() as u64;
+    let data_start = data_at.unwrap_or(HEADER_SIZE + index.len() as u64);
     let mut cursor = 0;
     for entry in &entries {
         cursor += 4 + entry.name.len();
@@ -236,7 +237,7 @@ fn header_and_index(
         cursor += 8 + 8 + 8 + 4 + 8;
     }
 
-    let mut bytes = Vec::with_capacity(data_start as usize);
+    let mut bytes = Vec::with_capacity(HEADER_SIZE as usize + index.len());
     bytes.extend_from_slice(MAGIC);
     let version = match removed.is_empty() {
         true => VERSION_WITHOUT_REMOVALS,
@@ -255,6 +256,27 @@ pub trait PackSink {
     /// Adds (or replaces) a file; `compress` lets the writer LZ4-compress it when that saves
     /// space.
     fn add(&mut self, name: &str, data: Vec<u8>, compress: bool) -> io::Result<()>;
+
+    /// Says, before anything is added, that the names and sizes of the files to come will take
+    /// about `bytes`: room a sink that writes as it goes can leave for them. Only a hint.
+    fn expect_index(&mut self, _bytes: u64) {}
+
+    /// Adds files in order, exactly as [`Self::add`] would one by one; a sink that can work on
+    /// several at once does.
+    fn add_all(&mut self, files: Vec<PackFile>) -> io::Result<()> {
+        files
+            .into_iter()
+            .try_for_each(|file| self.add(&file.name, file.data, file.compress))
+    }
+}
+
+/// A file on its way into a pack ([`PackSink::add_all`]).
+#[derive(Debug, Clone)]
+pub struct PackFile {
+    pub name: String,
+    pub data: Vec<u8>,
+    /// Whether the writer may LZ4-compress it when that saves space.
+    pub compress: bool,
 }
 
 impl PackSink for PackWriter {
@@ -268,20 +290,23 @@ impl PackSink for PackWriter {
 /// would hold all of them, and its pack twice more as it serialized it (ADR 0161).
 ///
 /// The stored data goes to `<pack>.part` beside the pack as it comes; [`Self::finish`] writes
-/// the header and index and moves the data in behind them. Two files with the same contents and
-/// compression are stored once, as [`PackWriter::to_bytes`] stores them, the earlier copy read
-/// back to compare. Files added in name order make exactly [`PackWriter::to_bytes`]'s bytes; in
+/// the header and index and moves the data in behind them. With [`Self::leave_room`] the data
+/// goes in behind room left for both, and the part file becomes the pack as it is, rather than
+/// being written a second time. Two files with the same contents and
+/// compression are stored once, as [`PackWriter::to_bytes`] stores them, told apart by SHA-256. Files added in name order make exactly [`PackWriter::to_bytes`]'s bytes; in
 /// another order, the same index over the data in the order it came. A file added twice keeps
 /// the second, and the first's bytes stay in the pack unnamed.
 pub struct PackFileWriter {
     path: std::path::PathBuf,
     part_path: std::path::PathBuf,
     part: io::BufWriter<File>,
+    /// Bytes left at the start of the part file for the header and index.
+    room: u64,
     offset: u64,
     entries: BTreeMap<String, PackEntry>,
     removed: std::collections::BTreeSet<String>,
-    /// Stored copies by (hash, size, compression): their offsets, stored sizes and flags.
-    copies: HashMap<(u64, u64, bool), Vec<StoredCopy>>,
+    /// Stored copies by (SHA-256, compression): their offsets, stored sizes and flags.
+    copies: HashMap<([u8; 32], bool), StoredCopy>,
 }
 
 /// Where a stored copy is: its offset in the data, its stored size and its flags.
@@ -313,6 +338,7 @@ impl PackFileWriter {
             path,
             part_path,
             part,
+            room: 0,
             offset: 0,
             entries: BTreeMap::new(),
             removed: std::collections::BTreeSet::new(),
@@ -320,74 +346,101 @@ impl PackFileWriter {
         })
     }
 
-    /// Adds (or replaces) a file, as [`PackWriter::add`]; its bytes go to disk now.
-    pub fn add(&mut self, name: &str, data: Vec<u8>, compress: bool) -> io::Result<()> {
-        let name = normalize_name(name).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("`{name}` is not a relative pack path"),
-            )
-        })?;
-        self.removed.remove(&name);
-        let hash = content_hash(&data);
-        let key = (hash, data.len() as u64, compress);
-        let mut same = None;
-        let candidates = self.copies.get(&key).cloned().unwrap_or_default();
-        for (at, stored_size, flags) in candidates {
-            if self.stored_copy(at, stored_size, flags, data.len())? == data {
-                same = Some((at, stored_size, flags));
-                break;
-            }
+    /// Leaves `bytes` at the start of the pack for its header and index. More than they turn
+    /// out to need stays as zeros between them and the data, which no reader looks at; with less,
+    /// [`Self::finish`] copies the data as it does without. Only before the first file.
+    pub fn leave_room(&mut self, bytes: u64) -> io::Result<()> {
+        if self.offset == 0 {
+            self.part.seek(SeekFrom::Start(bytes))?;
+            self.room = bytes;
         }
-        let (offset, stored_size, flags) = match same {
-            Some(copy) => copy,
-            None => {
-                let packed = (compress && data.len() >= MIN_COMPRESS_SIZE)
-                    .then(|| lz4_flex::compress(&data))
-                    .filter(|packed| packed.len() < data.len());
-                let (stored, flags) = match &packed {
-                    Some(packed) => (packed.as_slice(), FLAG_LZ4),
-                    None => (data.as_slice(), 0),
-                };
-                self.part.write_all(stored)?;
-                let copy = (self.offset, stored.len() as u64, flags);
-                self.offset += stored.len() as u64;
-                self.copies.entry(key).or_default().push(copy);
-                copy
-            }
-        };
-        self.entries.insert(
-            name.clone(),
-            PackEntry {
-                name,
-                offset,
-                stored_size,
-                size: data.len() as u64,
-                flags,
-                hash,
-            },
-        );
         Ok(())
     }
 
-    /// A copy already stored, read back and uncompressed, to compare with a file whose hash
-    /// matches it.
-    fn stored_copy(
-        &mut self,
-        at: u64,
-        stored_size: u64,
-        flags: u32,
-        size: usize,
-    ) -> io::Result<Vec<u8>> {
-        self.part.flush()?;
-        let mut file = File::open(&self.part_path)?;
-        file.seek(SeekFrom::Start(at))?;
-        let mut stored = vec![0u8; stored_size as usize];
-        file.read_exact(&mut stored)?;
-        match flags & FLAG_LZ4 != 0 {
-            true => lz4_flex::decompress(&stored, size).map_err(|e| invalid(e.to_string())),
-            false => Ok(stored),
+    /// Adds (or replaces) a file, as [`PackWriter::add`]; its bytes go to disk now.
+    pub fn add(&mut self, name: &str, data: Vec<u8>, compress: bool) -> io::Result<()> {
+        self.add_all(vec![PackFile {
+            name: name.to_owned(),
+            data,
+            compress,
+        }])
+    }
+
+    /// [`Self::add`] for several files, in order: hashed and compressed on the workers, written
+    /// here. The pack is the one adding them one by one makes.
+    pub fn add_all(&mut self, files: Vec<PackFile>) -> io::Result<()> {
+        use ackee_core::tasks::par_map;
+        use sha2::{Digest, Sha256};
+
+        struct Hashed {
+            name: String,
+            data: Vec<u8>,
+            compress: bool,
+            hash: u64,
+            sha: [u8; 32],
         }
+        let mut hashed = Vec::with_capacity(files.len());
+        for file in par_map(files, |file| {
+            let name = normalize_name(&file.name).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("`{}` is not a relative pack path", file.name),
+                )
+            })?;
+            Ok::<_, io::Error>(Hashed {
+                name,
+                hash: content_hash(&file.data),
+                sha: Sha256::digest(&file.data).into(),
+                data: file.data,
+                compress: file.compress,
+            })
+        }) {
+            hashed.push(file?);
+        }
+        // Each content the pack does not have yet, once: only those are compressed.
+        let mut coming = std::collections::HashSet::new();
+        let fresh: Vec<bool> = hashed
+            .iter()
+            .map(|file| {
+                let key = (file.sha, file.compress);
+                !self.copies.contains_key(&key) && coming.insert(key)
+            })
+            .collect();
+        let packed = par_map(hashed.iter().zip(&fresh).collect(), |(file, fresh)| {
+            (*fresh && file.compress && file.data.len() >= MIN_COMPRESS_SIZE)
+                .then(|| lz4_flex::compress(&file.data))
+                .filter(|packed| packed.len() < file.data.len())
+        });
+        for (file, packed) in hashed.into_iter().zip(packed) {
+            self.removed.remove(&file.name);
+            let key = (file.sha, file.compress);
+            let (offset, stored_size, flags) = match self.copies.get(&key) {
+                Some(copy) => *copy,
+                None => {
+                    let (stored, flags) = match &packed {
+                        Some(packed) => (packed.as_slice(), FLAG_LZ4),
+                        None => (file.data.as_slice(), 0),
+                    };
+                    self.part.write_all(stored)?;
+                    let copy = (self.offset, stored.len() as u64, flags);
+                    self.offset += stored.len() as u64;
+                    self.copies.insert(key, copy);
+                    copy
+                }
+            };
+            self.entries.insert(
+                file.name.clone(),
+                PackEntry {
+                    name: file.name,
+                    offset,
+                    stored_size,
+                    size: file.data.len() as u64,
+                    flags,
+                    hash: file.hash,
+                },
+            );
+        }
+        Ok(())
     }
 
     /// Records that a file is gone, as [`PackWriter::remove`].
@@ -433,15 +486,30 @@ impl PackFileWriter {
     /// file and the part file removed.
     pub fn finish(mut self) -> io::Result<()> {
         self.part.flush()?;
-        let part = self
+        let mut part = self
             .part
             .into_inner()
             .map_err(io::IntoInnerError::into_error)?;
+        let entries: Vec<PackEntry> = self.entries.into_values().collect();
+        if self.room > 0 {
+            let head = header_and_index(entries.clone(), &self.removed, Some(self.room));
+            if head.len() as u64 <= self.room {
+                // A pack of empty files has no data to have made the file this long.
+                part.set_len(self.room + self.offset)?;
+                part.seek(SeekFrom::Start(0))?;
+                part.write_all(&head)?;
+                part.sync_all()?;
+                drop(part);
+                return std::fs::rename(&self.part_path, &self.path);
+            }
+        }
         drop(part);
-        let head = header_and_index(self.entries.into_values().collect(), &self.removed);
+        let head = header_and_index(entries, &self.removed, None);
         let mut out = io::BufWriter::with_capacity(1 << 20, File::create(&self.path)?);
         out.write_all(&head)?;
-        let mut data = io::BufReader::with_capacity(1 << 20, File::open(&self.part_path)?);
+        let mut data = File::open(&self.part_path)?;
+        data.seek(SeekFrom::Start(self.room))?;
+        let mut data = io::BufReader::with_capacity(1 << 20, data);
         io::copy(&mut data, &mut out)?;
         let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
         file.sync_all()?;
@@ -453,6 +521,15 @@ impl PackFileWriter {
 impl PackSink for PackFileWriter {
     fn add(&mut self, name: &str, data: Vec<u8>, compress: bool) -> io::Result<()> {
         PackFileWriter::add(self, name, data, compress)
+    }
+
+    fn add_all(&mut self, files: Vec<PackFile>) -> io::Result<()> {
+        PackFileWriter::add_all(self, files)
+    }
+
+    fn expect_index(&mut self, bytes: u64) {
+        // Without the room the pack is written the longer way.
+        let _ = self.leave_room(bytes);
     }
 }
 
@@ -781,6 +858,64 @@ mod tests {
             b"first",
             "added last"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files added together make the pack that adding them one by one makes, repeats within the
+    /// batch and of earlier ones included.
+    #[test]
+    fn files_added_together_make_the_same_pack() {
+        let dir = std::env::temp_dir().join(format!("ackee_vfs_batches_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut one_by_one = PackFileWriter::create(dir.join("one.ackpak")).unwrap();
+        for (name, data, compress) in files() {
+            one_by_one.add(name, data, compress).unwrap();
+        }
+        one_by_one.finish().unwrap();
+        let one_by_one = std::fs::read(dir.join("one.ackpak")).unwrap();
+        for batch in [2, 3, files().len()] {
+            let mut together = PackFileWriter::create(dir.join("batch.ackpak")).unwrap();
+            for files in files().chunks(batch) {
+                let files = files.iter().map(|(name, data, compress)| PackFile {
+                    name: (*name).to_owned(),
+                    data: data.clone(),
+                    compress: *compress,
+                });
+                together.add_all(files.collect()).unwrap();
+            }
+            together.finish().unwrap();
+            assert!(
+                std::fs::read(dir.join("batch.ackpak")).unwrap() == one_by_one,
+                "by {batch}"
+            );
+        }
+        // With room left for the index, and with too little of it, over a pack already there.
+        for room in [4096, 40] {
+            let mut roomy = PackFileWriter::create(dir.join("batch.ackpak")).unwrap();
+            roomy.leave_room(room).unwrap();
+            for (name, data, compress) in files() {
+                roomy.add(name, data, compress).unwrap();
+            }
+            roomy.finish().unwrap();
+            assert!(!dir.join("batch.ackpak.part").exists());
+            let bytes = std::fs::read(dir.join("batch.ackpak")).unwrap();
+            assert_eq!(
+                bytes == one_by_one,
+                room == 40,
+                "copied when it does not fit"
+            );
+            let pack = Pack::open(dir.join("batch.ackpak")).unwrap();
+            let expected = Pack::open(dir.join("one.ackpak")).unwrap();
+            assert_eq!(pack.entries().count(), expected.entries().count());
+            for entry in expected.entries() {
+                assert_eq!(
+                    pack.read(&entry.name).unwrap(),
+                    expected.read(&entry.name).unwrap(),
+                    "{}",
+                    entry.name
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -518,13 +518,17 @@ impl GpuJobs {
     }
 
     /// Submits work, counting it (so the tests can lose the device while it is in flight).
-    pub fn submit(&mut self, commands: impl IntoIterator<Item = wgpu::CommandBuffer>) {
-        self.queue.submit(commands);
+    pub fn submit(
+        &mut self,
+        commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+    ) -> wgpu::SubmissionIndex {
+        let index = self.queue.submit(commands);
         self.submissions += 1;
         if self.lose_after == Some(self.submissions) {
             self.lose_after = None;
             self.device.destroy();
         }
+        index
     }
 
     /// Runs `make` with validation, internal and out-of-memory errors caught: a buffer the
@@ -785,6 +789,34 @@ impl GpuJobs {
         Ok(bytes)
     }
 
+    /// Copies `size` bytes of `buffer` back, to be waited for later without the device.
+    pub fn read_later(&mut self, buffer: &wgpu::Buffer, size: u64) -> Result<Pending, String> {
+        self.begin()?;
+        let padded = size.max(4).next_multiple_of(4);
+        self.check_buffer("reading a result back", padded, false)?;
+        let staging = self.scoped("cannot read the result back", |device| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("read back"),
+                size: padded,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        })?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, padded);
+        let submission = self.submit([encoder.finish()]);
+        Ok(Pending {
+            device: self.device.clone(),
+            lost: Arc::clone(&self.lost),
+            adapter: self.adapter_name(),
+            staging,
+            submission,
+            size: size as usize,
+        })
+    }
+
     fn read(&self, buffer: &wgpu::Buffer, size: u64) -> Result<Vec<u8>, String> {
         if self.is_lost() {
             return Err(format!("{} was lost mid-job", self.adapter_name()));
@@ -823,6 +855,80 @@ impl GpuJobs {
             .to_vec();
         staging.unmap();
         Ok(bytes)
+    }
+}
+
+/// A result on its way back from the GPU ([`GpuJobs::read_later`]): everything it needs to be
+/// waited for without holding the device, so another worker's job is on the GPU meanwhile.
+#[derive(Debug)]
+pub struct Pending {
+    device: wgpu::Device,
+    lost: Arc<AtomicBool>,
+    adapter: String,
+    staging: wgpu::Buffer,
+    submission: wgpu::SubmissionIndex,
+    size: usize,
+}
+
+impl Pending {
+    /// Waits for the job and gives its bytes.
+    pub fn wait(self) -> Result<Vec<u8>, String> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        let polled = self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(self.submission),
+            timeout: None,
+        });
+        if self.lost.load(Ordering::SeqCst) {
+            return Err(format!("{} was lost mid-job", self.adapter));
+        }
+        polled.map_err(|e| format!("{} stopped: {e}", self.adapter))?;
+        // Another worker's wait may be the one that calls back, a moment after ours returns.
+        let mapped = receiver.recv().map_err(|e| e.to_string())?;
+        if self.lost.load(Ordering::SeqCst) {
+            return Err(format!("{} was lost mid-job", self.adapter));
+        }
+        mapped.map_err(|e| format!("cannot read the result back: {e}"))?;
+        let mut bytes = self
+            .staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| format!("cannot read the result back: {e}"))?
+            .to_vec();
+        self.staging.unmap();
+        bytes.truncate(self.size);
+        Ok(bytes)
+    }
+}
+
+/// How many jobs [`run_in_halves`] has on the GPU or on their way back at once: enough that it
+/// always has the next one, few enough that their buffers stay a few hundred megabytes.
+const JOBS_IN_FLIGHT: usize = 4;
+
+/// One of [`JOBS_IN_FLIGHT`]'s places, given back when dropped.
+struct Place;
+
+static PLACES: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
+impl Place {
+    fn take() -> Self {
+        let mut taken = PLACES.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *taken >= JOBS_IN_FLIGHT {
+            taken = PLACES.1.wait(taken).unwrap_or_else(|e| e.into_inner());
+        }
+        *taken += 1;
+        Self
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        *PLACES.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        PLACES.1.notify_one();
     }
 }
 
@@ -903,6 +1009,20 @@ pub fn run<T>(
     gpu: impl FnOnce(&mut GpuJobs) -> Result<T, String>,
     cpu: impl FnOnce() -> T,
 ) -> Result<(T, Ran), String> {
+    run_in_halves(device, verify, task, gpu, Ok, cpu)
+}
+
+/// [`run`] with the GPU path in two halves: `submit` puts the work on the device it holds, and
+/// `collect` waits for it ([`Pending::wait`]) with the device free for the next worker's. For
+/// tasks a cook runs by the thousand, where one job at a time leaves the GPU idle between them.
+pub fn run_in_halves<T, S>(
+    device: ToolDevice,
+    verify: bool,
+    task: &Task<'_, T>,
+    submit: impl FnOnce(&mut GpuJobs) -> Result<S, String>,
+    collect: impl FnOnce(S) -> Result<T, String>,
+    cpu: impl FnOnce() -> T,
+) -> Result<(T, Ran), String> {
     let wants_gpu = match device {
         ToolDevice::Cpu => false,
         ToolDevice::Gpu => true,
@@ -927,6 +1047,7 @@ pub fn run<T>(
         shared => shared,
     };
     let attempted = shared.and_then(|shared| {
+        let _place = Place::take();
         let mut jobs = shared
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -935,7 +1056,10 @@ pub fn run<T>(
         }
         // Inline: a worker holding the device that waited on the pool for the job's CPU half
         // could run another queued task asking for the device, and wait on itself (ADR 0161).
-        ackee_core::tasks::inline(|| gpu(&mut jobs))
+        let submitted = ackee_core::tasks::inline(|| submit(&mut jobs))?;
+        // The device is the next job's while this one's results come back.
+        drop(jobs);
+        ackee_core::tasks::inline(|| collect(submitted))
     });
     finish(task, verify, attempted, cpu)
 }

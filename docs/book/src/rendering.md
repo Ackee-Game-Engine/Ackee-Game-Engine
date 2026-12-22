@@ -1247,9 +1247,15 @@ environment: (
         detail: 1.0,       // billow size, as a multiple of the default
         wind_scale: 0.35,  // how much of the weather's wind carries the deck
         shadow: true,
+        fly_through: false, // true for a camera that goes up among the clouds
     )),
 ),
 ```
+
+With `fly_through` the deck is marched against the scene instead of painted on the sky: a cloud hides
+what is behind it, is seen from above, closes round a camera inside it, and is lit by the moon once
+the sun has set. It costs more, most just under the clouds, and only the Full tier draws it; elsewhere the
+deck is the painted one.
 
 It needs a `sky_atmosphere` in the scene and a [`weather`](weather.md) section to drive it. The
 deck hangs in the atmosphere and takes the light on it from the sky-view table; how much of it

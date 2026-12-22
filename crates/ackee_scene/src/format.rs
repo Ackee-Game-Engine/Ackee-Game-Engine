@@ -1171,6 +1171,11 @@ pub struct VolumetricCloudsDesc {
     /// Whether the deck throws a shadow on the ground. On by default; off is for a scene that
     /// wants the sky without the shading, and it is also what saves the 512-square map.
     pub shadow: bool,
+    /// Whether the camera goes up among the clouds: they are then marched against the scene
+    /// rather than painted on the sky, so they hide what is behind them, are seen from above
+    /// and close round a camera inside them (the Full tier). Costs more; off by default.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fly_through: bool,
 }
 
 impl Default for VolumetricCloudsDesc {
@@ -1186,6 +1191,7 @@ impl Default for VolumetricCloudsDesc {
             billow: 0.0,
             wind_scale: 0.35,
             shadow: true,
+            fly_through: false,
         }
     }
 }

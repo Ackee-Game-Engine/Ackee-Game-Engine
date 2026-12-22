@@ -19,8 +19,12 @@
 // flat mass that hides what is behind it as much as it hides it from the eye.
 
 import package::common::frame::frame;
-import package::common::lighting::{aerial_haze, ambient_sky, fog_at, hard_shadow_factor};
-import package::common::clouds::cloud_phase;
+import package::common::lighting::{
+    aerial_haze, ambient_sky, fog_at, hard_shadow_factor, has_atmosphere, sky_ambient, sky_radiance_at
+};
+import package::common::clouds::{
+    CloudField, cloud_coverage, cloud_field, cloud_gradient_noise, cloud_phase, cloud_slab_hit
+};
 import package::common::thermal::{THERMAL_VIEW, thermal_signal};
 
 struct SmokeParams {
@@ -33,6 +37,11 @@ struct SmokeParams {
     // x: this frame's offset along a step, y: 1 when the history is worth reading,
     // z: how much of it to keep, w: the frame counter
     params: vec4<f32>,
+    // x: 1 to march the cloud deck rather than the smoke, y: how deep its billows are cut
+    deck: vec4<f32>,
+    // rgb: the sun on the deck
+    deck_sun: vec4<f32>,
+    deck_from: vec4<f32>,
 };
 
 struct SmokeCloud {
@@ -241,6 +250,256 @@ fn smoke_sun_through(p: vec3<f32>, to_sun: vec3<f32>, cos_theta: f32, list: ptr<
     return total;
 }
 
+// ----- The cloud deck, for a camera that flies among the clouds -----------------------------
+//
+// The deck of `clouds.wesl`, over the same weather map, but marched against the scene: from the
+// camera, wherever it is, to the first thing in the way. So a cloud hides a mountain or another
+// aircraft behind it, is seen from above, and closes round a camera inside it. The steps are short
+// near the camera, where the cloud's own shape is, and lengthen with the distance.
+//
+// What makes it a cumulus and not cotton wool: a flat floor; heaps of balls inside balls whose
+// smallest are cut crisply; towers beside puffs, in groups; and light -- a lit side, a shaded side
+// that is the sky's blue, folds between the billows that hold their own shadow, a grey base.
+
+const DECK_STEPS: u32 = 150u;
+const DECK_FIRST_STEP: f32 = 14.0;
+const DECK_STRIDE: f32 = 0.030;
+const DECK_FAR: f32 = 56000.0;
+const DECK_OPAQUE: f32 = 0.01;
+const DECK_LIGHT_STEPS: u32 = 5u;
+// Metres past which the wisps, and the finest of them, are finer than the pixels.
+const DECK_FINE: f32 = 16000.0;
+const DECK_FINEST: f32 = 5000.0;
+const DECK_SUN: f32 = 3.2;
+const DECK_SKY: f32 = 0.85;
+// The sky table's light on a cloud, for what a cloud scatters on to itself again.
+const DECK_AIR: f32 = 1.2;
+// The high ice cloud's height.
+const CIRRUS: f32 = 9500.0;
+
+struct DeckMarch {
+    colour: vec4<f32>,
+    front: f32,
+};
+
+// How much of a heap stands over a point of the ground: the weather map, gathered into groups of
+// clouds with open sky between them.
+fn deck_cover(f: CloudField, xz: vec2<f32>) -> f32 {
+    let c = cloud_coverage(f, xz);
+    if c <= 0.0 {
+        return 0.0;
+    }
+    let group = cloud_gradient_noise((xz + f.scroll) / 11000.0 + vec2<f32>(3.7, 9.1));
+    return clamp(c * 1.42 * smoothstep(0.20, 0.66, group + (f.coverage - 0.4) * 0.7), 0.0, 1.0);
+}
+
+fn deck_density(f: CloudField, p: vec3<f32>, cover: f32, fine: f32) -> f32 {
+    if cover <= 0.02 || p.y <= f.bottom {
+        return 0.0;
+    }
+    // The middle of a big cloud climbs to the top of the deck; a small one is a puff on its floor.
+    let under = 1.0 - (1.0 - cover) * (1.0 - cover);
+    let height = (p.y - f.bottom) / (f.top - f.bottom);
+    let tall = height / mix(0.14, 1.0, smoothstep(0.05, 0.85, cover));
+    if tall >= 1.0 {
+        return 0.0;
+    }
+    let at = vec3<f32>(p.x + f.scroll.x, p.y, p.z + f.scroll.y);
+    let turned = vec3<f32>(at.x * 0.8 - at.z * 0.6, at.y * 1.2, at.x * 0.6 + at.z * 0.8);
+    let big = textureSampleLevel(shape_volume, noise_sampler, turned * frame.cloud_detail.x * 1.13, 0.0);
+    let need = mix(0.90, 0.20, under) + 0.46 * tall * tall;
+    let rough = big.g * 0.62 + big.b * 0.22;
+    // Nowhere near: the smaller balls could not make a cloud of it.
+    if rough + 0.17 < need {
+        return 0.0;
+    }
+    let small = textureSampleLevel(shape_volume, noise_sampler, at * frame.cloud_detail.x * 4.3, 0.0);
+    var density = (rough + small.g * 0.11 + small.b * 0.06 - need) * 6.0;
+    if density <= 0.0 {
+        return 0.0;
+    }
+    if fine > 0.0 && density < 1.6 {
+        // The edge is cut into balls again, and again near by; under the base it is torn, not heaped.
+        let fine_at = vec3<f32>(p.x + f.scroll.x * 1.2, p.y, p.z + f.scroll.y * 1.2) * frame.cloud_detail.y;
+        let d = textureSampleLevel(detail_volume, noise_sampler, fine_at, 0.0).rgb;
+        var fbm = d.r * 0.625 + d.g * 0.25 + d.b * 0.125;
+        if fine > 1.0 {
+            let e = textureSampleLevel(detail_volume, noise_sampler, fine_at.zxy * 3.3, 0.0).rgb;
+            fbm = fbm * 0.62 + (e.r * 0.65 + e.g * 0.35) * 0.38;
+            if fine > 1.5 {
+                let g = textureSampleLevel(detail_volume, noise_sampler, fine_at.yzx * 10.7, 0.0).rgb;
+                fbm = fbm * 0.80 + (g.r * 0.6 + g.g * 0.4) * 0.20;
+            }
+        }
+        let cut = mix(fbm, 1.0 - fbm, clamp(height * 9.0, 0.0, 1.0));
+        density = density - cut * (1.6 - density) * 1.15 * min(fine, 1.0);
+        if density <= 0.0 {
+            return 0.0;
+        }
+    }
+    let floor_edge = smoothstep(0.0, 0.035, height);
+    return min(density * 1.4, 1.0) * floor_edge * f.density;
+}
+
+// How much cloud lies between `p` and the sun.
+fn deck_shade(f: CloudField, p: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+    var optical = 0.0;
+    var travelled = 6.0;
+    var stride = 34.0;
+    for (var i = 0u; i < DECK_LIGHT_STEPS; i++) {
+        let at = p + to_sun * (travelled + stride * 0.5);
+        if at.y > f.top {
+            break;
+        }
+        optical += deck_density(f, at, deck_cover(f, at.xz), 0.0) * stride;
+        travelled += stride;
+        stride *= 2.05;
+    }
+    return optical;
+}
+
+// The sun's light at a depth of cloud, with what is scattered on to it again: three octaves, each
+// reaching deeper, weaker and less forward than the last.
+fn deck_sun(optical: f32, cos_theta: f32) -> f32 {
+    let one = exp(-optical) * mix(cloud_phase(cos_theta, 0.78), cloud_phase(cos_theta, -0.25), 0.45);
+    let two = exp(-optical * 0.24) * mix(cloud_phase(cos_theta, 0.4), cloud_phase(cos_theta, -0.15), 0.5) * 0.62;
+    let three = exp(-optical * 0.055) * 0.0796 * 0.42;
+    return (one + two + three) * 12.566371;
+}
+
+// The high ice cloud, far over everything: combed out by the wind, thin enough to see blue through.
+fn cirrus(f: CloudField, origin: vec3<f32>, ray: vec3<f32>) -> f32 {
+    if ray.y < 0.03 || origin.y > CIRRUS {
+        return 0.0;
+    }
+    let at = (origin + ray * ((CIRRUS - origin.y) / ray.y)).xz + f.scroll * 2.0;
+    let combed = vec2<f32>(at.x * 0.86 + at.y * 0.5, at.y * 0.86 - at.x * 0.5);
+    let bend = cloud_gradient_noise(combed / 9000.0) * 0.6;
+    let a = textureSampleLevel(shape_volume, noise_sampler, vec3<f32>(combed.x / 52000.0, 0.31 + bend * 0.1, combed.y / 9000.0 + bend), 0.0);
+    let b = textureSampleLevel(shape_volume, noise_sampler, vec3<f32>(combed.x / 15000.0, 0.72, combed.y / 2300.0 + bend * 2.0), 0.0);
+    let where_ = smoothstep(0.42, 0.72, cloud_gradient_noise(combed / 23000.0 + vec2<f32>(1.3, 4.4)));
+    return clamp((a.r * 0.75 + b.r * 0.45 - 0.62) * 1.9, 0.0, 0.62) * where_ * smoothstep(0.03, 0.16, ray.y);
+}
+
+// The sky's light on something that faces `n`: of this hour's sky, so the clouds go dark with it.
+fn deck_ambient(n: vec3<f32>) -> vec3<f32> {
+    if has_atmosphere() {
+        return sky_ambient(n) * DECK_AIR;
+    }
+    return ambient_sky(n);
+}
+
+fn deck_march(origin: vec3<f32>, ray: vec3<f32>, pixel: vec2<f32>, half_pixel: vec2<i32>, t_scene: f32) -> DeckMarch {
+    var out: DeckMarch;
+    out.colour = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.front = t_scene;
+    let thermal = frame.debug.x == THERMAL_VIEW;
+    let f = cloud_field(frame.cloud_slab, frame.cloud_weather, frame.cloud_detail);
+    let to_sun = normalize(smoke.deck_from.xyz);
+    let cos_theta = dot(ray, to_sun);
+    let open_sky = t_scene > SMOKE_NO_DEPTH * 0.98;
+    var transmittance = 1.0;
+    var scattered = vec3<f32>(0.0);
+    var front = 0.0;
+    var front_weight = 0.0;
+    // Something under the clouds that has no colour of its own in the frame: past the edge of the
+    // country, under the horizon, the air goes on to the horizon's own colour.
+    var behind = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if open_sky && !thermal && has_atmosphere() {
+        if ray.y < 0.004 {
+            let level = normalize(vec3<f32>(ray.x, 0.012, ray.z));
+            let k = 1.0 - smoothstep(-0.004, 0.004, ray.y);
+            behind = vec4<f32>(sky_radiance_at(level, 0.0) * k, 1.0 - k);
+        } else {
+            let ice = cirrus(f, origin, ray);
+            let lit = deck_sun(0.35, cos_theta) * 0.5;
+            behind = vec4<f32>((smoke.deck_sun.rgb * lit * 0.32 + deck_ambient(vec3<f32>(0.0, 1.0, 0.0)) * 0.5) * ice, 1.0 - ice);
+        }
+    }
+    let hit = cloud_slab_hit(f, origin, ray);
+    let end = min(min(hit.y, t_scene), DECK_FAR);
+    if f.coverage <= 0.0 || hit.x >= end {
+        out.colour = behind;
+        return out;
+    }
+    let sky_up = deck_ambient(vec3<f32>(0.0, 1.0, 0.0));
+    let ground = deck_ambient(vec3<f32>(0.0, -1.0, 0.0));
+    let ign = fract(52.9829189 * fract(dot(vec2<f32>(half_pixel), vec2<f32>(0.06711056, 0.00583715))));
+    let jitter = fract(ign + smoke.params.x);
+    var t = hit.x;
+    t += max(DECK_FIRST_STEP, t * DECK_STRIDE) * jitter;
+    // Long strides through the open air; at the first of a cloud, back to where the stride began and on by
+    // short ones, until a few of them have found nothing.
+    var in_cloud = 0u;
+    for (var i = 0u; i < DECK_STEPS; i++) {
+        if t >= end || transmittance < DECK_OPAQUE {
+            break;
+        }
+        let base = max(DECK_FIRST_STEP, t * DECK_STRIDE);
+        let stride = select(base * 1.7, base * 0.5, in_cloud > 0u);
+        let p = origin + ray * t;
+        let cover = deck_cover(f, p.xz);
+        if cover <= 0.02 {
+            t += base * 2.0;
+            in_cloud = 0u;
+            continue;
+        }
+        let far = 1.0 - smoothstep(DECK_FAR * 0.55, DECK_FAR * 0.95, t);
+        let fine = clamp((DECK_FINE - t) / 4000.0, 0.0, 1.0) + select(0.0, 0.4, t < DECK_FINEST) + select(0.0, 0.4, t < 1500.0);
+        let sigma = deck_density(f, p, cover, fine) * far;
+        if sigma > 1.0e-6 && in_cloud == 0u {
+            in_cloud = 5u;
+            t = max(t - base * (1.7 - 0.5 * jitter), hit.x);
+            continue;
+        }
+        if sigma > 1.0e-6 {
+            in_cloud = 5u;
+            let through = exp(-sigma * min(stride, end - t));
+            let taken = transmittance * (1.0 - through);
+            front += t * taken;
+            front_weight += taken;
+            let height = clamp((p.y - f.bottom) / (f.top - f.bottom), 0.0, 1.0);
+            var sun = 0.0;
+            var optical = 4.0;
+            if transmittance > 0.04 && to_sun.y > 0.0 {
+                optical = deck_shade(f, p, to_sun);
+                // The folds between billows hold less light than their faces: little has been scattered yet
+                // where the cloud is thin towards the sun and thin here.
+                let fold = 1.0 - 0.55 * exp(-(optical * 1.6 + sigma * 55.0));
+                sun = deck_sun(optical, cos_theta) * fold;
+            }
+            // The sky's light, shut out by the cloud above; the ground's from below, on the base.
+            let open = mix(0.30, 1.0, smoothstep(0.0, 0.8, height)) * mix(0.55, 1.0, exp(-optical * 0.35));
+            let ambient = (sky_up * open + ground * 0.30 * (1.0 - height)) * DECK_SKY;
+            scattered += (smoke.deck_sun.rgb * (sun * DECK_SUN * 0.0796) + ambient) * taken;
+            transmittance *= through;
+        } else if in_cloud > 0u {
+            in_cloud -= 1u;
+        }
+        t += stride;
+    }
+    if front_weight <= 1.0e-5 {
+        out.colour = behind;
+        return out;
+    }
+    transmittance = clamp((transmittance - DECK_OPAQUE) / (1.0 - DECK_OPAQUE), 0.0, 1.0);
+    out.front = front / front_weight;
+    if thermal {
+        // Water droplets stop an imager as they stop an eye: a cloud is a cold wall.
+        out.colour = vec4<f32>(vec3<f32>(thermal_signal(-14.0) * (1.0 - transmittance)), transmittance);
+        return out;
+    }
+    let at = origin + ray * out.front;
+    let view_depth = dot(at - origin, frame.camera_forward.xyz);
+    let frag = vec4<f32>(pixel, 0.5, 1.0);
+    let haze = aerial_haze(frag, view_depth);
+    let fog = fog_at(frag, at, view_depth);
+    let covered = 1.0 - transmittance;
+    scattered = (scattered * haze.a + haze.rgb * covered) * fog.a + fog.rgb * covered;
+    out.colour = vec4<f32>(scattered + behind.rgb * transmittance, transmittance * behind.a);
+    return out;
+}
+
 struct SmokeMarchOut {
     @location(0) colour: vec4<f32>,
     @location(1) depth: vec2<f32>,
@@ -266,6 +525,13 @@ fn fs_march(in: FullscreenOut) -> SmokeMarchOut {
     let pixel = vec2<f32>(full) + 1.0;
     let origin = smoke.camera.xyz;
     let ray = normalize(smoke_unproject(pixel, 1.0) - origin);
+
+    if smoke.deck.x > 0.5 {
+        let deck = deck_march(origin, ray, pixel, half_pixel, t_scene);
+        out.colour = deck.colour;
+        out.depth = vec2<f32>(t_scene, deck.front);
+        return out;
+    }
 
     // The clouds this ray crosses before the scene, nearest first.
     var list: array<u32, SMOKE_MAX_PER_RAY>;

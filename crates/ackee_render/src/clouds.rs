@@ -133,6 +133,9 @@ pub struct CloudSettings {
     pub wind_scale: f32,
     /// Whether the deck throws a shadow on the ground.
     pub shadow: bool,
+    /// Whether the deck is marched against the scene ([`crate::smoke`]) instead of painted on
+    /// the sky, for a camera that flies among the clouds.
+    pub fly_through: bool,
 }
 
 impl Default for CloudSettings {
@@ -145,6 +148,7 @@ impl Default for CloudSettings {
             billow: 0.0,
             wind_scale: 0.35,
             shadow: true,
+            fly_through: false,
         }
     }
 }
@@ -786,6 +790,14 @@ impl Clouds {
     /// Whether this frame renders the shadow map: there is a deck, and it throws one.
     pub fn shadows(&self) -> bool {
         self.active() && self.frame.is_some_and(|f| f.settings.shadow)
+    }
+
+    /// How deep the billows of a deck the camera flies among are cut, or `None` for a deck that
+    /// is painted on the sky.
+    pub fn flown(&self) -> Option<f32> {
+        self.frame
+            .filter(|f| self.active() && f.settings.fly_through)
+            .map(|f| f.settings.billow.clamp(0.0, 1.0))
     }
 
     /// Draws the cloud shadow map.

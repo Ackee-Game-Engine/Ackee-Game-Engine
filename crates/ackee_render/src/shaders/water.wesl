@@ -18,7 +18,7 @@
 // A wave's phase at the frame's time is reduced on the CPU in f64 (`b.z`), so the GPU's f32 has
 // only the position's share of it to carry.
 
-import package::common::lighting::{ambient_specular, light_contribution, sh_irradiance};
+import package::common::lighting::{aerial_haze, fog_at, ambient_specular, light_contribution, sh_irradiance};
 import package::common::frame::frame;
 import package::common::surface_state::WATER_F0;
 @if(WATER_REFRACTION) import package::common::surface_state::surface_value_noise;
@@ -357,6 +357,15 @@ fn shore_foam(at: vec2<f32>, thickness: f32, t: f32) -> f32 {
     return line * mix(1.0, torn, water.rain.w);
 }
 
+// The air between the camera and the water: the same haze and fog that lie on the land beside it,
+// without which the sea ends in a dark edge against a hazed horizon.
+fn water_air(in: VertexOut, lit: vec3<f32>) -> vec3<f32> {
+    let depth = dot(in.world - frame.camera_position.xyz, frame.camera_forward.xyz);
+    let haze = aerial_haze(in.clip, depth);
+    let fog = fog_at(in.clip, in.world, depth);
+    return (lit * haze.a + haze.rgb) * fog.a + fog.rgb;
+}
+
 @fragment
 fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     let surface = water_surface(in.rest);
@@ -401,6 +410,14 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
         n = normalize(n - vec3<f32>(hx, 0.0, hz) / (2.0 * cell));
         ripple_foam = clamp(abs(h) * 8.0 - 0.15, 0.0, 1.0);
     }
+    // Seen from so far that a pixel holds whole waves, the sea is a smooth, duller mirror: one
+    // wave picked out of the many in a pixel is a different one every frame, and glitters.
+    let covers = max(length(dpdx(in.rest)), length(dpdy(in.rest)));
+    let calm = smoothstep(0.12, 1.5, covers);
+    n = normalize(mix(n, vec3<f32>(0.0, 1.0, 0.0), calm));
+    // So rough to the mirror that it takes the sky's light and no traced ray's: those are found for what
+    // lies under the water, and are noise from here.
+    let roughness = mix(WATER_ROUGHNESS, 0.32, calm);
     // Rain rings, likewise.
     let near = clamp(1.0 - range / 40.0, 0.0, 1.0);
     if water.rain.x > 0.0 && near > 0.0 {
@@ -422,11 +439,11 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     let n_dot_v = max(dot(n, v), 1e-3);
     let fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - n_dot_v, 5.0);
     let frag = in.clip;
-    let reflected = ambient_specular(frag, in.world, n, v, WATER_ROUGHNESS, vec3<f32>(1.0));
+    let reflected = ambient_specular(frag, in.world, n, v, mix(WATER_ROUGHNESS, 0.75, calm), vec3<f32>(1.0));
     let l = -frame.light_direction.xyz;
-    let glint = light_contribution(n, v, l, frame.light_color.rgb, vec3<f32>(0.0), 0.0, WATER_ROUGHNESS, vec3<f32>(WATER_F0));
+    let glint = light_contribution(n, v, l, frame.light_color.rgb, vec3<f32>(0.0), 0.0, roughness, vec3<f32>(WATER_F0));
     // Crest foam where the surface folds over.
-    let fold = clamp((0.75 - jacobian) * 2.5, 0.0, 1.0) * water.scattering.w;
+    let fold = clamp((0.75 - jacobian) * 2.5, 0.0, 1.0) * water.scattering.w * (1.0 - calm);
 
     @if(WATER_REFRACTION)
     let uv = frag.xy * frame.screen.xy;
@@ -458,12 +475,18 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
         let fade = exp(-water.absorption.g * under) * sun;
         through *= 1.0 + 1.5 * caustics(behind.xz, t) * fade;
     }
+    // Far off, the depth buffer no longer tells the bed from the surface to within metres, and the
+    // water over it would flicker between shallow and deep: from there it is the open sea's colour.
     @if(WATER_REFRACTION)
-    let refracted = through * transmittance + inscatter(n) * (vec3<f32>(1.0) - transmittance)
-        + crest_glow(in, v, l);
+    let clearness = 1.0 - smoothstep(2500.0, 7000.0, range);
+    @if(WATER_REFRACTION)
+    let seen = transmittance * clearness;
+    @if(WATER_REFRACTION)
+    let refracted = through * seen + inscatter(n) * (vec3<f32>(1.0) - seen)
+        + crest_glow(in, v, l) * (1.0 - calm);
     // Foam along the shore, where the water is shallow.
     @if(WATER_REFRACTION)
-    let shore = shore_foam(in.world.xz, thickness, t) * water.scattering.w;
+    let shore = shore_foam(in.world.xz, thickness, t) * water.scattering.w * clearness;
     @if(WATER_REFRACTION)
     let foam = max(max(fold, shore), ripple_foam * water.scattering.w);
     @if(WATER_REFRACTION)
@@ -471,7 +494,7 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     @if(WATER_REFRACTION)
     let lit_foam = (sh_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * max(frame.environment.x, 0.0) + frame.ambient_color.rgb + frame.light_color.rgb * max(l.y, 0.0)) * 0.8;
     @if(WATER_REFRACTION)
-    return vec4<f32>(mix(colour, lit_foam, foam), 1.0);
+    return vec4<f32>(water_air(in, mix(colour, lit_foam, foam)), 1.0);
     // Without a copy of the scene, as opaque as the body's depth seen at this angle makes it.
     @if(!WATER_REFRACTION)
     let thickness = water.absorption.w / max(n_dot_v, 0.15);
@@ -490,7 +513,7 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     @if(!WATER_REFRACTION)
     let alpha = clamp(max(opacity, fresnel) + fold, 0.0, 1.0);
     @if(!WATER_REFRACTION)
-    return vec4<f32>(mix(colour, lit_foam, fold), alpha);
+    return vec4<f32>(water_air(in, mix(colour, lit_foam, fold)), alpha);
 }
 
 // Under the surface (water.rs, Phase 52d): a full-screen pass for the body the camera is in.

@@ -16,6 +16,12 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Added
 
+- `volumetric_clouds` takes `fly_through`: the deck is then marched against the scene, so that clouds
+  hide what is behind them, are seen from above and close round a camera inside them, and the moon
+  lights them at night. Off by default.
+- Water seen from far away or high up is calmer than its pixels can show, takes the air's haze, and no
+  longer shimmers.
+
 - A foliage layer's `impostor` takes `level`, the level of detail it is baked from: the nearest makes a
   picture with leaves in it where the last, still the default, makes a blob.
 - Foliage layers take `leaf`: sun through the leaves, shade inside the crown from the mesh's second

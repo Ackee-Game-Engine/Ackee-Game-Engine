@@ -4687,6 +4687,9 @@ pub(crate) struct RenderFrame {
     clouds: crate::clouds::Clouds,
     /// Smoke clouds ([`crate::smoke`]), marched as volumes. The Full tier's alone.
     smoke: Option<crate::smoke::Smoke>,
+    /// The cloud deck marched against the scene, for a camera that flies among the clouds: the
+    /// smoke's passes again, with targets and a history of their own.
+    flown_clouds: Option<crate::smoke::Smoke>,
     /// Timestamp queries per graph pass, where the device supports them.
     gpu_timer: Option<crate::gpu_timing::GpuTimer>,
     /// Compiled pipelines kept between runs (Vulkan, when a directory is set).
@@ -5435,6 +5438,8 @@ impl Renderer {
         let fog = (caps.tier == Tier::Full)
             .then(|| crate::fog::FogGpu::new(&device, frame_layout, &shaders.fog, cache));
         let smoke = (caps.tier == Tier::Full)
+            .then(|| crate::smoke::Smoke::new(&device, frame_layout, &shaders.smoke, cache));
+        let flown_clouds = (caps.tier == Tier::Full)
             .then(|| crate::smoke::Smoke::new(&device, frame_layout, &shaders.smoke, cache));
         let empty_fog = crate::environment::empty_3d_texture(&device, &queue);
         let fog_view = match fog.as_ref() {
@@ -6288,6 +6293,7 @@ impl Renderer {
                 post_effect_seconds: 0.0,
                 clouds,
                 smoke,
+                flown_clouds,
                 gpu_timer,
                 pipeline_cache,
                 gpu_driven: caps.gpu_driven,
@@ -8507,6 +8513,11 @@ impl RenderFrame {
         );
         self.clouds = clouds;
         self.smoke = self
+            .frame_layout_full
+            .as_ref()
+            .filter(|_| full)
+            .map(|layout| crate::smoke::Smoke::new(&self.device, layout, &shaders.smoke, cache));
+        self.flown_clouds = self
             .frame_layout_full
             .as_ref()
             .filter(|_| full)
@@ -16949,6 +16960,24 @@ impl RenderFrame {
         // those are numbers the uniforms below carry. Only where the scene has a procedural
         // sky -- a deck hangs in an atmosphere and reads the sky-view table for its ambient
         // light, and a scene with a cube-map sky has neither.
+        // As bright for its sun as the sky it hangs in is.
+        let deck_sun = match &atmosphere {
+            Some(settings) => color.map(|c| c * settings.brightness),
+            None => color,
+        };
+        // Clouds that are flown among are lit by the moon once the sun has set.
+        let to_sun = -light_transform.forward();
+        let deck_light = if deck_sun.iter().all(|c| *c <= 0.0) {
+            content
+                .extra_directional
+                .iter()
+                .find(|(_, light)| light.moon && light.intensity > 0.0)
+                .map_or((deck_sun, to_sun), |(at, light)| {
+                    (light.color.map(|c| c * light.intensity), -at.forward())
+                })
+        } else {
+            (deck_sun, to_sun)
+        };
         let cloud_march = self.clouds.prepare(
             &self.device,
             &self.queue,
@@ -16962,11 +16991,7 @@ impl RenderFrame {
                     .unwrap_or(draw_view_proj),
                 camera: camera_position,
                 sun: -light_transform.forward(),
-                // As bright for its sun as the sky it hangs in is.
-                sun_colour: match &atmosphere {
-                    Some(settings) => color.map(|c| c * settings.brightness),
-                    None => color,
-                },
+                sun_colour: deck_sun,
                 size: (self.width, self.height),
                 sky: atmosphere.is_some(),
             },
@@ -16976,6 +17001,9 @@ impl RenderFrame {
                 .set_cloud_targets(&self.device, self.clouds.targets());
         }
         let cloud_params = self.clouds.frame_params();
+        // Among the clouds the deck is marched against the scene, not painted on the sky.
+        let flown = self.clouds.flown().filter(|_| self.flown_clouds.is_some());
+        let cloud_march = cloud_march && flown.is_none();
         let [tiles_x, tiles_y, slices] = CLUSTER_DIMS.map(|d| d as f32);
         let cluster_params = [
             camera.near,
@@ -17299,13 +17327,12 @@ impl RenderFrame {
                 moon,
                 size: (self.width, self.height),
                 fog: fog_on,
-                clouds: self
-                    .clouds
-                    .active()
-                    .then(|| crate::atmosphere::CloudBackground {
+                clouds: (self.clouds.active() && flown.is_none()).then(|| {
+                    crate::atmosphere::CloudBackground {
                         params: cloud_params,
                         target: self.clouds.composited(),
-                    }),
+                    }
+                }),
                 // The stars come out as the sun goes down and are gone by the time it is
                 // properly up: a smooth step over the last few degrees of it, which is
                 // twilight said in one number.
@@ -19354,6 +19381,25 @@ impl RenderFrame {
                         .unwrap_or(draw_view_proj),
                     camera: camera_position,
                     size: (self.width, self.height),
+                    deck: None,
+                },
+            );
+        }
+        if let Some(deck) = self.flown_clouds.as_mut() {
+            deck.prepare(
+                &self.device,
+                &self.queue,
+                &[],
+                &crate::smoke::SmokeView {
+                    view_proj: draw_view_proj,
+                    previous_view_proj: self
+                        .screen_space
+                        .history
+                        .view_proj
+                        .unwrap_or(draw_view_proj),
+                    camera: camera_position,
+                    size: (self.width, self.height),
+                    deck: flown.map(|billow| (billow, deck_light.0, deck_light.1)),
                 },
             );
         }
@@ -20127,6 +20173,7 @@ impl RenderFrame {
             ref post_effects_gpu,
             ref clouds,
             ref smoke,
+            ref flown_clouds,
             ref mut gpu_timer,
             ref environment,
             ref fog,
@@ -22456,6 +22503,21 @@ impl RenderFrame {
                     frame_bind_group,
                     ctx.view(hdr),
                     ctx.view(depth),
+                );
+            });
+        }
+        // The cloud deck among which the camera flies (smoke.rs): after the water, which draws over
+        // what is under it, and before the fog's beams. Its rays stop at the scene's depth.
+        if let Some(deck) = flown_clouds.as_ref().filter(|deck| deck.active()) {
+            graph.add_pass("flown clouds", &[hdr, depth], &[hdr], move |ctx| {
+                deck.record(
+                    device,
+                    ctx.encoder,
+                    frame_bind_group,
+                    clouds.noise(),
+                    ctx.view(hdr),
+                    ctx.view(depth),
+                    smoke_size,
                 );
             });
         }

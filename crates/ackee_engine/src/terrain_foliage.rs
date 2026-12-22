@@ -433,6 +433,7 @@ pub fn feed_clouds(world: &mut World, camera: Vec3) {
                     billow: desc.billow,
                     wind_scale: desc.wind_scale,
                     shadow: desc.shadow,
+                    fly_through: desc.fly_through,
                 },
                 coverage,
                 precipitation: weather.precipitation_intensity(),

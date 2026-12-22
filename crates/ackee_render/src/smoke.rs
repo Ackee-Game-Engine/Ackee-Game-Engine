@@ -303,6 +303,12 @@ struct SmokeUniform {
     /// x: this frame's offset along a step, y: 1 when the history holds last frame's clouds,
     /// z: how much of it to keep, w: the frame counter.
     params: [f32; 4],
+    /// x: 1 to march the cloud deck instead of the smoke, y: how deep its billows are cut.
+    deck: [f32; 4],
+    /// rgb: the sun on the deck, or the moon once the sun has set.
+    deck_sun: [f32; 4],
+    /// xyz: towards it.
+    deck_from: [f32; 4],
 }
 
 /// What a frame tells the smoke about the camera.
@@ -311,6 +317,9 @@ pub(crate) struct SmokeView {
     pub previous_view_proj: Mat4,
     pub camera: Vec3,
     pub size: (u32, u32),
+    /// The cloud deck, for a camera that flies among the clouds: how deep its billows are cut,
+    /// the sun (or moon) on it, and the way to that. Marched in place of the smoke.
+    pub deck: Option<(f32, [f32; 3], Vec3)>,
 }
 
 struct Targets {
@@ -335,6 +344,8 @@ pub(crate) struct Smoke {
     targets: Option<Targets>,
     /// How many clouds this frame draws.
     count: u32,
+    /// Whether it marches the cloud deck.
+    deck: bool,
     /// Which history the frame writes.
     current: usize,
     /// Whether last frame drew clouds into the other history.
@@ -529,6 +540,7 @@ impl Smoke {
             clamp_sampler,
             targets: None,
             count: 0,
+            deck: false,
             current: 0,
             history_valid: false,
             frame: 0,
@@ -537,7 +549,7 @@ impl Smoke {
 
     /// Whether this frame draws any smoke.
     pub fn active(&self) -> bool {
-        self.count > 0 && self.targets.is_some()
+        (self.count > 0 || self.deck) && self.targets.is_some()
     }
 
     /// Picks this frame's clouds and writes what the passes read. A frame with none frees
@@ -549,13 +561,14 @@ impl Smoke {
         placed: &[PlacedSmoke],
         view: &SmokeView,
     ) {
-        let drawn_last = self.count > 0;
+        let drawn_last = self.count > 0 || self.deck;
         let clouds = match placed.is_empty() {
             true => Vec::new(),
             false => select(placed, &view.view_proj, view.camera),
         };
         self.count = clouds.len() as u32;
-        if clouds.is_empty() {
+        self.deck = view.deck.is_some();
+        if clouds.is_empty() && !self.deck {
             self.history_valid = false;
             return;
         }
@@ -571,7 +584,10 @@ impl Smoke {
         }
         self.current = 1 - self.current;
         self.frame = self.frame.wrapping_add(1);
-        queue.write_buffer(&self.clouds, 0, bytemuck::cast_slice(&clouds));
+        if !clouds.is_empty() {
+            queue.write_buffer(&self.clouds, 0, bytemuck::cast_slice(&clouds));
+        }
+        let (billow, sun, from) = view.deck.unwrap_or_default();
         let golden = 0.618_034_f32;
         let uniform = SmokeUniform {
             inverse_view_proj: view.view_proj.inverse().to_cols_array_2d(),
@@ -594,6 +610,9 @@ impl Smoke {
                 HISTORY_BLEND,
                 (self.frame % 1024) as f32,
             ],
+            deck: [f32::from(u8::from(self.deck)), billow, 0.0, 0.0],
+            deck_sun: [sun[0], sun[1], sun[2], 0.0],
+            deck_from: [from.x, from.y, from.z, 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
@@ -612,7 +631,7 @@ impl Smoke {
         depth: &wgpu::TextureView,
         size: (u32, u32),
     ) {
-        let Some(targets) = self.targets.as_ref().filter(|_| self.count > 0) else {
+        let Some(targets) = self.targets.as_ref().filter(|_| self.active()) else {
             return;
         };
         let march_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -889,6 +908,6 @@ mod tests {
     #[test]
     fn the_record_matches_the_shader() {
         assert_eq!(size_of::<SmokeGpu>(), 80);
-        assert_eq!(size_of::<SmokeUniform>(), 176);
+        assert_eq!(size_of::<SmokeUniform>(), 224);
     }
 }

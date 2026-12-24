@@ -15,6 +15,7 @@ members = [
     "crates/ackee_render",
     "crates/ackee_upscale",
     "crates/ackee_ngx",
+    "crates/ackee_streamline",
     "crates/ackee_audio_shim",
     "crates/ackee_audio_middleware",
     "crates/ackee_platform_services",
@@ -162,6 +163,7 @@ ackee_reflect = { path = "crates/ackee_reflect" }
 ackee_reflect_derive = { path = "crates/ackee_reflect_derive" }
 ackee_platform = { path = "crates/ackee_platform" }
 ackee_render = { path = "crates/ackee_render" }
+ackee_streamline = { path = "crates/ackee_streamline" }
 ackee_upscale = { path = "crates/ackee_upscale" }
 ackee_asset = { path = "crates/ackee_asset" }
 ackee_anim = { path = "crates/ackee_anim" }

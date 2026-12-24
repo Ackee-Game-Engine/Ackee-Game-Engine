@@ -233,6 +233,84 @@ pub(super) fn can_splice(enabled: bool, api: Api, shim: &Shim) -> bool {
     enabled && (api == Api::Vulkan || shim.on_list().is_some())
 }
 
+/// Whether DLSS can take these inputs as they are.
+pub(super) fn check_inputs(inputs: &UpscaleInputs<'_>) -> Result<(), UpscaleError> {
+    let render = inputs.render_size;
+    let output = inputs.output_size;
+    let colour_size = inputs.colour.size();
+    if render[0] == 0
+        || render[1] == 0
+        || render[0] > colour_size.width
+        || render[1] > colour_size.height
+        || inputs.output.size().width < output[0]
+        || inputs.output.size().height < output[1]
+    {
+        return Err(UpscaleError::Failed(format!(
+            "DLSS was given a {render:?} render rectangle in a {}x{} colour texture and a \
+             {output:?} output in a {}x{} one",
+            colour_size.width,
+            colour_size.height,
+            inputs.output.size().width,
+            inputs.output.size().height
+        )));
+    }
+
+    // The prepare pass binds these as the crate's conventions describe them; anything else
+    // would be a wgpu validation error rather than a DLSS one.
+    let sampled = [inputs.colour, inputs.depth, inputs.motion];
+    if sampled.iter().any(|texture| {
+        !texture
+            .usage()
+            .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+    }) || inputs.output.format() != wgpu::TextureFormat::Rgba16Float
+        || !inputs
+            .output
+            .usage()
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+    {
+        return Err(UpscaleError::Failed(
+            "DLSS needs sampled inputs and an Rgba16Float storage output".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Writes the frame's exposure into the 1x1 texture DLSS reads it from.
+pub(super) fn write_exposure(queue: &wgpu::Queue, texture: &wgpu::Texture, exposure: f32) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::bytes_of(&exposure.max(f32::MIN_POSITIVE)),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+/// A view of a texture's first mip level.
+pub(super) fn mip_0(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("ackee dlss"),
+        base_mip_level: 0,
+        mip_level_count: Some(1),
+        base_array_layer: 0,
+        array_layer_count: Some(1),
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        ..Default::default()
+    })
+}
+
 /// The images of one Super Resolution evaluation, as NGX is given them on each API.
 enum SrImages {
     /// Colour, depth, motion, exposure and output, as `ID3D12Resource*`.
@@ -668,78 +746,15 @@ impl Inner {
     ) -> Result<(), UpscaleError> {
         let render = inputs.render_size;
         let output = inputs.output_size;
-        let colour_size = inputs.colour.size();
-        if render[0] == 0
-            || render[1] == 0
-            || render[0] > colour_size.width
-            || render[1] > colour_size.height
-            || inputs.output.size().width < output[0]
-            || inputs.output.size().height < output[1]
-        {
-            return Err(UpscaleError::Failed(format!(
-                "DLSS was given a {render:?} render rectangle in a {}x{} colour texture and a \
-                 {output:?} output in a {}x{} one",
-                colour_size.width,
-                colour_size.height,
-                inputs.output.size().width,
-                inputs.output.size().height
-            )));
-        }
-
-        // The prepare pass binds these as the crate's conventions describe them; anything else
-        // would be a wgpu validation error rather than a DLSS one.
-        let sampled = [inputs.colour, inputs.depth, inputs.motion];
-        if sampled.iter().any(|texture| {
-            !texture
-                .usage()
-                .contains(wgpu::TextureUsages::TEXTURE_BINDING)
-        }) || inputs.output.format() != wgpu::TextureFormat::Rgba16Float
-            || !inputs
-                .output
-                .usage()
-                .contains(wgpu::TextureUsages::STORAGE_BINDING)
-        {
-            return Err(UpscaleError::Failed(
-                "DLSS needs sampled inputs and an Rgba16Float storage output".into(),
-            ));
-        }
+        check_inputs(inputs)?;
 
         let key = self.feature_key(render, output);
         let recreated = self.ensure_feature(queue, key)?;
         let feature = self.feature.as_ref().map(|feature| feature.handle);
         let feature = feature.expect("ensure_feature leaves a feature");
 
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.exposure,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::bytes_of(&inputs.exposure.max(f32::MIN_POSITIVE)),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4),
-                rows_per_image: Some(1),
-            },
-            wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        let view = |texture: &wgpu::Texture| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("ackee dlss"),
-                base_mip_level: 0,
-                mip_level_count: Some(1),
-                base_array_layer: 0,
-                array_layer_count: Some(1),
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                ..Default::default()
-            })
-        };
+        write_exposure(queue, &self.exposure, inputs.exposure);
+        let view = mip_0;
         let views = [
             view(inputs.colour),
             view(inputs.depth),

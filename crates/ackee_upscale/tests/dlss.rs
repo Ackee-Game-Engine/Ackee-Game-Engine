@@ -16,6 +16,10 @@
 //! The conventions are checked too: handing DLSS the jitter with either axis flipped, or the
 //! motion reversed, scores worse than the conversion `dlss.rs` documents.
 //!
+//! `ACKEE_DLSS_RUNTIME=streamline` runs the same tests with the instance and device made through
+//! NVIDIA Streamline (Phase 117a) in place of the NGX shim. Streamline is started once in a
+//! process, for one graphics API, so that run needs a process a test (cargo-nextest).
+//!
 //! 28e: DLSS spliced into the caller's commands ([`Upscaler::record_into`], NGX's evaluation in
 //! an encoder of its own between the frame's) draws byte for byte what the older submitting
 //! path draws (`ACKEE_DLSS_SPLICE=off`), and submits nothing of the frame early.
@@ -97,7 +101,55 @@ fn dlss_says_why_it_is_unavailable() {
 // ---------------------------------------------------------------------------------------------
 // Devices.
 
+/// Whether this run is of DLSS on Streamline rather than on the NGX shim.
+fn on_streamline() -> bool {
+    std::env::var("ACKEE_DLSS_RUNTIME").is_ok_and(|value| value == "streamline")
+}
+
+/// A device of `backends` that Streamline serves.
+#[cfg(windows)]
+fn streamline_gpu(backends: wgpu::Backends) -> Option<Gpu> {
+    use ackee_streamline::Feature;
+    use ackee_upscale::dlss::streamline;
+    let instance = match streamline::create_instance(
+        &wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        },
+        &[Feature::SuperResolution],
+    ) {
+        Ok(instance) => instance,
+        Err(why) => return skip(why),
+    };
+    let Some(adapter) = nvidia_adapter(&instance, backends) else {
+        return skip("no NVIDIA adapter through Streamline");
+    };
+    if let Err(why) = streamline::supported(&adapter, Feature::SuperResolution) {
+        return skip(why);
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor()))
+        .expect("a device through Streamline");
+    let session = streamline::adopt(&device);
+    assert!(session.is_some(), "Streamline takes the device");
+    let dlss = Dlss::new(&device, &queue).expect("DLSS on Streamline");
+    assert_eq!(dlss.runtime(), "streamline");
+    Some(Gpu {
+        _streamline: session,
+        device,
+        queue,
+        info: adapter.get_info(),
+    })
+}
+
+#[cfg(not(windows))]
+fn streamline_gpu(_: wgpu::Backends) -> Option<Gpu> {
+    skip("Streamline is for Windows only")
+}
+
 struct Gpu {
+    /// Streamline stops before the device goes.
+    #[cfg(windows)]
+    _streamline: Option<dlss::streamline::Session>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     info: wgpu::AdapterInfo,
@@ -140,6 +192,9 @@ fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
 }
 
 fn d3d12_gpu() -> Option<Gpu> {
+    if on_streamline() {
+        return streamline_gpu(wgpu::Backends::DX12);
+    }
     if let Err(why) = shim_ready() {
         return skip(why);
     }
@@ -153,6 +208,8 @@ fn d3d12_gpu() -> Option<Gpu> {
     let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor()))
         .expect("a D3D12 device on the NVIDIA adapter");
     Some(Gpu {
+        #[cfg(windows)]
+        _streamline: None,
         device,
         queue,
         info: adapter.get_info(),
@@ -160,6 +217,9 @@ fn d3d12_gpu() -> Option<Gpu> {
 }
 
 fn vulkan_gpu() -> Option<Gpu> {
+    if on_streamline() {
+        return streamline_gpu(wgpu::Backends::VULKAN);
+    }
     if let Err(why) = shim_ready() {
         return skip(why);
     }
@@ -181,6 +241,8 @@ fn vulkan_gpu() -> Option<Gpu> {
     let (device, queue) = dlss::request_vulkan_device(&adapter, &device_descriptor())
         .expect("a Vulkan device with NGX's extensions");
     Some(Gpu {
+        #[cfg(windows)]
+        _streamline: None,
         device,
         queue,
         info: adapter.get_info(),
@@ -854,13 +916,8 @@ fn dlss_and_dlaa_beat_bilinear_on_d3d12() {
     every_mode(&gpu);
 }
 
-#[test]
-fn dlss_and_dlaa_beat_bilinear_on_vulkan() {
-    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(gpu) = vulkan_gpu() else { return };
-    eprintln!("Vulkan on {}", gpu.info.name);
-
-    // A device wgpu made on its own lacks NGX's extensions, and DLSS says so.
+/// A device wgpu made on its own lacks NGX's extensions, and DLSS says so.
+fn a_plain_vulkan_device_says_what_it_lacks() {
     let plain = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -876,6 +933,17 @@ fn dlss_and_dlaa_beat_bilinear_on_vulkan() {
         Ok(_) => eprintln!("wgpu already enables every extension NGX asks for"),
     }
     drop((device, queue));
+}
+
+#[test]
+fn dlss_and_dlaa_beat_bilinear_on_vulkan() {
+    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(gpu) = vulkan_gpu() else { return };
+    eprintln!("Vulkan on {}", gpu.info.name);
+
+    if !on_streamline() {
+        a_plain_vulkan_device_says_what_it_lacks();
+    }
 
     compare(&gpu, Quality::Quality, [1280, 720]);
     compare(&gpu, Quality::Native, OUTPUT);
@@ -907,7 +975,13 @@ fn splicing_matches_submitting(gpu: &Gpu) {
         };
         let frames = 0..12;
         let mut submitting = make(false);
-        assert!(submitting.submits(), "ACKEE_DLSS_SPLICE=off submits");
+        // Streamline has only the one way of recording; what submits there is a caller with
+        // only an encoder to give (`Upscaler::record`).
+        assert_eq!(
+            submitting.submits(),
+            !on_streamline(),
+            "ACKEE_DLSS_SPLICE=off submits"
+        );
         let (before, _) = run_with(
             gpu,
             &scene,
@@ -915,7 +989,7 @@ fn splicing_matches_submitting(gpu: &Gpu) {
             render,
             AS_DOCUMENTED,
             frames.clone(),
-            true,
+            !on_streamline(),
         );
         drop(submitting);
         let mut again = make(false);

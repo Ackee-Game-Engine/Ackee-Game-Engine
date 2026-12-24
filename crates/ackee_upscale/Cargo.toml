@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 ackee_core.workspace = true
+ackee_streamline.workspace = true
 bytemuck.workspace = true
 tracing.workspace = true
 wgpu.workspace = true

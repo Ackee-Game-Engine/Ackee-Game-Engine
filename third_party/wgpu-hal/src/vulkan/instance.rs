@@ -571,8 +571,6 @@ impl super::Instance {
         desc: &crate::InstanceDescriptor<'_>,
         callback: Option<Box<super::CreateInstanceCallback>>,
     ) -> Result<Self, crate::InstanceError> {
-        profiling::scope!("Init Vulkan Backend");
-
         let entry = unsafe {
             profiling::scope!("Load vk library");
             // ohos support is already fixed on ash main, but it's unclear when
@@ -586,6 +584,24 @@ impl super::Instance {
         .map_err(|err| {
             crate::InstanceError::with_source(String::from("missing Vulkan entry points"), err)
         })?;
+        unsafe { Self::init_with_entry(entry, desc, callback) }
+    }
+
+    /// Ackee: `Instance::init_with_callback` through entry points the caller loaded, for a
+    /// library that stands in for the Vulkan loader (NVIDIA Streamline's interposer). Everything
+    /// the instance, its devices and their swapchains call is looked up through it. See
+    /// third_party/PATCHES.md.
+    ///
+    /// # Safety:
+    /// Same as `init_with_callback` but additionally
+    /// - `entry`'s functions must behave as the Vulkan loader's do.
+    pub unsafe fn init_with_entry(
+        entry: ash::Entry,
+        desc: &crate::InstanceDescriptor<'_>,
+        callback: Option<Box<super::CreateInstanceCallback>>,
+    ) -> Result<Self, crate::InstanceError> {
+        profiling::scope!("Init Vulkan Backend");
+
         let version = {
             profiling::scope!("vkEnumerateInstanceVersion");
             unsafe { entry.try_enumerate_instance_version() }

@@ -905,6 +905,7 @@ impl super::Adapter {
                 memory_budget_thresholds,
                 compiler_container,
                 options: backend_options,
+                interposer: None,
             },
             info,
             features,
@@ -1087,8 +1088,17 @@ impl crate::Adapter for super::Adapter {
     ) -> Result<crate::OpenDevice<super::Api>, crate::DeviceError> {
         let queue: Direct3D12::ID3D12CommandQueue = {
             profiling::scope!("ID3D12Device::CreateCommandQueue");
+            // Ackee: the interposer hears of the device, and the queue is made through its proxy
+            // of it. Everything else uses the device itself.
+            let device = match &self.interposer {
+                Some(interposer) => {
+                    unsafe { (interposer.device_opened)(self.device.as_raw()) };
+                    interposer.upgrade(self.device.clone())
+                }
+                None => self.device.clone(),
+            };
             unsafe {
-                self.device
+                device
                     .CreateCommandQueue(&Direct3D12::D3D12_COMMAND_QUEUE_DESC {
                         Type: Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT,
                         Priority: Direct3D12::D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,

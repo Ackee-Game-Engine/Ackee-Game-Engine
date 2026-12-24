@@ -907,6 +907,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_streamline"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "ackee_synth"
 version = "0.1.0"
 dependencies = [
@@ -971,6 +980,7 @@ name = "ackee_upscale"
 version = "0.1.0"
 dependencies = [
  "ackee_core",
+ "ackee_streamline",
  "ash",
  "bytemuck",
  "libloading",

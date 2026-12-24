@@ -123,6 +123,7 @@ impl crate::Instance for super::Instance {
             compiler_container: Arc::new(compiler_container),
             options: desc.backend_options.dx12.clone(),
             telemetry: desc.telemetry,
+            interposer: None,
         })
     }
 
@@ -155,6 +156,7 @@ impl crate::Instance for super::Instance {
                     swap_chain: RwLock::new(None),
                     options: self.options.clone(),
                     hdr_source: Some(auxil::dxgi::hdr::DxgiHdrSource::new(handle)),
+                    interposer: self.interposer,
                 })
             }
             _ => Err(crate::InstanceError::new(format!(
@@ -183,6 +185,11 @@ impl crate::Instance for super::Instance {
                     self.options.clone(),
                     self.telemetry,
                 )
+            })
+            // Ackee: see `Interposer`.
+            .map(|mut exposed| {
+                exposed.adapter.interposer = self.interposer;
+                exposed
             })
             .collect()
     }

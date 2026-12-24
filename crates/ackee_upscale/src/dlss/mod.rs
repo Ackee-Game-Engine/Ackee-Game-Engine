@@ -115,6 +115,10 @@ mod rr_native;
 #[cfg(windows)]
 mod shim;
 #[cfg(windows)]
+mod sl_native;
+#[cfg(windows)]
+pub mod streamline;
+#[cfg(windows)]
 mod vulkan;
 
 use crate::{Quality, UpscaleError, UpscaleInputs, Upscaler};
@@ -247,9 +251,27 @@ fn not_windows() -> UpscaleError {
 /// DLSS Super Resolution (and DLAA at 1:1) as an [`Upscaler`]. See the module documentation.
 pub struct Dlss {
     #[cfg(windows)]
-    inner: native::Inner,
+    inner: Runtime,
     #[cfg(not(windows))]
     inner: std::convert::Infallible,
+}
+
+/// What runs DLSS: Streamline, or the NGX shim where Streamline does not serve the device.
+#[cfg(windows)]
+enum Runtime {
+    Streamline(Box<sl_native::Inner>),
+    Ngx(Box<native::Inner>),
+}
+
+/// Reads or calls the same member of whichever runtime there is.
+#[cfg(windows)]
+macro_rules! runtime {
+    ($inner:expr, $name:ident => $body:expr) => {
+        match $inner {
+            Runtime::Streamline($name) => $body,
+            Runtime::Ngx($name) => $body,
+        }
+    };
 }
 
 impl std::fmt::Debug for Dlss {
@@ -264,6 +286,13 @@ impl Dlss {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, UpscaleError> {
         #[cfg(windows)]
         {
+            if let Some(streamline) = streamline::serving(device) {
+                return Ok(Self {
+                    inner: Runtime::Streamline(Box::new(sl_native::Inner::new(
+                        streamline, device,
+                    )?)),
+                });
+            }
             Self::new_with_shim_from(device, queue, &shim::search_directories())
         }
         #[cfg(not(windows))]
@@ -298,15 +327,30 @@ impl Dlss {
     ) -> Result<Self, UpscaleError> {
         let shim = shim::load(directories)?;
         Ok(Self {
-            inner: native::Inner::new(shim, device, queue)?,
+            inner: Runtime::Ngx(Box::new(native::Inner::new(shim, device, queue)?)),
         })
     }
 
-    /// The backend NGX runs on: [`wgpu::Backend::Dx12`] or [`wgpu::Backend::Vulkan`].
+    /// What runs DLSS here: `"streamline"` or `"ngx"`.
+    pub fn runtime(&self) -> &'static str {
+        #[cfg(windows)]
+        {
+            match self.inner {
+                Runtime::Streamline(_) => "streamline",
+                Runtime::Ngx(_) => "ngx",
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            match self.inner {}
+        }
+    }
+
+    /// The backend DLSS runs on: [`wgpu::Backend::Dx12`] or [`wgpu::Backend::Vulkan`].
     pub fn backend(&self) -> wgpu::Backend {
         #[cfg(windows)]
         {
-            self.inner.backend()
+            runtime!(&self.inner, inner => inner.backend())
         }
         #[cfg(not(windows))]
         {
@@ -319,7 +363,7 @@ impl Dlss {
     pub fn quality(&self) -> Quality {
         #[cfg(windows)]
         {
-            self.inner.quality
+            runtime!(&self.inner, inner => inner.quality)
         }
         #[cfg(not(windows))]
         {
@@ -331,7 +375,7 @@ impl Dlss {
     pub fn set_quality(&mut self, quality: Quality) {
         #[cfg(windows)]
         {
-            self.inner.quality = quality;
+            runtime!(&mut self.inner, inner => inner.quality = quality);
         }
         #[cfg(not(windows))]
         {
@@ -344,7 +388,7 @@ impl Dlss {
     pub fn model(&self) -> DlssModel {
         #[cfg(windows)]
         {
-            self.inner.model
+            runtime!(&self.inner, inner => inner.model)
         }
         #[cfg(not(windows))]
         {
@@ -357,7 +401,7 @@ impl Dlss {
     pub fn set_model(&mut self, model: DlssModel) {
         #[cfg(windows)]
         {
-            self.inner.model = model;
+            runtime!(&mut self.inner, inner => inner.model = model);
         }
         #[cfg(not(windows))]
         {
@@ -375,7 +419,7 @@ impl Dlss {
     pub fn active_model(&self) -> Option<DlssModel> {
         #[cfg(windows)]
         {
-            self.inner.active().map(|(model, _)| model)
+            runtime!(&self.inner, inner => inner.active()).map(|(model, _)| model)
         }
         #[cfg(not(windows))]
         {
@@ -388,7 +432,7 @@ impl Dlss {
     pub fn active_preset(&self) -> Option<u32> {
         #[cfg(windows)]
         {
-            self.inner.active().map(|(_, preset)| preset)
+            runtime!(&self.inner, inner => inner.active()).map(|(_, preset)| preset)
         }
         #[cfg(not(windows))]
         {
@@ -402,7 +446,7 @@ impl Dlss {
     pub fn vram_bytes(&self) -> Option<u64> {
         #[cfg(windows)]
         {
-            self.inner.vram_bytes()
+            runtime!(&self.inner, inner => inner.vram_bytes())
         }
         #[cfg(not(windows))]
         {
@@ -415,7 +459,7 @@ impl Dlss {
     pub fn optimal_render_size(&self, output: [u32; 2], quality: Quality) -> Option<[u32; 2]> {
         #[cfg(windows)]
         {
-            self.inner.optimal_render_size(output, quality)
+            runtime!(&self.inner, inner => inner.optimal_render_size(output, quality))
         }
         #[cfg(not(windows))]
         {
@@ -440,7 +484,7 @@ impl Dlss {
                 Quality::Native => Quality::default(),
                 other => other,
             };
-            self.inner.render_size_range(output, quality)
+            runtime!(&self.inner, inner => inner.render_size_range(output, quality))
         }
         #[cfg(not(windows))]
         {
@@ -472,7 +516,7 @@ impl Upscaler for Dlss {
                 queue,
                 encoder,
             };
-            self.inner.record(device, queue, &mut frame, inputs)
+            runtime!(&mut self.inner, inner => inner.record(device, queue, &mut frame, inputs))
         }
         #[cfg(not(windows))]
         {
@@ -490,7 +534,7 @@ impl Upscaler for Dlss {
     ) -> Result<(), UpscaleError> {
         #[cfg(windows)]
         {
-            self.inner.record(device, queue, frame, inputs)
+            runtime!(&mut self.inner, inner => inner.record(device, queue, frame, inputs))
         }
         #[cfg(not(windows))]
         {
@@ -502,7 +546,10 @@ impl Upscaler for Dlss {
     fn submits(&self) -> bool {
         #[cfg(windows)]
         {
-            !self.inner.splices()
+            match &self.inner {
+                Runtime::Streamline(_) => false,
+                Runtime::Ngx(ngx) => !ngx.splices(),
+            }
         }
         #[cfg(not(windows))]
         {

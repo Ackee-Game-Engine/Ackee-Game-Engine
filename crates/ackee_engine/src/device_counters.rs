@@ -33,7 +33,7 @@ pub(crate) struct DeviceCounters {
     told: bool,
 }
 
-/// One sample's counters, by name: what [`DeviceCounters::tick`] files.
+/// One sample's counters, by name: what `DeviceCounters::tick` files.
 pub fn counters(
     power: Option<PowerState>,
     memory: Option<MemoryState>,

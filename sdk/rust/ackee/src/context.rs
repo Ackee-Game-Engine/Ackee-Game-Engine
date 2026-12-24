@@ -414,7 +414,7 @@ impl<'a> Context<'a> {
     /// shutter where the scene has none, a full shutter at most): 1 is the blur as set up.
     ///
     /// `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
-    /// port, and DLSS runs where it can (an NVIDIA GPU, the `ackee_ngx` shim beside the
+    /// port, and DLSS runs where it can (an NVIDIA RTX GPU, NVIDIA Streamline beside the
     /// executable, and only in the windowed player) and falls back to FSR 3 elsewhere. Below the
     /// Full tier both draw at the quality mode's scale with TAA and upscale with FSR 1.
     /// `upscaler_quality` is 0 Native (DLAA), 1 Quality (1.5x per axis), 2 Balanced (1.7x),

@@ -3,7 +3,7 @@
 //!
 //! The reasons are the ones the app's Info.plist carries, which `ackee package --target ios`
 //! wrote from `[permissions]`: iOS ends an app that asks without one. The player's answer
-//! comes on a queue of the system's and waits for [`answers`], which the runner hands to
+//! comes on a queue of the system's and waits for `answers`, which the runner hands to
 //! [`Permissions`](crate::permissions::Permissions) at the next frame.
 
 use crate::permissions::{Permission, PermissionState};

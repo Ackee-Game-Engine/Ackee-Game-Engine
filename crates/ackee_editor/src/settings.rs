@@ -1154,7 +1154,9 @@ fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscal
     } else {
         dlss_needs_files = !files.is_ready();
         match files.is_ready() {
-            false => Err("NVIDIA's Streamline and DLSS libraries are not beside the player".to_owned()),
+            false => {
+                Err("NVIDIA's Streamline and DLSS libraries are not beside the player".to_owned())
+            }
             true => Ok(format!(
                 "{} on {:?}, with NVIDIA's libraries for {}; the driver is asked when the \
                  player starts it",
@@ -1186,7 +1188,9 @@ fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscal
             && files.has(Feature::Reflex)
             && Generation::of(info) >= Some(Generation::Rtx40);
         Ok(match nvidia {
-            true => "DLSS Frame Generation while DLSS draws the frame, FSR 3's otherwise".to_owned(),
+            true => {
+                "DLSS Frame Generation while DLSS draws the frame, FSR 3's otherwise".to_owned()
+            }
             false => "FSR 3's, which runs on any Full-tier GPU".to_owned(),
         })
     };

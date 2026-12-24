@@ -64,8 +64,8 @@ mod windowed {
     use std::sync::{Arc, Mutex};
 
     use ackee_engine::App;
-    use ackee_engine::core::math::Vec3;
     use ackee_engine::core::Time;
+    use ackee_engine::core::math::Vec3;
     use ackee_engine::ecs::World;
     use ackee_engine::platform::{FrameGeneration, WindowConfig};
     use ackee_engine::render::{

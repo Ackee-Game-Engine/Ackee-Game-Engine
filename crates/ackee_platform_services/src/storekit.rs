@@ -2,9 +2,9 @@
 //!
 //! StoreKit 2 is Swift's, and no store's SDK is the engine's. `ackee package --target ios`
 //! writes `AckeeStore.swift` into the Xcode project of a game that sells (`[ios] purchases`),
-//! and the app registers it here before the game starts ([`platform::ackee_ios_register_store`]).
-//! The game calls it through [`StoreKit`]; what the App Store says comes back on a queue of the
-//! system's through [`platform::ackee_ios_store_event`] and waits for the game to ask.
+//! and the app registers it here before the game starts (`platform::ackee_ios_register_store`).
+//! The game calls it through `StoreKit`; what the App Store says comes back on a queue of the
+//! system's through `platform::ackee_ios_store_event` and waits for the game to ask.
 
 use crate::purchases::{
     Product, ProductKind, PurchaseEvent, PurchaseOutcome, StoreEvent, StoreEventKind,

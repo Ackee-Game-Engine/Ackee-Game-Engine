@@ -1,10 +1,10 @@
 //! The iPhone's and iPad's own motion, haptics, orientation and lifecycle (Phases 100A16 and
-//! 100A17): what fills [`Device`] on iOS.
+//! 100A17): what fills `Device` on iOS.
 //!
 //! - **Motion:** Core Motion's accelerometer (in g, gravity included) and gyroscope (radians a
 //!   second), in the device's own axes: x to the right of the screen held upright, y to its
 //!   top, z out of it. A device without one leaves it `None`.
-//! - **Haptics:** UIKit's feedback generators play [`HapticKind`]: the impacts at the game's
+//! - **Haptics:** UIKit's feedback generators play `HapticKind`: the impacts at the game's
 //!   intensity, the notifications and the selection tick. Core Haptics says whether the device
 //!   can play them at all; no iPad can, so on an iPad the game is told there are none.
 //! - **Orientation:** which way up the window's scene is turned, and the game's lock asked of

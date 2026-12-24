@@ -14,7 +14,7 @@
 //! camera culled (rooms, the GPU's per-camera choice of terrain and foliage detail and its
 //! occlusion) is right for it, and a fragment in the lens finds its light cluster, its fog
 //! froxel and its haze by where the camera sees it rather than by its own pixel
-//! ([`ScopeFrame`]). Nothing is drawn while no scope is asked for, and the frame is then what it
+//! (`ScopeFrame`). Nothing is drawn while no scope is asked for, and the frame is then what it
 //! was. The Full tier.
 
 use std::borrow::Cow;

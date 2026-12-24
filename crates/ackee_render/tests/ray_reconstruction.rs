@@ -632,17 +632,23 @@ fn nothing_is_made_until_a_frame_uses_it() {
 
 // ----- Cost --------------------------------------------------------------------------------------
 
-/// The GPU time of the passes Ray Reconstruction changes, at 1920 x 1080 output, Quality: the
+/// The GPU time of the passes Ray Reconstruction changes, at three outputs, Quality: the
 /// trace, the engine's denoiser (inside the trace's pass), the pre-pass, the guides and the
 /// upscale, for Super Resolution and for Ray Reconstruction. A measurement rather than a check:
-/// `cargo test -p ackee_render --test ray_reconstruction -- --ignored --nocapture cost`.
+/// `cargo test --release -p ackee_render --test ray_reconstruction -- --ignored --nocapture cost`,
+/// with `WGPU_BACKEND=dx12` for D3D12 (NVIDIA Streamline runs for one of them in a process).
 #[test]
 #[ignore = "a measurement; run it on a quiet GPU with --ignored --nocapture"]
-fn ray_reconstruction_cost_at_1080p() {
+fn ray_reconstruction_cost() {
     let _gpu = gpu();
-    for (backends, name) in [(Backends::VULKAN, "Vulkan"), (Backends::DX12, "Dx12")] {
+    let (backends, name) = match std::env::var("WGPU_BACKEND").as_deref() {
+        Ok("dx12") => (Backends::DX12, "Dx12"),
+        _ => (Backends::VULKAN, "Vulkan"),
+    };
+    for (width, height) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
         let instance = Renderer::create_instance_on(backends);
-        let Ok(mut renderer) = pollster::block_on(Renderer::offscreen(&instance, None, 1920, 1080))
+        let Ok(mut renderer) =
+            pollster::block_on(Renderer::offscreen(&instance, None, width, height))
         else {
             eprintln!("no {name} adapter");
             continue;
@@ -690,7 +696,7 @@ fn ray_reconstruction_cost_at_1080p() {
                 "SR + denoiser"
             };
             eprintln!(
-                "{name} {label} at {:?} -> 1920x1080: {} = {:.3} ms",
+                "{name} {label} at {:?} -> {width}x{height}: {} = {:.3} ms",
                 renderer.render_size(),
                 passes
                     .iter()

@@ -123,7 +123,8 @@ unsafe fn device_opened(device: *mut c_void) {
     if let Some(streamline) = Streamline::current() {
         // SAFETY: the caller's promise.
         if let Err(error) = unsafe { streamline.set_d3d12_device(device) } {
-            tracing::warn!(%error, "Streamline did not take the D3D12 device");
+            tracing::warn!(%error, "Streamline did not take the D3D12 device; going on without it");
+            streamline.give_up(format!("Streamline did not take the D3D12 device: {error}"));
         }
     }
 }

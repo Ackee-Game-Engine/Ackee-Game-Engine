@@ -470,7 +470,7 @@ mod tests {
     /// A game whose frames wait `chain` in all between being read and being drawn: each has to
     /// spare what the hold leaves of that.
     fn settle(start: &mut FrameStart, frames: usize, chain: impl Fn(usize) -> f64) -> Vec<f64> {
-        let mut hold = 0.0_f64;
+        let mut hold = start.hold.as_secs_f64() * 1000.0;
         (0..frames)
             .map(|frame| {
                 let slack = (chain(frame) - hold).max(0.0);
@@ -494,17 +494,10 @@ mod tests {
             "never past the margin"
         );
         // The frames get quicker: the first late one shortens the hold, and it settles again.
-        let holds = settle(&mut start, 1, |_| 10.0);
+        let holds = settle(&mut start, 60, |_| 10.0);
         assert!(holds[0] < last, "a late frame shortens it at once");
-        let mut start = FrameStart {
-            hold: ms(30.0),
-            ..Default::default()
-        };
-        let mut held = 30.0_f64;
-        for _ in 0..60 {
-            held = start.next(Some(ms((10.0 - held).max(0.0)))).as_secs_f64() * 1000.0;
-        }
-        assert!((6.0..=10.0).contains(&held), "{held} ms of the 10 are held");
+        let last = *holds.last().unwrap();
+        assert!((6.0..=10.0).contains(&last), "{last} ms of the 10 are held");
     }
 
     #[test]

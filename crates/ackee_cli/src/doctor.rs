@@ -761,6 +761,7 @@ mod tests {
         let sdk = |complete| Sdk {
             root: PathBuf::from("D:/Ada's SDKs/streamline"),
             complete,
+            version: [2, 14, 16],
         };
         let debug = Path::new("target/debug");
 

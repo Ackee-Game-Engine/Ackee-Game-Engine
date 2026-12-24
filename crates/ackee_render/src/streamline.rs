@@ -139,10 +139,12 @@ pub(crate) fn probe(
     if Streamline::current().is_some() {
         return dlss::supported(adapter, feature);
     }
-    let why = WHY_NOT
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+    let why = Streamline::given_up().or_else(|| {
+        WHY_NOT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    });
     Err(ackee_upscale::UpscaleError::Unavailable(
         why.unwrap_or_else(|| "NVIDIA Streamline was not asked for (r.streamline)".to_owned()),
     ))

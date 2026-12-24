@@ -645,6 +645,44 @@ fn dlss_repeats_its_frames_on_d3d12() {
     dlss_repeats_its_frames(ackee_render::wgpu::Backends::DX12, "Dx12");
 }
 
+/// A renderer on the other graphics API after one is gone, as where the window's first backend
+/// does not come up. NVIDIA Streamline runs for one API in a process, so from there on DLSS's
+/// frames are drawn with FSR, on either, and the reason is told.
+#[test]
+fn a_renderer_on_the_other_backend_draws_without_streamline() {
+    use ackee_render::wgpu::Backends;
+    if !cfg!(windows) {
+        return;
+    }
+    let _gpu = one_at_a_time();
+    let _dlss = DlssAllowed::new();
+    let first_frames = |renderer: &mut Renderer| {
+        let world = edge_scene(renderer);
+        set(renderer, |s| s.anti_aliasing = AntiAliasing::Dlss);
+        for _ in 0..4 {
+            render(renderer, &world);
+        }
+        renderer.active_upscaler()
+    };
+    let Some((instance, mut renderer)) = dlss_renderer(Backends::VULKAN) else {
+        return;
+    };
+    assert_eq!(first_frames(&mut renderer), Some("dlss"));
+    drop((renderer, instance));
+    for backends in [Backends::DX12, Backends::VULKAN] {
+        let instance = Renderer::create_instance_on(backends);
+        let made = Renderer::offscreen(&instance, None, DLSS_OUTPUT.0, DLSS_OUTPUT.1);
+        let mut renderer = pollster::block_on(made).expect("a renderer without Streamline");
+        let (adapter, device) = (renderer.adapter(), renderer.device());
+        let why = RenderCaps::why_no_dlss(adapter, device, renderer.caps().tier);
+        assert!(
+            why.is_some_and(|why| why.contains("Vulkan")),
+            "{backends:?}"
+        );
+        assert_ne!(first_frames(&mut renderer), Some("dlss"), "{backends:?}");
+    }
+}
+
 /// Where NVIDIA Streamline cannot be used the renderer is made all the same, draws DLSS's frames
 /// with FSR, and says why: no files, or files that are not NVIDIA's.
 #[test]

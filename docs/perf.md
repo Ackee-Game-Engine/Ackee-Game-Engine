@@ -1916,6 +1916,9 @@ and DLSS Quality at 4K), and a frame that does not (DLAA at 4K, 63.7) comes up t
 
 ### The DLSS model: Transformer and CNN
 
+*(Taken through the NGX shim, before Phase 117. `transformer` was then what each mode's default is
+now; [NVIDIA Streamline](#nvidia-streamline-phase-117-adr-0149) has the newer figures.)*
+
 `dlss_model` chooses the network DLSS Super Resolution runs (the book's upscaling chapter):
 Transformer asks NGX for presets K (DLAA, Quality, Balanced), M (Performance) and L (Ultra
 Performance), which are NGX's own defaults in DLSS 310.9; CNN asks for E, and F at DLAA and Ultra
@@ -5450,7 +5453,8 @@ with the mode off (16.74 ms) and on (16.46 ms). What the rows show is the two li
 agreeing: off, the engine's limiter holds 60.0; on, the driver's sleep holds 60.0 with the
 engine's standing aside. On + boost came out at 59.2.
 
-**With frames generated, Reflex changes nothing that can be measured.** The rendered rate is
+**With frames generated, Reflex changes nothing that can be measured** (it does since Phase 117: see
+[NVIDIA Streamline](#nvidia-streamline-phase-117-adr-0149)). The rendered rate is
 about 52 frames a second in every row, and it is the engine's own pacing of the two presents
 that sets it, not a queue in front of the GPU: the GPU's share of a frame is 10 ms of 19. So
 the driver finds nothing to shorten. The latency there is the engine's own doing: a frame's draw starts a frame after its simulation ended (19.8 ms into the
@@ -5525,6 +5529,140 @@ off, 80.7 frames a second (12.39 ms), 24.65 ms and 47.36 ms; on, 79.0 (12.66 ms)
   from a run that showed none of it. The lost devices were not reproduced with their
   cause printed; the likeliest is wgpu-hal's swapchain acquire, which waits one second for an
   image and takes that wait running out for an unexpected driver error.
+
+## NVIDIA Streamline (Phase 117, ADR 0149)
+
+What moving DLSS and Reflex from the engine's NGX shim to NVIDIA Streamline costs and gives, taken
+2026-12-24 on the RTX 4070 with the release player: Streamline 2.14.16 and DLSS 310.9.16 on both
+sides, so only the way in differs. The villa, cooked, in a focused window with no V-Sync (Mailbox),
+the render thread on, 400 to 600 frames a run timed after the first tenth. "4K" is 3840×2160 and
+"1440p" 2561×1440 (`--window-size` 2560x1440 and 1707x960 on a display at 150 %).
+
+```bash
+STREAMLINE_SDK=<sdk> pwsh scripts/fetch-dlss.ps1 -Destination target/release
+cargo build --release -p ackee_cli -p ackee_player -p villa_rust
+target/release/ackee cook samples/villa_rust
+ACKEE_GRAPHICS=anti_aliasing=4,upscaler_quality=1 target/release/ackee_player \
+    --module target/release/villa_rust.dll --pack samples/villa_rust/dist/villa_rust.ackpak \
+    --scene level.ron --input input.ron --mute --no-hot-reload --window-size 2560x1440 \
+    --frames 400 --no-vsync --no-frame-generation --low-latency off
+# anti_aliasing=3 for FSR; ACKEE_STREAMLINE=off without it; WGPU_BACKEND=dx12 for D3D12;
+# --frame-generation and --low-latency on for the latency runs.
+```
+
+**The window has to be in front.** NVIDIA generates nothing for a window without the keyboard focus,
+and Windows does not give it to a windowed program that a script starts. The release player was
+run from a copy marked as a console program, as the debug one is.
+
+### The interposer with every feature off
+
+FSR Quality drawing, no frame generation, no low latency mode: Streamline is there and has nothing
+to do.
+
+| API | Output | Without it | With it | Difference | 1% lows, without and with |
+|---|---|---|---|---|---|
+| Vulkan | 4K | 11.85 ms (84.4 fps) | 12.31 ms (81.2 fps) | +0.46 ms | 12.55 ms (79.7 fps), 13.77 ms (72.6 fps) |
+| Vulkan | 1440p | 6.44 ms (155.4 fps) | 6.81 ms (146.9 fps) | +0.37 ms | 7.41 ms (134.9 fps), 8.27 ms (121.0 fps) |
+| D3D12 | 4K | 12.59 ms (79.4 fps) | 12.56 ms (79.6 fps) | none | 13.30 ms (75.2 fps), 13.41 ms (74.6 fps) |
+
+**On Vulkan it costs about 0.4 ms a frame, whatever the size**, and holds about one more frame in
+front of the GPU while no low latency mode is on: the driver's figure from the simulation's start to
+the GPU's end is 59 ms with it at 4K and 45 ms without. It is the interposer's and not a plugin's:
+with Super Resolution's plugin alone, or Reflex's alone, the frame takes the same (12.28 ms and
+12.46 ms). Nor is it the window's plain image format, which was tried without. **On D3D12 there is
+nothing to measure**, since only the queue and the swapchain go through it.
+
+A game with it starts about three seconds later: NVIDIA's libraries spend them asking what the GPU
+can do, most of it in two calls (optical flow, 1.0 s; Super Resolution's requirements, 1.2 s).
+
+### DLSS Super Resolution, against the shim
+
+DLSS Quality (preset K).
+
+| API | Output | NGX shim | Streamline | Difference | 1% lows, shim and Streamline |
+|---|---|---|---|---|---|
+| Vulkan | 4K | 11.87 ms (84.2 fps) | 12.36 ms (80.9 fps) | +0.49 ms | 12.78 ms (78.3 fps), 14.30 ms (69.9 fps) |
+| Vulkan | 1440p | 6.55 ms (152.8 fps) | 6.91 ms (144.8 fps) | +0.36 ms | 7.68 ms (130.2 fps), 8.22 ms (121.7 fps) |
+| D3D12 | 4K | 12.32 ms (81.2 fps) | 12.52 ms (79.9 fps) | +0.20 ms | 13.39 ms (74.7 fps), 13.51 ms (74.0 fps) |
+
+The difference on Vulkan is the interposer's of the table above; DLSS itself costs the same. The
+images are the same too: the tests' scores against their reference agree to the last digit.
+
+### Latency with frames generated
+
+At 4K, 2X. *Driver* is NVIDIA Reflex's report, from the simulation's start to the GPU finishing the
+frame, which is the figure to compare. (The engine's own, input to present, says nothing of
+Streamline's rows: its present returns at once, and the frame is shown later.)
+
+| Generator | Reflex | API | Displayed | Rendered | Driver |
+|---|---|---|---|---|---|
+| DLSS, the shim | off | Vulkan | 129.8 fps (7.70 ms) | 64.9 fps (15.40 ms) | 60.44 ms |
+| DLSS, the shim | on | Vulkan | 129.5 fps (7.72 ms) | 64.8 fps (15.44 ms) | 60.30 ms |
+| **DLSS, Streamline** | on | Vulkan | 120.6 fps (8.29 ms) | 60.3 fps (16.58 ms) | **18.13 ms** |
+| **DLSS, Streamline** | on | D3D12 | 116.1 fps (8.61 ms) | 58.0 fps (17.23 ms) | **21.08 ms** |
+| FSR 3 | off | Vulkan | 115.7 fps (8.64 ms) | 57.8 fps (17.29 ms) | 66.47 ms |
+| FSR 3, before `FrameStart` | on | Vulkan | 117.0 fps (8.55 ms) | 58.5 fps (17.09 ms) | 65.16 ms |
+| **FSR 3** | on | Vulkan | 115.8 fps (8.64 ms) | 57.9 fps (17.27 ms) | **50.29 ms** |
+
+**DLSS Frame Generation's latency falls to less than a third**, 60.3 ms to 18.1 ms, for 7 % of the
+frame rate. There is no row with Reflex off, because NVIDIA's plugin does not generate without it.
+
+**FSR 3's falls by a frame's time**, 66.5 ms to 50.3 ms at the same frame rate, with Reflex on and
+the engine holding each frame's start (`FrameStart`). Before it, Reflex on and off came to the same,
+as they did on 2026-11-09. In the driver's report of one frame, the draw used to begin 16.65 ms after
+the simulation started and now begins at 0.55 ms. What is left is the draw waiting, in its middle,
+for the copies of the frame before to go out, and the frame it is held for its generated one. The
+real frames sit at 51 % of the generated interval on the GPU, as before.
+
+### The DLSS models
+
+The villa through Streamline on Vulkan, no frame generation. Each mode runs the model NVIDIA makes
+its default, which is the one `auto` asks for on this card.
+
+| Mode | Model | 4K | 1% lows | 1440p | 1% lows |
+|---|---|---|---|---|---|
+| DLAA | Transformer (K) | 20.88 ms (47.9 fps) | 23.26 ms (43.0 fps) | 10.77 ms (92.9 fps) | 12.64 ms (79.1 fps) |
+| Quality | Transformer (K) | 12.35 ms (81.0 fps) | 13.73 ms (72.8 fps) | 6.90 ms (144.9 fps) | 8.15 ms (122.8 fps) |
+| Performance | Transformer 2 (M) | 10.54 ms (94.9 fps) | 13.65 ms (73.3 fps) | 6.03 ms (166.0 fps) | 7.40 ms (135.1 fps) |
+| Ultra Performance | Transformer 2 (L) | 7.69 ms (130.1 fps) | 8.89 ms (112.5 fps) | 4.74 ms (210.9 fps) | 6.44 ms (155.2 fps) |
+
+The DLSS pass on its own, from the profiler's `GPU upscale` scope, the median of 60 frames:
+
+```bash
+cargo test --release -p ackee_render --test upscaling dlss_model_cost -- --ignored --nocapture
+cargo test --release -p ackee_render --test ray_reconstruction cost -- --ignored --nocapture
+```
+
+| Output | Transformer (K), Quality | Transformer 2 (M), Performance | Transformer 2 (L), Ultra Performance |
+|---|---|---|---|
+| 3840×2160 | 2.25 ms | 3.24 ms | 2.57 ms |
+| 2560×1440 | 1.10 ms | 1.46 ms | 1.20 ms |
+
+**Each model is timed only in the mode it is the default of.** The NVIDIA app on this machine
+chooses the DLSS model for every game (*DLSS Override — Model Presets*), so Transformer 2 asked for
+in Quality, Transformer in Performance and the CNN anywhere ran the mode's default instead, in the
+same time, and `dlss_model_active` and the log said so. With the override off those rows are the ones
+to take. NVIDIA's own figures for the whole of its table are in *The DLSS model* above.
+
+**Ray Reconstruction 4.5** (preset F) on a metal floor with traced reflections, Quality, Vulkan: the
+passes it changes, against Super Resolution with the engine's denoiser.
+
+| Output | Super Resolution and the denoiser | Ray Reconstruction | Of which NVIDIA's pass |
+|---|---|---|---|
+| 3840×2160 | 2.80 ms | 10.13 ms | 9.31 ms |
+| 2560×1440 | 1.49 ms | 4.62 ms | 4.24 ms |
+| 1920×1080 | 0.95 ms | 2.70 ms | 2.48 ms |
+
+At 1080p it costs what the version before it did (2.7 ms). NVIDIA's guide has preset F at 4.96 ms at
+4K in Performance mode on this card, from a quarter of the pixels where Quality draws 44 %.
+
+### What this does not measure
+
+- **DLSS Multi Frame Generation and both dynamic modes.** The RTX 4070 does 2X. Nobody has run 3X to
+  6X with this engine on a card that can.
+- **The display.** Scan-out and the panel come after the driver's figure.
+- **Another card.** What `auto` does on an RTX 20 or 30 series card rests on NVIDIA's timings.
+
 
 ## Phones, tablets and the Mac (Phase 100A28)
 

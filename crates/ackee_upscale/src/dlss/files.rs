@@ -132,6 +132,8 @@ pub struct Sdk {
     /// Whether its libraries are there. A git checkout of Streamline has none: they come with
     /// its releases.
     pub complete: bool,
+    /// Its version, as `include/sl_version.h` says; zeros where it does not.
+    pub version: [u32; 3],
 }
 
 impl Sdk {
@@ -141,9 +143,19 @@ impl Sdk {
         if !root.join("include").join("sl.h").is_file() {
             return None;
         }
+        let header = std::fs::read_to_string(root.join("include").join("sl_version.h"));
+        let header = header.unwrap_or_default();
+        let number = |part: &str| {
+            let name = format!("#define SL_VERSION_{part} ");
+            header
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(&name)?.trim().parse().ok())
+                .unwrap_or(0)
+        };
         Some(Self {
             root: root.to_path_buf(),
             complete: Installed::at(&root.join("bin").join("x64")).is_ready(),
+            version: ["MAJOR", "MINOR", "PATCH"].map(number),
         })
     }
 }
@@ -153,7 +165,8 @@ impl Sdk {
 /// top of each fixed drive, in any folder named after Streamline or DLSS there or one level inside a folder
 /// named for SDKs or code. `None` off Windows, where the engine does not drive DLSS.
 ///
-/// It lists folders and opens no files, but on a cold hard disk that can take a second or more,
+/// Of several in one place it is the newest. It lists folders and opens no file but an SDK's own
+/// header, but on a cold hard disk that can take a second or more,
 /// so a UI asks from another thread. Network and removable drives are left alone.
 pub fn find_sdk() -> Option<Sdk> {
     if !cfg!(windows) {
@@ -181,8 +194,8 @@ fn find_sdk_in(named: Option<&Path>, roots: &[PathBuf]) -> Option<Sdk> {
     found.or(incomplete)
 }
 
-/// The SDKs in `root`: in folders named after Streamline or DLSS, and in those one level inside a folder that
-/// is where people keep such things.
+/// The SDKs in `root`, the newest first: in folders named after Streamline or DLSS, and in those
+/// one level inside a folder that is where people keep such things.
 fn sdks_under(root: &Path) -> Vec<Sdk> {
     let mut found = Vec::new();
     for (name, path) in folders(root) {
@@ -196,6 +209,7 @@ fn sdks_under(root: &Path) -> Vec<Sdk> {
             }
         }
     }
+    found.sort_by_key(|sdk| std::cmp::Reverse(sdk.version));
     found
 }
 
@@ -406,6 +420,14 @@ mod tests {
         // A STREAMLINE_SDK that names nothing any more does not hide the one that is there.
         let stale = scratch.0.join("gone");
         assert_eq!(scratch.find(Some(&stale)).unwrap().root, complete);
+
+        // Of two complete ones the newer, whatever the folders are called.
+        let newer = scratch.sdk("streamline-c", true);
+        let version = "#define SL_VERSION_MAJOR 2\n#define SL_VERSION_MINOR 14\n\
+                       #define SL_VERSION_PATCH 16\n";
+        std::fs::write(newer.join("include/sl_version.h"), version).unwrap();
+        let found = scratch.find(None).unwrap();
+        assert_eq!((found.root, found.version), (newer, [2, 14, 16]));
     }
 
     #[test]

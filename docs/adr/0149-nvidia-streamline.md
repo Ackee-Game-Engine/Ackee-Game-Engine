@@ -45,7 +45,12 @@ and the log says why:
 - the GPU the renderer would use runs DLSS or Reflex.
 
 Streamline is process-wide and serves one device. A second renderer made meanwhile is made without
-it, and it is shut down before the device it serves is, after which another may start.
+it, and it is shut down before the device it serves is, after which another may start, for the same
+graphics API. For the other it is refused, and from then on for both: NVIDIA's libraries throw a
+C++ exception while they set themselves up for Direct3D 12 in a process where they ran on Vulkan,
+which nothing outside them can catch, and crash when Vulkan follows that. So a window whose first backend fails after Streamline started has the second without
+DLSS. If Streamline reports an exception of its own as the device is made, the engine never calls it
+again in that process.
 
 **Its own updates are off.** Streamline can ask for newer versions of its plugins and of DLSS
 while a game runs. A game made with Ackee contacts nobody its author did not choose to contact, so

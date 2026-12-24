@@ -1087,25 +1087,32 @@ fn dlss_models_on_vulkan() {
 }
 
 /// Streamline serves one device at a time: after it has shut down with one, it starts again for
-/// another, on either API, and DLSS draws the same frames there.
+/// another, and DLSS draws the same frames there. A process has it for one graphics API: for the
+/// other it says so, rather than throwing inside NVIDIA's libraries.
 #[test]
 fn streamline_starts_again_after_it_shut_down() {
     let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut first: Option<Vec<[f32; 3]>> = None;
-    for turn in 0..4 {
-        let gpu = if turn % 2 == 0 {
-            vulkan_gpu()
-        } else {
-            d3d12_gpu()
-        };
-        let Some(gpu) = gpu else { return };
+    for turn in 1..=3 {
+        let Some(gpu) = vulkan_gpu() else { return };
         let scene = Scene::new(&gpu.device);
         let mut dlss = Dlss::new(&gpu.device).unwrap();
         let pixels = run(&gpu, &scene, &mut dlss, [1280, 720], AS_DOCUMENTED, 0..8);
-        if turn % 2 == 0 {
-            let same = first.get_or_insert_with(|| pixels.clone()) == &pixels;
-            assert!(same, "the frames differ after a restart");
+        let same = first.get_or_insert_with(|| pixels.clone()) == &pixels;
+        assert!(same, "the frames differ after a restart");
+        eprintln!("start {turn}: DLSS on {:?}", gpu.info.backend);
+    }
+    #[cfg(windows)]
+    {
+        let descriptor = wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        };
+        let features = [ackee_streamline::Feature::SuperResolution];
+        match dlss::streamline::create_instance(&descriptor, &features) {
+            Err(UpscaleError::Unavailable(why)) => assert!(why.contains("Vulkan"), "{why}"),
+            Err(other) => panic!("expected Unavailable, got {other:?}"),
+            Ok(_) => panic!("Streamline started for a second graphics API"),
         }
-        eprintln!("start {}: DLSS on {:?}", turn + 1, gpu.info.backend);
     }
 }

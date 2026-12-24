@@ -103,6 +103,9 @@ impl std::fmt::Debug for Streamline {
 /// backend) may outlive its shutting down, and a process starts very few.
 static SESSION: Mutex<Option<&'static Streamline>> = Mutex::new(None);
 
+/// Why Streamline may not start again in this process, once something has gone wrong in it.
+static GIVEN_UP: Mutex<Option<String>> = Mutex::new(None);
+
 /// Streamline's messages, into the engine's log.
 unsafe extern "C" fn log(kind: u32, message: *const c_char) {
     if message.is_null() {
@@ -143,24 +146,55 @@ macro_rules! feature_function {
 
 impl Streamline {
     /// Loads Streamline and starts it, before the graphics device it is to serve is made. While
-    /// one runs, it is what is returned, or an error where it runs for the other graphics API;
-    /// once it was shut down a new one starts.
+    /// one runs, it is what is returned; once it was shut down a new one starts.
+    ///
+    /// A process has it for one graphics API, the first it was started for: NVIDIA's libraries
+    /// throw while they set themselves up for Direct3D 12 after having run on Vulkan, and crash
+    /// on Vulkan again after that. Asked for the other one this is an error, and so is every
+    /// start after it, as after [`Streamline::give_up`].
     pub fn start(options: &Options) -> Result<&'static Self, Unavailable> {
         let mut current = SESSION
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(session) = current.filter(|session| session.is_running()) {
+        if let Some(why) = Self::given_up() {
+            return Err(Unavailable(why));
+        }
+        if let Some(session) = *current {
             if session.api != options.api {
-                return Err(Unavailable(format!(
-                    "Streamline is running for {:?} and cannot serve {:?} as well",
+                let why = format!(
+                    "Streamline has run on {:?} in this process and does not start again for {:?}",
                     session.api, options.api
-                )));
+                );
+                if !session.is_running() {
+                    session.give_up(why.clone());
+                }
+                return Err(Unavailable(why));
             }
-            return Ok(session);
+            if session.is_running() {
+                return Ok(session);
+            }
         }
         let session: &'static Self = Box::leak(Box::new(Self::load(options)?));
         *current = Some(session);
         Ok(session)
+    }
+
+    /// Stops using Streamline for the rest of the process, without another call into it: for
+    /// after an error that says an exception was thrown inside, when any later call may throw
+    /// one that nothing here can catch.
+    pub fn give_up(&self, why: impl Into<String>) {
+        self.running.store(false, Ordering::Release);
+        *GIVEN_UP
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(why.into());
+    }
+
+    /// Why Streamline was given up on, where it was ([`Streamline::give_up`]).
+    pub fn given_up() -> Option<String> {
+        GIVEN_UP
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// The running Streamline, if one was started.

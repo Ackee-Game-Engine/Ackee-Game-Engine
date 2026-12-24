@@ -5961,7 +5961,23 @@ An extension of Phase 22. Ackee has DLSS Super Resolution, DLAA, Ray Reconstruct
 
 **The other rules stay Phase 22's.** NVIDIA's libraries, Streamline's included, are optional, loaded at run time and never required; FSR is what every GPU gets, and a machine without an RTX GPU or without the Streamline libraries runs exactly as it does today; nothing of NVIDIA's enters the repository. Phase 49 (DLSS carried by every game) is still blocked on licensing, and this phase does not change that. The DLSS 4.5 SDK and the Streamline SDK are downloaded only with the owner's approval, and their licences are read in full before either is used.
 
-- [ ] **117a — Switching to Streamline.** The work the Streamline 2.14 guide on the build machine asks of an engine, in the order it touches Ackee:
+*As built (2026-12-24, [ADR 0149](adr/0149-nvidia-streamline.md)).* On Streamline 2.14.16 with DLSS
+310.9.16. What came out other than planned:
+- **Streamline is called straight from Rust** (`ackee_streamline`), with no C++ and no SDK at build
+  time, so nothing replaced the shim's build.
+- **It takes part of what it gives.** Its interposer costs about 0.4 ms a frame on Vulkan with every
+  feature off, nothing measurable on Direct3D 12, and about three seconds as a game starts.
+- **Reflex cannot be compared off and on under DLSS Frame Generation**, because NVIDIA's plugin does
+  not run without it. The latency there is held against what the engine's own presenting had: 60.3 ms
+  to 18.1 ms on the villa at 4K. The off-and-on comparison 117d asks for is FSR 3's, on the direct
+  path: 66.5 ms to 50.3 ms.
+- **Tagged buffers' states** were checked by the Direct3D 12 debug layer, which reported nothing. The
+  Vulkan validation layers are not on the build machine.
+- **Each DLSS 4.5 model ran** where NVIDIA makes it the default. The NVIDIA app on the build machine
+  chooses the model for every game, so a model asked for against the mode's default was not taken
+  there, and the engine reported that.
+
+- [x] **117a — Switching to Streamline.** The work the Streamline 2.14 guide on the build machine asks of an engine, in the order it touches Ackee:
   - **Start-up.** `sl.interposer.dll` is loaded and its signature checked before any graphics device exists, and the features wanted are named then. The engine decides at start-up, from the adapters it finds and the game's settings, whether to load it: only on Windows, only on an NVIDIA RTX GPU, only when the libraries are present and signed, and never in tests, headless runs or parity, so parity is unaffected. It cannot be added to a running game, so switching it on or off is a restart, and the options screen says so. If loading fails, the engine starts without it, falls back to FSR and says why.
   - **Device and swapchain creation.** Streamline sits between the engine and the graphics API. On Direct3D 12 the device and swapchain are created through it; on Vulkan the instance and device are created with the extensions and queues it asks for, and acquiring and presenting images go through its hooks with the semaphore handshake it defines. All of that is in wgpu-hal, so it is more of the engine's own changes to the vendored copy, kept as one documented patch set.
   - **Presenting and pacing.** Streamline owns a proxy swapchain, presents the generated frames itself and paces them. With Streamline loaded, the engine's own presenter for generated frames and its frame pacer step aside; without it (FSR frame generation, AMD and Intel GPUs) they run as today. Both paths stay tested. The swapchain is recreated whenever frame generation is switched on or off.
@@ -5981,7 +5997,7 @@ An extension of Phase 22. Ackee has DLSS Super Resolution, DLAA, Ray Reconstruct
     - with Streamline loaded, Reflex runs through its plugin, and the direct path is not called.
   - **Figures:** the frame-time cost of Streamline's interposer with every feature off, and of DLSS Super Resolution through Streamline against the shim, on the RTX 4070 at 1440p and 4K, in ms and fps.
 
-- [ ] **117b — The new models.**
+- [x] **117b — The new models.**
   - Streamline's DLSS plugin is built against the DLSS 4.5 SDK.
   - A `dlss_model` setting (`auto` and the named models). `auto` follows NVIDIA's guidance by GPU generation and quality mode, because the newer model costs more on older cards and the engine supports RTX 2000 to 5000.
   - Ray Reconstruction 4.5, on every RTX card.
@@ -5991,7 +6007,7 @@ An extension of Phase 22. Ackee has DLSS Super Resolution, DLAA, Ray Reconstruct
     - a driver without the new model falls back to the older one and says so.
   - **Figures:** each model's cost on the RTX 4070 at 1440p and 4K, in ms and fps.
 
-- [ ] **117c — Multi Frame Generation.**
+- [x] **117c — Multi Frame Generation.**
   - `frame_generation = off | 2x | 3x | 4x | 5x | 6x | dynamic`, with a read-only `frame_generation_max` saying what this machine can do.
   - **Fixed modes, 2× to 6×,** through Streamline's frame generation plugin, which takes the number of frames to generate and reports the most the card can do. They work on Vulkan and on Direct3D 12.
   - **A cap that follows the display.** NVIDIA's guide warns that high multipliers with VSync on a slow display queue frames up and add latency (on a 60 Hz display, anything above 4×). The engine lowers the multiplier to the guide's limit for the display and says so.
@@ -6004,12 +6020,12 @@ An extension of Phase 22. Ackee has DLSS Super Resolution, DLAA, Ray Reconstruct
     - on Direct3D 12, `dynamic` asks Streamline for its dynamic mode, and a driver older than 595.41 falls back to the highest fixed mode and says so;
     - the cap for each display rate matches the guide's table.
 
-- [ ] **117d — A frame start that suits frame generation.**
+- [x] **117d — A frame start that suits frame generation.**
   - Found on 2026-11-10: Reflex gives no measurable latency gain with frame generation, because the engine does not delay the start of a frame until the last useful moment.
   - This milestone builds that just-in-time frame start: through Streamline's Reflex sleep and markers when Streamline is loaded, and through the direct path of ADR 0126 when it is not.
   - **Tests:** with 2× frame generation on the villa, measured latency with Reflex on is lower than with it off, in ms.
 
-- [ ] **117e — Names and notes.** The options screen's labels follow NVIDIA's naming rules, whose marks need NVIDIA's approval before a game ships them. The book's upscaling and low-latency chapters and `docs/perf.md` are updated, and **ADR 0149** records the switch to Streamline (what it replaces in ADRs 0047, 0048 and 0126, and why), the model choice and the frame start.
+- [x] **117e — Names and notes.** The options screen's labels follow NVIDIA's naming rules, whose marks need NVIDIA's approval before a game ships them. The book's upscaling and low-latency chapters and `docs/perf.md` are updated, and **ADR 0149** records the switch to Streamline (what it replaces in ADRs 0047, 0048 and 0126, and why), the model choice and the frame start.
 
 **Not in this phase:** DLSS 5, shown to developers at SIGGRAPH 2026 with no SDK in hand; and FSR 4, which still waits for an AMD card to verify it on.
 

@@ -75,7 +75,9 @@ use ackee_upscale::frame_generation::{
     FrameGenerator, Fsr3FrameGeneration, InterpolationInputs, TransferFunction,
 };
 
-use crate::frame_multiplier::{FrameGenerationMode, Limits, MultiplierController, Resolved};
+#[cfg(windows)]
+use crate::frame_multiplier::Limits;
+use crate::frame_multiplier::{FrameGenerationMode, MultiplierController, Resolved};
 
 /// How many presents the log keeps the time of: several minutes at a few hundred a second.
 const PRESENT_HISTORY: usize = 1 << 16;
@@ -278,6 +280,7 @@ pub(crate) struct GenerationFrame {
     pub(crate) delta_seconds: f32,
     pub(crate) transfer_function: TransferFunction,
     /// This frame's and the last frame's camera, unjittered, for DLSS.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) camera: FrameGenerationCamera,
 }
 
@@ -357,18 +360,22 @@ pub(crate) struct FrameGeneration {
     /// The window's swapchain was made with Streamline's Frame Generation behind it.
     behind_swapchain: bool,
     /// Streamline's Frame Generation could not start here, or stopped working.
+    #[cfg_attr(not(windows), allow(dead_code))]
     streamline_refused: bool,
     /// What Streamline last said it can do, once it was asked.
     capability: Option<Capability>,
     /// The engine's own dynamic mode ([`Resolved::EngineDynamic`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
     controller: MultiplierController,
     /// What was last run of the mode, so that a change is logged once.
+    #[cfg_attr(not(windows), allow(dead_code))]
     resolved: Option<Resolved>,
     /// How many frames are shown for each one drawn, as last asked for.
     times: u8,
     /// Every frame's camera, for Streamline's constants.
     tracked_camera: Option<(Mat4, Mat4)>,
     /// The last frame numbered for Streamline.
+    #[cfg_attr(not(windows), allow(dead_code))]
     frame_number: u32,
     /// Made on the first frame that generates. Behind a lock because the frame graph holds the
     /// renderer by shared reference, as the upscaler is.
@@ -463,16 +470,19 @@ impl FrameGeneration {
 
     /// Notes that the swapchain was made with Streamline's Frame Generation behind it, or
     /// without.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn set_behind_swapchain(&mut self, behind: bool) {
         self.behind_swapchain = behind;
         self.release();
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn streamline_refused(&self) -> bool {
         self.streamline_refused
     }
 
     /// Gives up on Streamline's Frame Generation for this renderer: another generator draws.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn refuse_streamline(&mut self, reason: &dyn std::fmt::Display) {
         tracing::warn!(
             %reason,
@@ -492,6 +502,7 @@ impl FrameGeneration {
     }
 
     /// Notes this frame's camera and returns it with the last frame's.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn track_camera(&mut self, now: (Mat4, Mat4)) -> FrameGenerationCamera {
         let previous = self.tracked_camera.replace(now).unwrap_or(now);
         camera_of(now, previous)
@@ -499,6 +510,7 @@ impl FrameGeneration {
 
     /// This frame's number for Streamline: the one its latency markers carry, or the next of
     /// the renderer's own where it has none.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn number_frame(&mut self, latency_frame: u64) -> u32 {
         self.frame_number = match latency_frame {
             0 => self.frame_number.wrapping_add(1),
@@ -727,6 +739,7 @@ impl FrameGeneration {
             .is_none_or(|generator| generator.is_streamline() != behind_swapchain)
         {
             *slot = None;
+            #[cfg_attr(not(windows), allow(unused_mut))]
             let mut made = None;
             #[cfg(windows)]
             if behind_swapchain {

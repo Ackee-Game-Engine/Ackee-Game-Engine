@@ -607,12 +607,14 @@ impl LowLatency {
 
     /// Keeps the mode on whatever is asked for, or stops keeping it: NVIDIA's Frame Generation
     /// runs only with Reflex. What was asked for is kept, and reads back, meanwhile.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn require(&self, required: bool) {
         self.required.store(required, Ordering::Release);
     }
 
     /// Whether Streamline's frame generation can run on this window: Streamline drives the mode,
     /// and it is not held.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn generates_frames(&self) -> bool {
         self.driver()
             .is_some_and(|backend| backend.generates_frames())

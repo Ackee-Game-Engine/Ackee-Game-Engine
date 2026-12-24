@@ -16,8 +16,10 @@
 
 use std::sync::Mutex;
 
+#[cfg(windows)]
+use ackee_upscale::dlss;
 use ackee_upscale::dlss::{
-    self, Dlss, DlssRayReconstruction, NormalRoughness, RayReconstructionGuides,
+    Dlss, DlssRayReconstruction, NormalRoughness, RayReconstructionGuides,
     RayReconstructionMatrices, SPECULAR_ALBEDO_WGSL,
 };
 use ackee_upscale::{Quality, UpscaleError, UpscaleInputs, Upscaler, jitter_phases};
@@ -76,12 +78,14 @@ struct Gpu {
     info: wgpu::AdapterInfo,
 }
 
+#[cfg(windows)]
 fn nvidia_adapter(instance: &wgpu::Instance, backends: wgpu::Backends) -> Option<wgpu::Adapter> {
     pollster::block_on(instance.enumerate_adapters(backends))
         .into_iter()
         .find(|adapter| adapter.get_info().vendor == dlss::NVIDIA_VENDOR)
 }
 
+#[cfg(windows)]
 fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
     wgpu::DeviceDescriptor {
         label: Some("ray reconstruction test"),

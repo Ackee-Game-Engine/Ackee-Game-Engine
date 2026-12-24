@@ -139,12 +139,14 @@ struct Gpu {
     info: wgpu::AdapterInfo,
 }
 
+#[cfg(windows)]
 fn nvidia_adapter(instance: &wgpu::Instance, backends: wgpu::Backends) -> Option<wgpu::Adapter> {
     pollster::block_on(instance.enumerate_adapters(backends))
         .into_iter()
         .find(|adapter| adapter.get_info().vendor == dlss::NVIDIA_VENDOR)
 }
 
+#[cfg(windows)]
 fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
     wgpu::DeviceDescriptor {
         label: Some("dlss test"),

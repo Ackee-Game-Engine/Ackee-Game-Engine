@@ -182,6 +182,8 @@ struct Shared {
     /// The technology, or why there is none.
     availability: Option<Result<&'static str, String>>,
     low_latency: Option<Arc<LowLatency>>,
+    /// The figures a game reads, at the last frame: Streamline has none once the window is gone.
+    report: ackee_engine::render::LatencyReport,
     backend: String,
     /// The gaps between the driver's sleeps returning, in milliseconds, where it was timed by
     /// itself (Vulkan).
@@ -263,6 +265,8 @@ fn presented(visible: bool) {
                 seen.status = low_latency.driver_status();
                 seen.timings = low_latency.driver_timings();
                 seen.last_frame = low_latency.current_frame();
+                low_latency.read_driver_report();
+                shared.report = low_latency.report();
             }
             // In the last frame, on Vulkan: the driver's sleep by itself, with nothing drawn or
             // presented between one call and the next, so that their spacing is the driver's
@@ -456,8 +460,7 @@ fn presented(visible: bool) {
         .low_latency
         .as_ref()
         .expect("kept at the first frame");
-    low_latency.read_driver_report();
-    let report = low_latency.report();
+    let report = shared.report;
     println!("the report a game reads: {report:?}");
     if !(report.input_to_present_ms > 0.0 && report.input_to_present_ms < 1000.0) {
         failures.push(format!(

@@ -111,6 +111,13 @@ impl Showing {
     }
 }
 
+/// The renderer's mode for a window's `[window] frame_generation`.
+pub(crate) fn frame_generation_mode(
+    setting: ackee_platform::FrameGeneration,
+) -> ackee_render::FrameGenerationMode {
+    ackee_render::FrameGenerationMode::named(setting.name()).unwrap_or_default()
+}
+
 /// The renderer's mode for a window's `[window] low_latency`.
 fn low_latency_mode(setting: ackee_platform::LowLatency) -> ackee_render::LowLatencyMode {
     match setting {
@@ -442,7 +449,7 @@ impl Runner {
             .unwrap_or_else(|| window.inner_size());
         renderer.resize(size.width, size.height);
         // Frame generation takes effect here, in the window, and nowhere else (Phase 22).
-        renderer.set_frame_generation(self.app.window.frame_generation);
+        renderer.set_frame_generation(frame_generation_mode(self.app.window.frame_generation));
         // So does dynamic resolution, except in a run that must reproduce itself: a fixed time
         // step (a replay) keeps the fixed scale, so its screenshots and reports never depend
         // on how fast this GPU was.
@@ -572,6 +579,18 @@ impl Runner {
             if clicked {
                 low_latency.mark(LatencyMarker::TriggerFlash, latency_frame);
             }
+        }
+        // Nothing is generated while the game is paused or loading: there is no motion to
+        // generate it from, and NVIDIA asks for none (ADR 0149). A game says the same of its own
+        // full-screen menus (`frame_generation_paused` by name).
+        let idle = crate::scene_change::loading(&self.app.world).is_some()
+            || self
+                .app
+                .world
+                .resource::<ackee_core::Time>()
+                .is_some_and(|time| time.paused());
+        if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
+            renderer.set_frame_generation_idle(idle);
         }
         if let Err(e) = self.app.frame() {
             return self.fail(event_loop, e);

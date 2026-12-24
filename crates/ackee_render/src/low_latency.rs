@@ -562,6 +562,15 @@ impl LowLatency {
         }
     }
 
+    /// What the technology is reached through ("Streamline", or the driver's own interface);
+    /// `None` where there is none.
+    pub fn interface(&self) -> Option<&'static str> {
+        self.backend
+            .as_ref()
+            .ok()
+            .map(|backend| backend.interface())
+    }
+
     /// Whether a driver's mode is here to be switched on.
     pub fn available(&self) -> bool {
         self.backend.is_ok()

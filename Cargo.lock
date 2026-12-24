@@ -782,6 +782,7 @@ dependencies = [
  "ackee_material",
  "ackee_report",
  "ackee_scene",
+ "ackee_streamline",
  "ackee_terrain",
  "ackee_upscale",
  "ackee_vfs",

@@ -61,7 +61,8 @@ pub use contexts::{
     first_pressed_binding, override_file_name, override_key,
 };
 pub use display::{
-    DisplayInfo, DisplayMode, LowLatency, MonitorInfo, PendingWindowMode, WindowMode,
+    DisplayInfo, DisplayMode, FrameGeneration, LowLatency, MonitorInfo, PendingWindowMode,
+    WindowMode,
 };
 pub use gamepad::{
     AxisDirection, HapticPulse, InputDevice, MAX_PADS, PadAxis, PadButton, PadCapabilities,
@@ -96,7 +97,7 @@ pub struct WindowConfig {
     /// Present a generated frame between every two rendered ones (`[window] frame_generation`,
     /// Phase 22). It takes effect in the window alone, on the Full tier; headless runs,
     /// replays and screenshots store it and draw what they draw without it.
-    pub frame_generation: bool,
+    pub frame_generation: FrameGeneration,
     /// Move the render scale to hold a GPU frame budget (`[window] dynamic_resolution`,
     /// Phase 22); `None` keeps the scale fixed. It takes effect in the window alone, and not in
     /// a run on a fixed time step (a replay); headless runs, replays and screenshots store it
@@ -162,7 +163,7 @@ impl Default for WindowConfig {
             frame_rate_limit: 0.0,
             resizable: true,
             hdr: false,
-            frame_generation: false,
+            frame_generation: FrameGeneration::Off,
             dynamic_resolution: None,
             pipelined_rendering: true,
             low_latency: LowLatency::Off,

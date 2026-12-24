@@ -7,7 +7,8 @@
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
 //!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
-//!              [--frame-generation | --no-frame-generation]   (the window only)
+//!              [--frame-generation | --frame-generation-mode off|2x|3x|4x|5x|6x|dynamic |
+//!               --no-frame-generation]   (the window only)
 //!              [--backend auto|vulkan|dx12]   (the window only: its GPU backend)
 //!              [--window-mode windowed|borderless_window|borderless_fullscreen|fullscreen]
 //!              [--monitor N]          (the window only: how it covers the screen, and where)
@@ -170,7 +171,7 @@ struct Args {
     hdr: bool,
     /// `--frame-generation` or `--no-frame-generation`; otherwise `game.toml`'s `[window]
     /// frame_generation`, and off without one.
-    frame_generation: Option<bool>,
+    frame_generation: Option<ackee_engine::platform::FrameGeneration>,
     /// `--dynamic-resolution` (with its budget and bounds) or `--no-dynamic-resolution` (as
     /// `Some(None)`); otherwise `game.toml`'s `[window] dynamic_resolution`, and off without
     /// one.
@@ -398,8 +399,22 @@ fn parse_args() -> Result<Args, String> {
                 args.frame_rate_limit = parse_frame_rate_limit(&text)?;
             }
             "--hdr" => args.hdr = true,
-            "--frame-generation" => args.frame_generation = Some(true),
-            "--no-frame-generation" => args.frame_generation = Some(false),
+            "--frame-generation" => {
+                args.frame_generation = Some(ackee_engine::platform::FrameGeneration::Times(2));
+            }
+            "--no-frame-generation" => {
+                args.frame_generation = Some(ackee_engine::platform::FrameGeneration::Off);
+            }
+            "--frame-generation-mode" => {
+                let text = value("--frame-generation-mode")?;
+                args.frame_generation = Some(
+                    ackee_engine::platform::FrameGeneration::parse(&text).ok_or_else(|| {
+                        format!(
+                            "--frame-generation-mode expects off, 2x to 6x or dynamic, got `{text}`"
+                        )
+                    })?,
+                );
+            }
             "--dynamic-resolution" => {
                 args.dynamic_resolution = Some(Some(parse_dynamic_resolution(&value(
                     "--dynamic-resolution",
@@ -680,8 +695,10 @@ fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
         .get_or_insert((config.window.width, config.window.height));
     args.vsync &= config.window.vsync;
     args.hdr = config.window.hdr;
-    args.frame_generation
-        .get_or_insert(config.window.frame_generation);
+    if args.frame_generation.is_none() {
+        args.frame_generation =
+            ackee_engine::platform::FrameGeneration::parse(config.window.frame_generation.name());
+    }
     args.pipelined_rendering
         .get_or_insert(config.window.pipelined_rendering);
     if args.low_latency.is_none() {
@@ -1021,7 +1038,7 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         vsync: args.vsync,
         frame_rate_limit: args.frame_rate_limit,
         hdr: args.hdr,
-        frame_generation: args.frame_generation.unwrap_or(false),
+        frame_generation: args.frame_generation.unwrap_or_default(),
         dynamic_resolution: args.dynamic_resolution.flatten(),
         pipelined_rendering: args
             .pipelined_rendering
@@ -1321,7 +1338,17 @@ fn report_presents(world: &mut World) {
         (Some(first), Some(last)) if last.at > first.at => {
             let seconds = (last.at - first.at).as_secs_f64();
             let real = timed.iter().skip(1).filter(|p| !p.generated).count();
-            Some(((timed.len() - 1) as f64 / seconds, real as f64 / seconds))
+            // Frames NVIDIA Streamline presents between the engine's are counted and not
+            // timed: they are taken as spread evenly over the run.
+            let counted = history.len() as u64;
+            let unseen = match counted == presented || counted == 0 {
+                true => 1.0,
+                false => (presented as f64 / counted as f64).max(1.0),
+            };
+            Some((
+                (timed.len() - 1) as f64 / seconds * unseen,
+                real as f64 / seconds,
+            ))
         }
         _ => None,
     };

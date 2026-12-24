@@ -165,9 +165,17 @@ fn get(world: &World, name: &str) -> f32 {
             .index() as f32,
         "render_pipeline_active" => renderer.render_pipeline_active().index() as f32,
         "render_pipeline_available_deferred" => f32::from(renderer.deferred_available()),
-        // Whether a generated frame is presented between every two rendered ones, as set;
-        // only a window acts on it. And whether this renderer can: a window, on the Full tier.
-        "frame_generation" => f32::from(renderer.frame_generation()),
+        // How many frames are shown for each rendered one, as set: 0 only the rendered ones, 1
+        // twice as many (a generated frame between every two), 3 to 6 that many and 7 as many
+        // as hold the target rate; only a window acts on it. Whether this renderer can at all
+        // (a window, on the Full tier), the most it can (0 none, 2 to 6), what the last frame
+        // got, the dynamic mode's target in frames a second (0 the display's rate), and the
+        // game's own pause of it for a menu over the whole screen.
+        "frame_generation" => renderer.frame_generation_mode().index() as f32,
+        "frame_generation_max" => f32::from(renderer.frame_generation_max()),
+        "frame_generation_multiplier" => f32::from(renderer.frame_generation_multiplier()),
+        "frame_generation_target" => renderer.frame_generation_target(),
+        "frame_generation_paused" => f32::from(renderer.frame_generation_paused()),
         "frame_generation_available" => f32::from(renderer.frame_generation_available()),
         // Dynamic resolution, as set: whether it is on, the GPU budget in milliseconds and
         // the render scales it moves between. Only a window acts on it. And the scale in use,
@@ -449,7 +457,21 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // Stored everywhere and acted on only by a window, so a game's options menu reads back
         // what it wrote on any machine; `frame_generation_available` says whether it will show.
         "frame_generation" => {
-            renderer.set_frame_generation(on);
+            let Some(mode) = ackee_render::FrameGenerationMode::from_index(value) else {
+                return false;
+            };
+            renderer.set_frame_generation(mode);
+            return true;
+        }
+        "frame_generation_paused" => {
+            renderer.set_frame_generation_paused(on);
+            return true;
+        }
+        "frame_generation_target" => {
+            if value != 0.0 && !(24.0..=1000.0).contains(&value) {
+                return false;
+            }
+            renderer.set_frame_generation_target(value);
             return true;
         }
         // Written straight to the renderer and acted on only by a window outside a replay, like

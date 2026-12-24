@@ -27,6 +27,49 @@ pub enum WindowMode {
     ExclusiveFullscreen,
 }
 
+/// How many frames a window shows for each one drawn (`[window] frame_generation`,
+/// `--frame-generation`): more than two with DLSS Multi Frame Generation on a card that can,
+/// and the most it can on any other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FrameGeneration {
+    /// Only the frames drawn.
+    #[default]
+    Off,
+    /// This many for each drawn, 2 to 6.
+    Times(u8),
+    /// As many as hold the display's refresh rate.
+    Dynamic,
+}
+
+impl FrameGeneration {
+    /// The name `[window] frame_generation` and `--frame-generation-mode` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Times(3) => "3x",
+            Self::Times(4) => "4x",
+            Self::Times(5) => "5x",
+            Self::Times(6) => "6x",
+            Self::Times(_) => "2x",
+            Self::Dynamic => "dynamic",
+        }
+    }
+
+    /// The setting [`FrameGeneration::name`] calls `name`; `on` is `2x`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "off" => Self::Off,
+            "on" | "2x" => Self::Times(2),
+            "3x" => Self::Times(3),
+            "4x" => Self::Times(4),
+            "5x" => Self::Times(5),
+            "6x" => Self::Times(6),
+            "dynamic" => Self::Dynamic,
+            _ => return None,
+        })
+    }
+}
+
 /// What a window asks of the GPU driver's low latency mode (`[window] low_latency`,
 /// `--low-latency`): NVIDIA Reflex where the machine has it, and nothing where it has not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

@@ -4248,6 +4248,9 @@ pub(crate) struct RenderAssets {
     /// reads ([`Renderer::set_frame_rate_limit`], [`Renderer::set_display_refresh_rate`]).
     frame_rate_limit: f32,
     display_refresh_rate: f32,
+    /// [`Renderer::set_frame_generation_paused`] and [`Renderer::set_frame_generation_idle`].
+    generation_paused: bool,
+    generation_idle: bool,
     /// The window's low latency mode, shared with the frame half
     /// ([`Renderer::low_latency`]).
     low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
@@ -6081,6 +6084,8 @@ impl Renderer {
             assets: RenderAssets {
                 frame_rate_limit: 0.0,
                 display_refresh_rate: 0.0,
+                generation_paused: false,
+                generation_idle: false,
                 low_latency: std::sync::Arc::clone(&low_latency),
                 caps,
                 detected_caps: caps,
@@ -10079,13 +10084,24 @@ impl Renderer {
     /// paused or loading, or shows a menu over the whole screen, there is no motion to
     /// generate from, and NVIDIA asks for none. Only DLSS Frame Generation through Streamline
     /// takes it; what was asked for is kept.
+    ///
+    /// The game's own say (`frame_generation_paused` by name), for the menus only it knows of;
+    /// the engine pauses it by itself while the game clock is paused or a scene is loading
+    /// ([`Renderer::set_frame_generation_idle`]).
     pub fn set_frame_generation_paused(&mut self, paused: bool) {
-        self.assets.settings.frame_generation_paused = paused;
+        self.assets.generation_paused = paused;
+        self.assets.settings.frame_generation_paused = paused || self.assets.generation_idle;
     }
 
     /// What [`Renderer::set_frame_generation_paused`] last said.
     pub fn frame_generation_paused(&self) -> bool {
-        self.assets.settings.frame_generation_paused
+        self.assets.generation_paused
+    }
+
+    /// The engine's own say of the same: the game is paused, or loading.
+    pub fn set_frame_generation_idle(&mut self, idle: bool) {
+        self.assets.generation_idle = idle;
+        self.assets.settings.frame_generation_paused = idle || self.assets.generation_paused;
     }
 
     /// The most frames shown for each one drawn that this window can do: 0 where it generates
@@ -10320,28 +10336,40 @@ impl RenderFrame {
                 return;
             }
             self.flush_real_present();
-            // Lets the generator go, which switches it off, before its plugin is unloaded.
+            // The generator is let go, which switches it off; then the swapchain goes, whose
+            // end the plugin has to see; then the plugin changes; and the new swapchain is made
+            // with it, or without.
             self.frame_generation.release();
-            if let Err(error) = ackee_upscale::dlss::sl_generation::load(wanted) {
-                self.frame_generation
-                    .refuse_streamline(&crate::caps::why(&error));
-                if wanted {
-                    return;
-                }
-            }
             self.frame_generation.set_behind_swapchain(wanted);
             self.low_latency.require(wanted);
-            let present_mode = self.effective_vsync_mode().choose(&self.present_modes);
+            let mut present_mode = self.effective_vsync_mode().choose(&self.present_modes);
+            let mut failed = None;
             if let Target::Surface { surface, config } = &mut self.target {
-                config.present_mode = present_mode;
                 let (device, low_latency) = (&self.device, &self.low_latency);
                 low_latency.reconfigure(|| {
                     crate::streamline::discard_swapchain(device, surface);
+                    failed = ackee_upscale::dlss::sl_generation::load(wanted).err();
+                    config.present_mode = present_mode;
                     surface.configure(device, config);
                 });
             }
+            if let Some(error) = failed {
+                // The plugin is as it was, and the swapchain made for it either way.
+                self.frame_generation
+                    .refuse_streamline(&crate::caps::why(&error));
+                self.frame_generation.set_behind_swapchain(false);
+                self.low_latency.require(false);
+                present_mode = self.effective_vsync_mode().choose(&self.present_modes);
+                if let Target::Surface { surface, config } = &mut self.target
+                    && config.present_mode != present_mode
+                {
+                    config.present_mode = present_mode;
+                    self.low_latency
+                        .reconfigure(|| surface.configure(&self.device, config));
+                }
+            }
             tracing::info!(
-                on = wanted,
+                on = self.frame_generation.behind_swapchain(),
                 ?present_mode,
                 "DLSS Frame Generation behind the window's swapchain"
             );

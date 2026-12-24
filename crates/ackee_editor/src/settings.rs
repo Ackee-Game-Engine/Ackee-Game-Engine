@@ -1225,11 +1225,7 @@ fn project_frame_generation(editor: &Editor) -> Option<String> {
     editor.project().map(|project| {
         format!(
             "and this project has it {} ([window] frame_generation, in Project Settings)",
-            if project.manifest.window.frame_generation {
-                "on"
-            } else {
-                "off"
-            }
+            project.manifest.window.frame_generation.name()
         )
     })
 }
@@ -1517,14 +1513,7 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
             ui.label("V-sync");
             ui.checkbox(&mut window.vsync, "");
             ui.end_row();
-            ui.label("Frame generation").on_hover_text(
-                "Present a generated frame between every two rendered ones: FSR 3's, or \
-                 DLSS's where DLSS draws. Only the windowed player generates frames; the \
-                 editor, headless runs, replays and screenshots never do. Adds a frame of \
-                 latency",
-            );
-            ui.checkbox(&mut window.frame_generation, "");
-            ui.end_row();
+            frame_generation_row(ui, &mut window.frame_generation);
             low_latency_row(ui, &mut window.low_latency);
             dynamic_resolution_rows(ui, &mut window.dynamic_resolution);
         });
@@ -1540,6 +1529,31 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
             Err(error) => state.error(error),
         }
     }
+}
+
+/// `[window] frame_generation` in the Project Settings grid: where the windowed player starts.
+fn frame_generation_row(ui: &mut egui::Ui, setting: &mut ackee_project::FrameGenerationSetting) {
+    ui.label("Frame generation").on_hover_text(
+        "How many frames are shown for each one drawn: the rest are generated, by FSR 3, or by \
+         DLSS where DLSS draws. More than 2x is DLSS Multi Frame Generation, on a GeForce RTX 50 \
+         series GPU; Dynamic changes the number to hold the display's refresh rate. A GPU that \
+         cannot do what is asked shows the most it can. Only the windowed player generates \
+         frames; the editor, headless runs, replays and screenshots never do. Adds a frame of \
+         latency",
+    );
+    let label = |setting: ackee_project::FrameGenerationSetting| match setting {
+        ackee_project::FrameGenerationSetting::Off => "Off",
+        ackee_project::FrameGenerationSetting::Dynamic => "Dynamic",
+        times => times.name(),
+    };
+    egui::ComboBox::from_id_salt("project frame generation")
+        .selected_text(label(*setting))
+        .show_ui(ui, |ui| {
+            for choice in ackee_project::FrameGenerationSetting::ALL {
+                ui.selectable_value(setting, choice, label(choice));
+            }
+        });
+    ui.end_row();
 }
 
 /// The names a low latency setting goes by in the Project Settings grid: NVIDIA's own for the

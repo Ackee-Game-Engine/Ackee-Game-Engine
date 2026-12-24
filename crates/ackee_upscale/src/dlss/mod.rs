@@ -115,6 +115,8 @@ mod rr_native;
 #[cfg(windows)]
 mod shim;
 #[cfg(windows)]
+pub mod sl_generation;
+#[cfg(windows)]
 mod sl_native;
 #[cfg(windows)]
 mod sl_rr;

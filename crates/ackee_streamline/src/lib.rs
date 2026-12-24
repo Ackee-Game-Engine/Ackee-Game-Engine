@@ -12,9 +12,10 @@
 //! called, only on Windows, and only when NVIDIA's signatures on it verify. Every failure
 //! is an [`Unavailable`] with the reason, and the engine carries on without Streamline.
 //!
-//! **One per process, before the device.** Streamline is process-wide state that has to be
-//! started before the graphics device it serves is made, for one graphics API, with the features
-//! named up front. So there is one [`Streamline`], and [`Streamline::current`] is it.
+//! **One at a time, before the device.** Streamline is process-wide state that has to be started
+//! before the graphics device it serves is made, for one graphics API, with the features named
+//! up front, and shut down before that device goes. So one [`Streamline`] runs at a time, and
+//! [`Streamline::current`] is it; after it is shut down another can start, for either API.
 //!
 //! **Updates are off.** Streamline can download newer versions of itself and of DLSS while a game
 //! runs. A game made with Ackee contacts nobody its author did not choose to, so that is off

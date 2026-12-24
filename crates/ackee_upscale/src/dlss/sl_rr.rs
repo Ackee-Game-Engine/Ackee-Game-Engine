@@ -194,7 +194,7 @@ impl Inner {
         let token = streamline::frame_token(
             self.streamline,
             self.viewport.0,
-            inputs,
+            &inputs.into(),
             camera,
             inputs.reset || changed,
         )?;

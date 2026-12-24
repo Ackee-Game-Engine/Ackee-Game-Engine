@@ -52,6 +52,7 @@ struct Feature {
 }
 
 /// The pass that puts DLSS's inputs and output in the states NGX expects.
+#[derive(Debug)]
 pub(super) struct Prepare {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
@@ -127,6 +128,10 @@ pub(super) fn vk_format(format: wgpu::TextureFormat) -> Result<u32, UpscaleError
         wgpu::TextureFormat::Rgb10a2Unorm => Format::A2B10G10R10_UNORM_PACK32,
         wgpu::TextureFormat::Rg11b10Ufloat => Format::B10G11R11_UFLOAT_PACK32,
         wgpu::TextureFormat::R8Unorm => Format::R8_UNORM,
+        // A window's, for Frame Generation.
+        wgpu::TextureFormat::Rgba8UnormSrgb => Format::R8G8B8A8_SRGB,
+        wgpu::TextureFormat::Bgra8Unorm => Format::B8G8R8A8_UNORM,
+        wgpu::TextureFormat::Bgra8UnormSrgb => Format::B8G8R8A8_SRGB,
         other => {
             return Err(UpscaleError::Failed(format!(
                 "DLSS on Vulkan is not given {other:?} textures"
@@ -886,12 +891,21 @@ impl Prepare {
         Self::with_sampled_and_storage(device, sampled, wgpu::TextureFormat::Rgba16Float)
     }
 
+    /// A pass binding `sampled` textures and nothing else.
+    pub(super) fn sampling(device: &wgpu::Device, sampled: u32) -> Self {
+        Self::binding(device, sampled, None)
+    }
+
     /// A pass binding `sampled` textures and then one storage texture of `storage` format.
     pub(super) fn with_sampled_and_storage(
         device: &wgpu::Device,
         sampled: u32,
         storage: wgpu::TextureFormat,
     ) -> Self {
+        Self::binding(device, sampled, Some(storage))
+    }
+
+    fn binding(device: &wgpu::Device, sampled: u32, storage: Option<wgpu::TextureFormat>) -> Self {
         let mut entries: Vec<wgpu::BindGroupLayoutEntry> = (0..sampled)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -904,16 +918,16 @@ impl Prepare {
                 count: None,
             })
             .collect();
-        entries.push(wgpu::BindGroupLayoutEntry {
+        entries.extend(storage.map(|format| wgpu::BindGroupLayoutEntry {
             binding: sampled,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::StorageTexture {
                 access: wgpu::StorageTextureAccess::WriteOnly,
-                format: storage,
+                format,
                 view_dimension: wgpu::TextureViewDimension::D2,
             },
             count: None,
-        });
+        }));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee dlss prepare"),
             entries: &entries,

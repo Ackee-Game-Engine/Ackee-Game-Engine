@@ -249,12 +249,35 @@ pub fn begin_frame(number: u32, camera: Option<FrameGenerationCamera>) {
     frame.camera = camera;
 }
 
+/// What a frame's constants say besides its camera.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FrameView {
+    /// In render pixels, +y up.
+    pub(super) jitter: [f32; 2],
+    pub(super) output_size: [u32; 2],
+    pub(super) near: f32,
+    pub(super) far: f32,
+    pub(super) vertical_fov: f32,
+}
+
+impl From<&UpscaleInputs<'_>> for FrameView {
+    fn from(inputs: &UpscaleInputs<'_>) -> Self {
+        Self {
+            jitter: inputs.jitter,
+            output_size: inputs.output_size,
+            near: inputs.near,
+            far: inputs.far,
+            vertical_fov: inputs.vertical_fov,
+        }
+    }
+}
+
 /// The token of the frame being recorded, with its constants set for `viewport` from the
 /// feature's inputs, seen by the camera [`begin_frame`] gave, or else by `camera`.
 pub(super) fn frame_token(
     streamline: &Streamline,
     viewport: u32,
-    inputs: &UpscaleInputs<'_>,
+    view: &FrameView,
     camera: Option<FrameGenerationCamera>,
     reset: bool,
 ) -> Result<Token, UpscaleError> {
@@ -270,7 +293,7 @@ pub(super) fn frame_token(
         frame.set.clear();
     }
     let token = streamline.token(frame.number).map_err(failed)?;
-    let constants = constants(inputs, frame.camera.or(camera).as_ref(), reset)?;
+    let constants = constants(view, frame.camera.or(camera).as_ref(), reset)?;
     streamline
         .set_constants(&constants, token, viewport)
         .map_err(failed)?;
@@ -292,19 +315,14 @@ const IDENTITY: sys::Matrix = [
 ];
 
 fn constants(
-    inputs: &UpscaleInputs<'_>,
+    view: &FrameView,
     camera: Option<&FrameGenerationCamera>,
     reset: bool,
 ) -> Result<sys::Constants, UpscaleError> {
     use sys::Structure as _;
-    let aspect = inputs.output_size[0] as f32 / inputs.output_size[1].max(1) as f32;
-    let camera = super::dlssg::camera_constants(
-        camera,
-        inputs.near,
-        inputs.far,
-        inputs.vertical_fov,
-        aspect,
-    )?;
+    let aspect = view.output_size[0] as f32 / view.output_size[1].max(1) as f32;
+    let camera =
+        super::dlssg::camera_constants(camera, view.near, view.far, view.vertical_fov, aspect)?;
     Ok(sys::Constants {
         header: sys::Constants::header(),
         view_to_clip: rows(camera.view_to_clip),
@@ -312,7 +330,7 @@ fn constants(
         clip_to_lens_clip: IDENTITY,
         clip_to_previous_clip: rows(camera.clip_to_prev_clip),
         previous_clip_to_clip: rows(camera.prev_clip_to_clip),
-        jitter: [inputs.jitter[0], -inputs.jitter[1]],
+        jitter: [view.jitter[0], -view.jitter[1]],
         // Ours is an NDC delta, current minus previous, +y up; Streamline multiplies by the
         // render size and wants pixels towards the previous frame, +y down.
         motion_scale: [-0.5, 0.5],
@@ -321,9 +339,9 @@ fn constants(
         camera_up: camera.up,
         camera_right: camera.right,
         camera_forward: camera.forward,
-        near: inputs.near,
-        far: inputs.far,
-        vertical_fov: inputs.vertical_fov,
+        near: view.near,
+        far: view.far,
+        vertical_fov: view.vertical_fov,
         aspect,
         invalid_motion: 0.0,
         depth_inverted: sys::FALSE,

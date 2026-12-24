@@ -1288,3 +1288,31 @@ fn dlss_models_on_vulkan() {
     models_in_every_mode(&gpu);
     models_switch_while_drawing(&gpu);
 }
+
+/// Streamline serves one device at a time: after it has shut down with one, it starts again for
+/// another, on either API, and DLSS draws the same frames there.
+#[test]
+fn streamline_starts_again_after_it_shut_down() {
+    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !on_streamline() {
+        return;
+    }
+    let mut first: Option<Vec<[f32; 3]>> = None;
+    for turn in 0..4 {
+        let gpu = if turn % 2 == 0 {
+            vulkan_gpu()
+        } else {
+            d3d12_gpu()
+        };
+        let Some(gpu) = gpu else { return };
+        let scene = Scene::new(&gpu.device);
+        let mut dlss = Dlss::new(&gpu.device, &gpu.queue).unwrap();
+        assert_eq!(dlss.runtime(), "streamline");
+        let pixels = run(&gpu, &scene, &mut dlss, [1280, 720], AS_DOCUMENTED, 0..8);
+        if turn % 2 == 0 {
+            let same = first.get_or_insert_with(|| pixels.clone()) == &pixels;
+            assert!(same, "the frames differ after a restart");
+        }
+        eprintln!("start {}: DLSS on {:?}", turn + 1, gpu.info.backend);
+    }
+}

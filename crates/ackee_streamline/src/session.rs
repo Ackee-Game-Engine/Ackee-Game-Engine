@@ -99,7 +99,9 @@ impl std::fmt::Debug for Streamline {
     }
 }
 
-static SESSION: OnceLock<Result<Streamline, Unavailable>> = OnceLock::new();
+/// The Streamline started last. Each start is leaked: what holds one (an upscaler, a latency
+/// backend) may outlive its shutting down, and a process starts very few.
+static SESSION: Mutex<Option<&'static Streamline>> = Mutex::new(None);
 
 /// Streamline's messages, into the engine's log.
 unsafe extern "C" fn log(kind: u32, message: *const c_char) {
@@ -140,34 +142,32 @@ macro_rules! feature_function {
 }
 
 impl Streamline {
-    /// Loads Streamline and starts it, before any graphics device it is to serve is made. The
-    /// first call decides for the process; a later one gets the same Streamline, or an error if
-    /// it asks for another graphics API.
+    /// Loads Streamline and starts it, before the graphics device it is to serve is made. While
+    /// one runs, it is what is returned, or an error where it runs for the other graphics API;
+    /// once it was shut down a new one starts.
     pub fn start(options: &Options) -> Result<&'static Self, Unavailable> {
-        let session = SESSION
-            .get_or_init(|| Self::load(options))
-            .as_ref()
-            .map_err(Clone::clone)?;
-        if !session.is_running() {
-            return Err(Unavailable(
-                "Streamline was shut down; it starts once in a process".into(),
-            ));
+        let mut current = SESSION
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(session) = current.filter(|session| session.is_running()) {
+            if session.api != options.api {
+                return Err(Unavailable(format!(
+                    "Streamline is running for {:?} and cannot serve {:?} as well",
+                    session.api, options.api
+                )));
+            }
+            return Ok(session);
         }
-        if session.api != options.api {
-            return Err(Unavailable(format!(
-                "Streamline is running for {:?} and cannot serve {:?} as well",
-                session.api, options.api
-            )));
-        }
+        let session: &'static Self = Box::leak(Box::new(Self::load(options)?));
+        *current = Some(session);
         Ok(session)
     }
 
     /// The running Streamline, if one was started.
     pub fn current() -> Option<&'static Self> {
         SESSION
-            .get()?
-            .as_ref()
-            .ok()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .filter(|session| session.is_running())
     }
 

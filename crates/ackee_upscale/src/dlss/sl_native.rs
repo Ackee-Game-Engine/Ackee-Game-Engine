@@ -332,7 +332,7 @@ impl Inner {
         let token = streamline::frame_token(
             self.streamline,
             self.viewport.0,
-            inputs,
+            &inputs.into(),
             None,
             inputs.reset || changed,
         )?;

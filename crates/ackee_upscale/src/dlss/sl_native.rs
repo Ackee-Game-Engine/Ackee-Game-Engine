@@ -333,6 +333,7 @@ impl Inner {
             self.streamline,
             self.viewport.0,
             inputs,
+            None,
             inputs.reset || changed,
         )?;
 

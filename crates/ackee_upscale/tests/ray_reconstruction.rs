@@ -92,6 +92,9 @@ fn ray_reconstruction_says_why_it_is_unavailable() {
 // Devices.
 
 struct Gpu {
+    /// Streamline stops before the device goes.
+    #[cfg(windows)]
+    _streamline: Option<dlss::streamline::Session>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     info: wgpu::AdapterInfo,
@@ -140,7 +143,53 @@ fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
     }
 }
 
+/// Whether this run is of DLSS on Streamline (`tests/dlss.rs` says how).
+fn on_streamline() -> bool {
+    std::env::var("ACKEE_DLSS_RUNTIME").is_ok_and(|value| value == "streamline")
+}
+
+/// A device of `backends` that Streamline serves.
+#[cfg(windows)]
+fn streamline_gpu(backends: wgpu::Backends) -> Option<Gpu> {
+    use ackee_streamline::Feature;
+    use ackee_upscale::dlss::streamline;
+    let instance = match streamline::create_instance(
+        &wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        },
+        &[Feature::SuperResolution, Feature::RayReconstruction],
+    ) {
+        Ok(instance) => instance,
+        Err(why) => return skip(why),
+    };
+    let Some(adapter) = nvidia_adapter(&instance, backends) else {
+        return skip("no NVIDIA adapter through Streamline");
+    };
+    if let Err(why) = streamline::supported(&adapter, Feature::RayReconstruction) {
+        return skip(why);
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor()))
+        .expect("a device through Streamline");
+    let session = streamline::adopt(&device);
+    assert!(session.is_some(), "Streamline takes the device");
+    Some(Gpu {
+        _streamline: session,
+        device,
+        queue,
+        info: adapter.get_info(),
+    })
+}
+
+#[cfg(not(windows))]
+fn streamline_gpu(_: wgpu::Backends) -> Option<Gpu> {
+    skip("Streamline is for Windows only")
+}
+
 fn d3d12_gpu() -> Option<Gpu> {
+    if on_streamline() {
+        return streamline_gpu(wgpu::Backends::DX12);
+    }
     if let Err(why) = shim_ready() {
         return skip(why);
     }
@@ -157,6 +206,8 @@ fn d3d12_gpu() -> Option<Gpu> {
     let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor()))
         .expect("a D3D12 device on the NVIDIA adapter");
     Some(Gpu {
+        #[cfg(windows)]
+        _streamline: None,
         device,
         queue,
         info: adapter.get_info(),
@@ -164,6 +215,9 @@ fn d3d12_gpu() -> Option<Gpu> {
 }
 
 fn vulkan_gpu() -> Option<Gpu> {
+    if on_streamline() {
+        return streamline_gpu(wgpu::Backends::VULKAN);
+    }
     if let Err(why) = shim_ready() {
         return skip(why);
     }
@@ -185,6 +239,8 @@ fn vulkan_gpu() -> Option<Gpu> {
     let (device, queue) = dlss::request_vulkan_device(&adapter, &device_descriptor())
         .expect("a Vulkan device with NGX's extensions");
     Some(Gpu {
+        #[cfg(windows)]
+        _streamline: None,
         device,
         queue,
         info: adapter.get_info(),
@@ -1020,13 +1076,8 @@ fn ray_reconstruction_denoises_on_d3d12() {
     exercise(&gpu, Layout::Octahedral, Layout::WorldSpace);
 }
 
-#[test]
-fn ray_reconstruction_denoises_on_vulkan() {
-    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(gpu) = vulkan_gpu() else { return };
-    eprintln!("Vulkan on {}", gpu.info.name);
-
-    // A device wgpu made on its own lacks NGX's extensions, and Ray Reconstruction says so.
+/// A device wgpu made on its own lacks NGX's extensions, and Ray Reconstruction says so.
+fn a_plain_vulkan_device_says_what_it_lacks() {
     let plain = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -1042,7 +1093,17 @@ fn ray_reconstruction_denoises_on_vulkan() {
         Ok(_) => eprintln!("wgpu already enables every extension NGX asks for"),
     }
     drop((device, queue));
+}
 
+#[test]
+fn ray_reconstruction_denoises_on_vulkan() {
+    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(gpu) = vulkan_gpu() else { return };
+    eprintln!("Vulkan on {}", gpu.info.name);
+
+    if !on_streamline() {
+        a_plain_vulkan_device_says_what_it_lacks();
+    }
     exercise(&gpu, Layout::WorldSpace, Layout::Octahedral);
 }
 

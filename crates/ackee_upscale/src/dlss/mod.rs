@@ -117,6 +117,8 @@ mod shim;
 #[cfg(windows)]
 mod sl_native;
 #[cfg(windows)]
+mod sl_rr;
+#[cfg(windows)]
 pub mod streamline;
 #[cfg(windows)]
 mod vulkan;

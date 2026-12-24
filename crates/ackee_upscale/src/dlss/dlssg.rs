@@ -200,6 +200,12 @@ fn invert(m: &Matrix) -> Option<Matrix> {
     Some(inverse.map(|value| value / determinant))
 }
 
+/// The inverse of a column-major matrix, or `None` when it has none.
+#[cfg(windows)]
+pub(super) fn inverse(matrix: &[f32; 16]) -> Option<[f32; 16]> {
+    invert(&widen(matrix)).map(|inverse| narrow(&inverse))
+}
+
 const IDENTITY: Matrix = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];

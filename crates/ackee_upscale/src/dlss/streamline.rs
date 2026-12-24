@@ -250,11 +250,12 @@ pub fn begin_frame(number: u32, camera: Option<FrameGenerationCamera>) {
 }
 
 /// The token of the frame being recorded, with its constants set for `viewport` from the
-/// feature's inputs.
+/// feature's inputs, seen by the camera [`begin_frame`] gave, or else by `camera`.
 pub(super) fn frame_token(
     streamline: &Streamline,
     viewport: u32,
     inputs: &UpscaleInputs<'_>,
+    camera: Option<FrameGenerationCamera>,
     reset: bool,
 ) -> Result<Token, UpscaleError> {
     let mut frame = FRAME
@@ -269,7 +270,7 @@ pub(super) fn frame_token(
         frame.set.clear();
     }
     let token = streamline.token(frame.number).map_err(failed)?;
-    let constants = constants(inputs, frame.camera.as_ref(), reset)?;
+    let constants = constants(inputs, frame.camera.or(camera).as_ref(), reset)?;
     streamline
         .set_constants(&constants, token, viewport)
         .map_err(failed)?;
@@ -279,7 +280,7 @@ pub(super) fn frame_token(
 
 /// `glam`'s column-major array of a matrix for column vectors is, read by rows, the same
 /// transform's matrix for row vectors, which is what Streamline takes.
-fn rows(matrix: [f32; 16]) -> sys::Matrix {
+pub(super) fn rows(matrix: [f32; 16]) -> sys::Matrix {
     std::array::from_fn(|row| std::array::from_fn(|column| matrix[row * 4 + column]))
 }
 

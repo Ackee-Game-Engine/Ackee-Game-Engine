@@ -191,9 +191,27 @@ pub struct RayReconstructionGuides<'a> {
 /// documentation.
 pub struct DlssRayReconstruction {
     #[cfg(windows)]
-    inner: super::rr_native::RrInner,
+    inner: Runtime,
     #[cfg(not(windows))]
     inner: std::convert::Infallible,
+}
+
+/// What runs Ray Reconstruction, as for [`super::Dlss`].
+#[cfg(windows)]
+enum Runtime {
+    Streamline(Box<super::sl_rr::Inner>),
+    Ngx(Box<super::rr_native::RrInner>),
+}
+
+/// Reads or calls the same member of whichever runtime there is.
+#[cfg(windows)]
+macro_rules! runtime {
+    ($inner:expr, $name:ident => $body:expr) => {
+        match $inner {
+            Runtime::Streamline($name) => $body,
+            Runtime::Ngx($name) => $body,
+        }
+    };
 }
 
 impl std::fmt::Debug for DlssRayReconstruction {
@@ -227,6 +245,13 @@ impl DlssRayReconstruction {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, UpscaleError> {
         #[cfg(windows)]
         {
+            if let Some(streamline) = super::streamline::serving(device) {
+                return Ok(Self {
+                    inner: Runtime::Streamline(Box::new(super::sl_rr::Inner::new(
+                        streamline, device,
+                    )?)),
+                });
+            }
             Self::new_with_shim_from(device, queue, &super::shim::search_directories())
         }
         #[cfg(not(windows))]
@@ -261,7 +286,9 @@ impl DlssRayReconstruction {
     ) -> Result<Self, UpscaleError> {
         let shim = super::shim::load(directories)?;
         Ok(Self {
-            inner: super::rr_native::RrInner::new(shim, device, queue)?,
+            inner: Runtime::Ngx(Box::new(super::rr_native::RrInner::new(
+                shim, device, queue,
+            )?)),
         })
     }
 
@@ -269,7 +296,7 @@ impl DlssRayReconstruction {
     pub fn backend(&self) -> wgpu::Backend {
         #[cfg(windows)]
         {
-            self.inner.backend()
+            runtime!(&self.inner, inner => inner.backend())
         }
         #[cfg(not(windows))]
         {
@@ -282,7 +309,7 @@ impl DlssRayReconstruction {
     pub fn quality(&self) -> Quality {
         #[cfg(windows)]
         {
-            self.inner.quality
+            runtime!(&self.inner, inner => inner.quality)
         }
         #[cfg(not(windows))]
         {
@@ -294,7 +321,7 @@ impl DlssRayReconstruction {
     pub fn set_quality(&mut self, quality: Quality) {
         #[cfg(windows)]
         {
-            self.inner.quality = quality;
+            runtime!(&mut self.inner, inner => inner.quality = quality);
         }
         #[cfg(not(windows))]
         {
@@ -309,7 +336,7 @@ impl DlssRayReconstruction {
     pub fn optimal_render_size(&self, output: [u32; 2], quality: Quality) -> Option<[u32; 2]> {
         #[cfg(windows)]
         {
-            self.inner.optimal_render_size(output, quality)
+            runtime!(&self.inner, inner => inner.optimal_render_size(output, quality))
         }
         #[cfg(not(windows))]
         {
@@ -342,7 +369,7 @@ impl DlssRayReconstruction {
                 queue,
                 encoder,
             };
-            self.inner.record(device, queue, &mut frame, inputs, guides)
+            runtime!(&mut self.inner, inner => inner.record(device, queue, &mut frame, inputs, guides))
         }
         #[cfg(not(windows))]
         {
@@ -364,7 +391,7 @@ impl DlssRayReconstruction {
     ) -> Result<(), UpscaleError> {
         #[cfg(windows)]
         {
-            self.inner.record(device, queue, frame, inputs, guides)
+            runtime!(&mut self.inner, inner => inner.record(device, queue, frame, inputs, guides))
         }
         #[cfg(not(windows))]
         {
@@ -379,7 +406,10 @@ impl DlssRayReconstruction {
     pub fn submits(&self) -> bool {
         #[cfg(windows)]
         {
-            !self.inner.splices()
+            match &self.inner {
+                Runtime::Streamline(_) => false,
+                Runtime::Ngx(ngx) => !ngx.splices(),
+            }
         }
         #[cfg(not(windows))]
         {

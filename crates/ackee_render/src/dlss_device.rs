@@ -62,6 +62,10 @@ pub(crate) fn dlss_asked_for() -> bool {
 /// otherwise.
 pub(crate) fn create_instance(descriptor: impl Fn() -> wgpu::InstanceDescriptor) -> wgpu::Instance {
     #[cfg(windows)]
+    if let Some(instance) = crate::streamline::create_instance(&descriptor()) {
+        return instance;
+    }
+    #[cfg(windows)]
     if dlss_asked_for() {
         return windows::create_instance(descriptor);
     }
@@ -75,7 +79,7 @@ pub(crate) fn request_device(
     descriptor: &wgpu::DeviceDescriptor<'_>,
 ) -> Option<(wgpu::Device, wgpu::Queue)> {
     #[cfg(windows)]
-    if dlss_asked_for() {
+    if dlss_asked_for() && !crate::streamline::awaits_device() {
         return windows::request_device(adapter, descriptor);
     }
     let _ = (adapter, descriptor);
@@ -90,12 +94,36 @@ pub(crate) fn request_device(
     expect(dead_code, reason = "read only by the Windows Vulkan device path")
 )]
 pub(crate) fn ngx_device_extensions(adapter: &wgpu::Adapter) -> Vec<std::ffi::CString> {
+    // Streamline adds what its features need to the device itself.
     #[cfg(windows)]
-    if dlss_asked_for() {
+    if dlss_asked_for() && !crate::streamline::awaits_device() {
         return windows::ngx_device_extensions(adapter);
     }
     let _ = adapter;
     Vec::new()
+}
+
+/// Whether DLSS could run on `adapter`: what Streamline says of it where Streamline runs, and
+/// else what [`ackee_upscale::dlss::probe`] does.
+pub(crate) fn probe(adapter: &wgpu::Adapter) -> Result<(), ackee_upscale::UpscaleError> {
+    #[cfg(windows)]
+    if crate::streamline::answers() {
+        use ackee_upscale::dlss::streamline;
+        return streamline::supported(adapter, ackee_streamline::Feature::SuperResolution);
+    }
+    ackee_upscale::dlss::probe(&adapter.get_info())
+}
+
+/// Whether Ray Reconstruction could run on `adapter`, as [`probe`] for DLSS.
+pub(crate) fn probe_ray_reconstruction(
+    adapter: &wgpu::Adapter,
+) -> Result<(), ackee_upscale::UpscaleError> {
+    #[cfg(windows)]
+    if crate::streamline::answers() {
+        use ackee_upscale::dlss::streamline;
+        return streamline::supported(adapter, ackee_streamline::Feature::RayReconstruction);
+    }
+    ackee_upscale::dlss::DlssRayReconstruction::available(&adapter.get_info())
 }
 
 /// Whether `device` has what NGX needs of it: on Vulkan, every instance and device extension
@@ -107,6 +135,9 @@ pub(crate) fn ngx_extensions_enabled(
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
+        if crate::streamline::serves(device) {
+            return Ok(());
+        }
         windows::ngx_extensions_enabled(adapter, device)
     }
     #[cfg(not(windows))]

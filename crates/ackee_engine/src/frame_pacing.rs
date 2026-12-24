@@ -314,7 +314,11 @@ impl FramePacer {
         let present_mode = renderer.present_mode();
         let display_paced = present_mode.is_some_and(ackee_render::presentation::waits_for_display);
         let generating = renderer.frame_generation() && renderer.frame_generation_available();
-        let presents_per_frame = if generating { 2 } else { 1 };
+        // Two, or as many as DLSS Multi Frame Generation shows for each frame drawn.
+        let presents_per_frame = match generating {
+            true => u32::from(renderer.frame_generation_multiplier()).max(2),
+            false => 1,
+        };
         let interval = limit_interval(
             renderer.frame_rate_limit(),
             renderer.display_refresh_rate(),

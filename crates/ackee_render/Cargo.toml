@@ -49,6 +49,8 @@ serde.workspace = true
 # Vulkan under wgpu-hal. The same `ash` wgpu-hal 30 builds (MIT or Apache-2.0), so it adds
 # nothing to the build; Windows only, as the DLSS path is.
 [target.'cfg(windows)'.dependencies]
+# NVIDIA Streamline (Phase 117a, `streamline.rs`), loaded at run time.
+ackee_streamline.workspace = true
 ash.workspace = true
 # Keeps DXC's `dxil.dll` loaded by its full path, so the compiler the renderer names finds it
 # wherever the pair lives (Phase 28b, `backend.rs`). Already in the build for ackee_upscale.

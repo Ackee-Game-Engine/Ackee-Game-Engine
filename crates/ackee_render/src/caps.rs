@@ -247,10 +247,7 @@ impl RenderCaps {
             Self::ray_reconstruction_forced_off(),
             caps.dlss,
             caps.ray_query,
-            || {
-                ackee_upscale::dlss::DlssRayReconstruction::available(&adapter.get_info())
-                    .map_err(|error| why(&error))
-            },
+            || crate::dlss_device::probe_ray_reconstruction(adapter).map_err(|error| why(&error)),
         )
     }
 
@@ -335,7 +332,7 @@ impl RenderCaps {
             tier,
             Self::dlss_forced_off(),
             crate::dlss_device::dlss_asked_for(),
-            || ackee_upscale::dlss::probe(&adapter.get_info()).map_err(|error| why(&error)),
+            || crate::dlss_device::probe(adapter).map_err(|error| why(&error)),
             || crate::dlss_device::ngx_extensions_enabled(adapter, device),
         )
     }
@@ -537,7 +534,7 @@ impl RenderCaps {
             // Only where DLSS was asked for is the shim loaded to answer.
             dlss: detected.tier == Tier::Full
                 && crate::dlss_device::dlss_asked_for()
-                && ackee_upscale::dlss::probe(&adapter.get_info()).is_ok(),
+                && crate::dlss_device::probe(adapter).is_ok(),
             // Answered by the renderer once DLSS and ray queries are narrowed to its device
             // ([`RenderCaps::why_no_ray_reconstruction`]).
             ray_reconstruction: false,

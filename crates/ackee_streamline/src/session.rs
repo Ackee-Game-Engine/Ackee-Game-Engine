@@ -112,9 +112,9 @@ unsafe extern "C" fn log(kind: u32, message: *const c_char) {
     let message = unsafe { CStr::from_ptr(message) }.to_string_lossy();
     let message = message.trim_end();
     match kind {
-        0 => tracing::debug!(target: "streamline", "{message}"),
-        // Warnings are frequent and mostly about how Streamline itself is configured.
-        1 => tracing::info!(target: "streamline", "warning: {message}"),
+        0 => tracing::trace!(target: "streamline", "{message}"),
+        // Dozens at each start, nearly all about plugins and hooks that were not asked for.
+        1 => tracing::debug!(target: "streamline", "{message}"),
         _ => tracing::warn!(target: "streamline", "{message}"),
     }
 }

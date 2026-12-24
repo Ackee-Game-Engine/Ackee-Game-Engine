@@ -42,6 +42,13 @@ pub const RENDERING: &[Def] = &[
     )
     .with_env(&[EnvAlias::value("ACKEE_DLSS")]),
     Def::switch(
+        "r.streamline",
+        "NVIDIA Streamline where the machine has it, for DLSS and Reflex; off makes the renderer \
+         without it",
+        SHIP,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_STREAMLINE")]),
+    Def::switch(
         "r.ray_reconstruction",
         "DLSS Ray Reconstruction where it can run; off keeps Super Resolution and the \
          engine's own reflection denoiser",

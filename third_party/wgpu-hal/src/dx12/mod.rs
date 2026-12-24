@@ -861,6 +861,8 @@ pub struct Device {
     shader_compiled: parking_lot::Condvar,
     counters: Arc<wgt::HalCounters>,
     limits: wgt::Limits,
+    // Ackee: as `Queue::_made_by`, for `present_queue`.
+    _queue_made_by: Direct3D12::ID3D12Device,
 }
 
 impl Drop for Device {
@@ -888,6 +890,9 @@ pub struct Queue {
     idle_fence_value: AtomicU64,
     pending_waits: Mutex<Vec<(Direct3D12::ID3D12Fence, u64)>>,
     pending_signals: Mutex<Vec<(Direct3D12::ID3D12Fence, u64)>>,
+    // Ackee: the device `raw` was made by, an interposer's proxy where there is one: it must
+    // outlive the queue (see `Interposer`), so it comes after it.
+    _made_by: Direct3D12::ID3D12Device,
 }
 
 impl Queue {

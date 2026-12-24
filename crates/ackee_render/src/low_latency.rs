@@ -279,6 +279,17 @@ pub struct DriverStatus {
 pub trait LatencyBackend: Send + Sync {
     fn technology(&self) -> LatencyTechnology;
 
+    /// What the technology is reached through, for the log.
+    fn interface(&self) -> &'static str {
+        "the driver"
+    }
+
+    /// Whether a frame generator that stands behind the window's swapchain runs with this
+    /// backend: Streamline's DLSS Frame Generation, which needs its own Reflex.
+    fn generates_frames(&self) -> bool {
+        false
+    }
+
     /// Sets the mode and the least frame interval. Called only when either changes.
     fn set_sleep_mode(&self, settings: SleepSettings) -> Result<(), String>;
 
@@ -406,6 +417,8 @@ pub struct LowLatency {
     frame: AtomicU64,
     /// Whether the driver is left alone ([`LowLatency::hold`]).
     held: AtomicBool,
+    /// Whether frame generation needs the mode on ([`LowLatency::require`]).
+    required: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -435,6 +448,7 @@ impl LowLatency {
             backend: Ok(backend),
             frame: AtomicU64::new(0),
             held: AtomicBool::new(false),
+            required: AtomicBool::new(false),
             state: Mutex::default(),
         })
     }
@@ -445,6 +459,7 @@ impl LowLatency {
             backend: Err(why),
             frame: AtomicU64::new(0),
             held: AtomicBool::new(false),
+            required: AtomicBool::new(false),
             state: Mutex::default(),
         })
     }
@@ -460,6 +475,7 @@ impl LowLatency {
             Ok(backend) => {
                 tracing::info!(
                     technology = backend.technology().name(),
+                    through = backend.interface(),
                     "the window has a low latency mode"
                 );
                 Self::with_backend(backend)
@@ -501,6 +517,17 @@ impl LowLatency {
             return Err(Unavailable::NotAskedFor);
         }
         let info = adapter.get_info();
+        // Streamline's Reflex wherever Streamline serves the window: its Frame Generation runs
+        // with no other. The driver's own interfaces are for a window without it.
+        #[cfg(windows)]
+        if crate::streamline::serves(device) {
+            match crate::streamline::StreamlineLowLatency::new(adapter, device) {
+                Ok(backend) => return Ok(Box::new(backend)),
+                Err(reason) => {
+                    tracing::info!(%reason, "no Reflex through Streamline; asking the driver");
+                }
+            }
+        }
         #[cfg(windows)]
         match info.backend {
             wgpu::Backend::Vulkan => {
@@ -560,6 +587,28 @@ impl LowLatency {
         self.state().mode
     }
 
+    /// The mode in force: what was asked for, or [`LowLatencyMode::On`] where that is off and
+    /// frame generation needs one.
+    pub fn effective_mode(&self) -> LowLatencyMode {
+        match self.mode() {
+            LowLatencyMode::Off if self.required.load(Ordering::Acquire) => LowLatencyMode::On,
+            asked => asked,
+        }
+    }
+
+    /// Keeps the mode on whatever is asked for, or stops keeping it: NVIDIA's Frame Generation
+    /// runs only with Reflex. What was asked for is kept, and reads back, meanwhile.
+    pub(crate) fn require(&self, required: bool) {
+        self.required.store(required, Ordering::Release);
+    }
+
+    /// Whether Streamline's frame generation can run on this window: Streamline drives the mode,
+    /// and it is not held.
+    pub(crate) fn generates_frames(&self) -> bool {
+        self.driver()
+            .is_some_and(|backend| backend.generates_frames())
+    }
+
     /// Asks for a mode. The driver is told at the next [`LowLatency::sleep`].
     pub fn set_mode(&self, mode: LowLatencyMode) {
         self.state().mode = mode;
@@ -569,7 +618,7 @@ impl LowLatency {
     /// frame rate limiter then stands aside, and its limit goes to the driver
     /// ([`LowLatency::set_minimum_interval`]).
     pub fn paces_frames(&self) -> bool {
-        self.driver().is_some() && self.mode() != LowLatencyMode::Off
+        self.driver().is_some() && self.effective_mode() != LowLatencyMode::Off
     }
 
     /// The least time between frame starts the driver is to keep while it paces frames;
@@ -681,13 +730,14 @@ impl LowLatency {
 
     /// Tells the driver what is asked of it, where that changed since it was last told.
     fn apply(&self, backend: &dyn LatencyBackend) {
+        let mode = self.effective_mode();
         let wanted = {
             let state = self.state();
             let wanted = SleepSettings {
-                mode: state.mode,
+                mode,
                 // The driver keeps the limit only while it paces frames; otherwise the
                 // engine's own limiter does.
-                minimum_interval_us: match state.mode {
+                minimum_interval_us: match mode {
                     LowLatencyMode::Off => 0,
                     LowLatencyMode::On | LowLatencyMode::Boost => state.minimum_interval_us,
                 },

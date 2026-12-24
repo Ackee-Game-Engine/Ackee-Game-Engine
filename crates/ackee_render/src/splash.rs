@@ -418,7 +418,11 @@ impl Showing {
     /// The background alone, by a render pass that only clears: for a surface the picture
     /// cannot be copied into.
     fn clear(&self, texture: &wgpu::Texture) {
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // Through the sRGB view of a plain image, where the window has such images.
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: self.config.view_formats.first().copied(),
+            ..Default::default()
+        });
         let linear = |c: u8| {
             let c = f64::from(c) / 255.0;
             match c <= 0.04045 {

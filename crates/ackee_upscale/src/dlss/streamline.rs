@@ -188,6 +188,11 @@ pub fn adopt(device: &wgpu::Device) -> Option<Session> {
     })
 }
 
+/// Whether Streamline serves a device.
+pub fn serves_any() -> bool {
+    SERVED.load(Ordering::Acquire) != 0
+}
+
 /// Streamline, where it runs and serves `device`.
 pub fn serving(device: &wgpu::Device) -> Option<&'static Streamline> {
     let streamline = Streamline::current()?;

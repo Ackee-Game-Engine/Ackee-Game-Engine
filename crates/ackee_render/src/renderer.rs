@@ -1964,7 +1964,11 @@ pub(crate) struct FrameSettings {
     dlss: bool,
     dlss_model: ackee_upscale::dlss::DlssModel,
     /// Frame generation, V-Sync and dynamic resolution as asked for.
-    frame_generation: bool,
+    frame_generation: crate::FrameGenerationMode,
+    frame_generation_paused: bool,
+    /// The display's refresh rate and the target frame rate, for the multiplier; 0 unknown.
+    refresh_rate: f32,
+    generation_target: f32,
     vsync: crate::VsyncMode,
     dynamic: DynamicRequest,
     debug_view: DebugView,
@@ -2307,6 +2311,10 @@ pub struct Renderer {
     assets: RenderAssets,
     /// The half that draws, reached through what each reach becomes with a render thread.
     frame: FrameHalf,
+    /// Stops NVIDIA Streamline, where it serves this renderer. Last, so that the window's
+    /// swapchain and everything recorded with Streamline are gone when it does.
+    #[cfg(windows)]
+    _streamline: Option<crate::streamline::Guard>,
 }
 
 /// The frame half as the [`Renderer`]'s own methods reach it (Phase 23, steps 4 and 5).
@@ -2561,6 +2569,8 @@ struct FramePublished {
     target_generation: u64,
     frame_generation_available: bool,
     frame_generator: Option<&'static str>,
+    generation_capability: crate::frame_generation::Capability,
+    generation_times: u8,
     presented_frames: u64,
     generated_frames: u64,
     pending_present: bool,
@@ -2628,7 +2638,9 @@ impl FramePublished {
             target_generation: frame.target_generation,
             frame_generation_available: frame.frame_generation_available(),
             frame_generator: frame.frame_generation.generator_name(),
-            presented_frames: log.presented(),
+            generation_capability: frame.frame_generation.capability(),
+            generation_times: frame.frame_generation.times(),
+            presented_frames: log.shown(),
             generated_frames: log.generated(),
             pending_present: frame.frame_generation.pending(),
             recent_presents: recent
@@ -3466,6 +3478,8 @@ struct HeldFrame {
     surface: std::sync::Arc<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// What the window is drawn in ([`window_view`]).
+    format: wgpu::TextureFormat,
     /// The copy into the window's texture, and its inputs.
     pipeline: wgpu::RenderPipeline,
     generated: Option<wgpu::BindGroup>,
@@ -3847,7 +3861,7 @@ fn present_held_image(
     }?;
     // The copy is recorded before the wait, so that what is left at the image's time is the
     // submit and the present.
-    let view = texture.texture.create_view(&Default::default());
+    let view = window_view(&texture.texture, held.format);
     let mut encoder = held
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -3926,6 +3940,7 @@ impl RenderFrame {
             && self.pipelined
             && matches!(self.target, Target::Surface { .. })
             && self.frame_generation.enabled()
+            && !self.frame_generation.behind_swapchain()
             && self.frame_generation_available()
     }
 
@@ -4110,6 +4125,7 @@ impl RenderFrame {
                 surface: std::sync::Arc::clone(surface),
                 device: self.device.clone(),
                 queue: self.queue.clone(),
+                format: self.color_format,
                 pipeline,
                 generated: present_generated.then_some(generated),
                 real,
@@ -4420,6 +4436,9 @@ pub(crate) struct RenderFrame {
     /// markers (see [`FrameSettings`]).
     low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
     latency_frame: u64,
+    /// The display's refresh rate, and what frame generation's dynamic mode aims at; 0 unknown.
+    refresh_rate: f32,
+    generation_target: f32,
 
     scene: ScenePipelines,
     /// The frame bind group layout per tier (Full only where the GPU has it).
@@ -4948,6 +4967,18 @@ impl Renderer {
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(RenderError::SurfaceUnsupported)?;
         config.format = format.ok_or(RenderError::SurfaceUnsupported)?;
+        // Streamline's Frame Generation takes no sRGB swapchain on Vulkan, so there the window's
+        // images are the same bytes under a plain format, drawn through sRGB views
+        // ([`window_view`]). (wgpu makes every D3D12 swapchain that way.)
+        #[cfg(windows)]
+        if crate::streamline::serves(&device)
+            && config.format.is_srgb()
+            && adapter.get_info().backend == wgpu::Backend::Vulkan
+            && caps.formats.contains(&config.format.remove_srgb_suffix())
+        {
+            config.view_formats = vec![config.format];
+            config.format = config.format.remove_srgb_suffix();
+        }
         // `vsync` is where the window starts; `vsync` and `vsync_mode` by name change it later.
         let vsync_mode = match vsync {
             true => crate::VsyncMode::On,
@@ -5994,7 +6025,10 @@ impl Renderer {
             },
             dlss: true,
             dlss_model: ackee_upscale::dlss::DlssModel::Auto,
-            frame_generation: frame_generation.enabled(),
+            frame_generation: frame_generation.mode(),
+            frame_generation_paused: false,
+            refresh_rate: 0.0,
+            generation_target: 0.0,
             vsync: Default::default(),
             dynamic: DynamicRequest {
                 enabled: dynamic.enabled,
@@ -6039,7 +6073,11 @@ impl Renderer {
         // (`with_surface_hdr`).
         let low_latency =
             crate::low_latency::LowLatency::unavailable(crate::low_latency::Unavailable::NoWindow);
+        #[cfg(windows)]
+        let streamline = crate::streamline::guard(&device);
         let mut renderer = Self {
+            #[cfg(windows)]
+            _streamline: streamline,
             assets: RenderAssets {
                 frame_rate_limit: 0.0,
                 display_refresh_rate: 0.0,
@@ -6157,6 +6195,8 @@ impl Renderer {
                 profiler_frame: None,
                 low_latency,
                 latency_frame: 0,
+                refresh_rate: 0.0,
+                generation_target: 0.0,
                 frame_layout_full,
                 frame_layout_downlevel,
                 shadow_sampler,
@@ -9973,6 +10013,7 @@ impl RenderFrame {
         // out first, before the surface changes under it.
         self.flush_real_present();
         self.frame_generation.set_pending(false);
+        self.rest_streamline_generation();
         match &mut self.target {
             Target::Surface { surface, config } => {
                 config.width = width;
@@ -10013,16 +10054,63 @@ impl Renderer {
     /// other renderer (headless runs, replays, screenshots, `ackee render`, the editor)
     /// stores it, reads it back, and draws exactly what it draws without it. See
     /// `crate::frame_generation` (in the crate's source) for what a generating frame does.
-    pub fn set_frame_generation(&mut self, enabled: bool) {
-        self.assets.settings.frame_generation = enabled;
+    ///
+    /// Takes `true` for twice the frames, or a [`FrameGenerationMode`](crate::FrameGenerationMode);
+    /// one the machine cannot do draws the most it can.
+    pub fn set_frame_generation(&mut self, mode: impl Into<crate::FrameGenerationMode>) {
+        let mode = mode.into();
+        self.assets.settings.frame_generation = mode;
         if let Some(frame) = self.frame.eager() {
-            frame.frame_generation.set_enabled(enabled);
+            frame.frame_generation.set_mode(mode);
         }
     }
 
-    /// What [`Renderer::set_frame_generation`] last set; off by default.
+    /// Whether [`Renderer::set_frame_generation`] last asked for any; off by default.
     pub fn frame_generation(&self) -> bool {
+        self.frame_generation_mode().is_on()
+    }
+
+    /// What [`Renderer::set_frame_generation`] last set.
+    pub fn frame_generation_mode(&self) -> crate::FrameGenerationMode {
         self.assets.settings.frame_generation
+    }
+
+    /// Pauses frame generation, or goes on with it, whatever is asked for: while a game is
+    /// paused or loading, or shows a menu over the whole screen, there is no motion to
+    /// generate from, and NVIDIA asks for none. Only DLSS Frame Generation through Streamline
+    /// takes it; what was asked for is kept.
+    pub fn set_frame_generation_paused(&mut self, paused: bool) {
+        self.assets.settings.frame_generation_paused = paused;
+    }
+
+    /// What [`Renderer::set_frame_generation_paused`] last said.
+    pub fn frame_generation_paused(&self) -> bool {
+        self.assets.settings.frame_generation_paused
+    }
+
+    /// The most frames shown for each one drawn that this window can do: 0 where it generates
+    /// none, 2 with FSR 3 or on an RTX 40 card, up to 6 on an RTX 50. What
+    /// `frame_generation_max` says by name.
+    pub fn frame_generation_max(&self) -> u8 {
+        match self.frame_generation_available() {
+            true => self.frame.published().generation_capability.most,
+            false => 0,
+        }
+    }
+
+    /// How many frames were shown for the last one drawn: 1 while none are generated.
+    pub fn frame_generation_multiplier(&self) -> u8 {
+        self.frame.published().generation_times
+    }
+
+    /// The frame rate the dynamic mode aims at; 0, the default, is the display's.
+    pub fn set_frame_generation_target(&mut self, fps: f32) {
+        self.assets.settings.generation_target = if fps.is_finite() { fps.max(0.0) } else { 0.0 };
+    }
+
+    /// See [`Renderer::set_frame_generation_target`].
+    pub fn frame_generation_target(&self) -> f32 {
+        self.assets.settings.generation_target
     }
 
     /// Whether this renderer can generate frames: it presents (a window), draws on the Full
@@ -10146,7 +10234,7 @@ impl RenderFrame {
         let Some(acquired) = self.acquire()? else {
             return Ok(false);
         };
-        let view = acquired.texture().create_view(&Default::default());
+        let view = window_view(acquired.texture(), self.color_format);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -10190,13 +10278,118 @@ impl Renderer {
 }
 
 impl RenderFrame {
+    /// The V-Sync mode in force: what was asked for, or none while Streamline's Frame Generation
+    /// stands behind a Vulkan swapchain, where the two do not run together.
+    fn effective_vsync_mode(&self) -> crate::VsyncMode {
+        let vulkan = self.adapter.get_info().backend == wgpu::Backend::Vulkan;
+        match self.frame_generation.behind_swapchain() && vulkan && self.vsync_mode.waits() {
+            true => crate::VsyncMode::Off,
+            false => self.vsync_mode,
+        }
+    }
+
+    /// Whether this window's frames are to be generated by Streamline, behind its swapchain:
+    /// frame generation is on, DLSS draws, and Streamline serves the window with its Reflex.
+    fn wants_streamline_generation(&self) -> bool {
+        #[cfg(windows)]
+        {
+            matches!(self.target, Target::Surface { .. })
+                && self.frame_generation.enabled()
+                && self.frame_generation_available()
+                && !self.frame_generation.streamline_refused()
+                && self.post.settings.anti_aliasing == AntiAliasing::Dlss
+                && self.upscaling()
+                && self.upscaler_available(AntiAliasing::Dlss)
+                // Its frame generation takes sRGB and HDR10 windows, not scRGB ones.
+                && self.color_format != wgpu::TextureFormat::Rgba16Float
+                && self.low_latency.generates_frames()
+                && crate::streamline::serves(&self.device)
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Puts Streamline's Frame Generation behind the window's swapchain, or takes it away,
+    /// where that is not how it is: the swapchain is made again. Between frames, before the
+    /// window's texture is acquired.
+    fn place_streamline_generation(&mut self) {
+        #[cfg(windows)]
+        {
+            let wanted = self.wants_streamline_generation();
+            if wanted == self.frame_generation.behind_swapchain() {
+                return;
+            }
+            self.flush_real_present();
+            // Lets the generator go, which switches it off, before its plugin is unloaded.
+            self.frame_generation.release();
+            if let Err(error) = ackee_upscale::dlss::sl_generation::load(wanted) {
+                self.frame_generation
+                    .refuse_streamline(&crate::caps::why(&error));
+                if wanted {
+                    return;
+                }
+            }
+            self.frame_generation.set_behind_swapchain(wanted);
+            self.low_latency.require(wanted);
+            let present_mode = self.effective_vsync_mode().choose(&self.present_modes);
+            if let Target::Surface { surface, config } = &mut self.target {
+                config.present_mode = present_mode;
+                let (device, low_latency) = (&self.device, &self.low_latency);
+                low_latency.reconfigure(|| {
+                    crate::streamline::discard_swapchain(device, surface);
+                    surface.configure(device, config);
+                });
+            }
+            tracing::info!(
+                on = wanted,
+                ?present_mode,
+                "DLSS Frame Generation behind the window's swapchain"
+            );
+        }
+    }
+
+    /// Streamline generates nothing until the next frame says so: before the window's swapchain
+    /// changes under it, as NVIDIA asks.
+    fn rest_streamline_generation(&mut self) {
+        #[cfg(windows)]
+        if self.frame_generation.behind_swapchain() {
+            self.frame_generation.release();
+        }
+    }
+
+    /// Tells Streamline what to make of the frame being drawn.
+    #[cfg(windows)]
+    fn steer_streamline_generation(&mut self) {
+        let vsync = matches!(
+            &self.target,
+            Target::Surface { config, .. } if crate::presentation::waits_for_display(config.present_mode)
+        );
+        let known = |rate: f32| (rate > 0.0).then_some(rate);
+        let limits = crate::frame_generation::DisplayLimits {
+            direct3d: self.adapter.get_info().backend == wgpu::Backend::Dx12,
+            vsync,
+            refresh: known(self.refresh_rate),
+            target: known(self.generation_target),
+        };
+        // The render size it works its motion on while the size moves: the middle of the range.
+        let dynamic_resolution = self.dynamic.controller.as_ref().map(|controller| {
+            let (least, most) = controller.bounds();
+            let (width, height) = self.size_at((least + most) * 0.5);
+            [width, height]
+        });
+        let drawn = std::time::Duration::from_secs_f32(self.frame_real_delta.clamp(0.0, 1.0));
+        self.frame_generation
+            .steer(limits, drawn, dynamic_resolution);
+    }
+
     /// The window's surface takes the present mode for `mode`, where it is not what it has.
     fn apply_vsync_mode(&mut self, mode: crate::VsyncMode) {
         self.vsync_mode = mode;
-        let present_mode = mode.choose(&self.present_modes);
+        let present_mode = self.effective_vsync_mode().choose(&self.present_modes);
         if matches!(&self.target, Target::Surface { config, .. } if config.present_mode != present_mode)
         {
             self.flush_real_present();
+            self.rest_streamline_generation();
         }
         if let Target::Surface { surface, config } = &mut self.target
             && config.present_mode != present_mode
@@ -10296,6 +10489,7 @@ impl Renderer {
     /// said; 0 where nobody has said (headless, or a platform that does not know).
     pub fn set_display_refresh_rate(&mut self, hz: f32) {
         self.assets.display_refresh_rate = if hz.is_finite() { hz.max(0.0) } else { 0.0 };
+        self.assets.settings.refresh_rate = self.assets.display_refresh_rate;
     }
 
     /// See [`Renderer::set_display_refresh_rate`].
@@ -10592,7 +10786,7 @@ impl RenderFrame {
             self.late_target = None;
             return false;
         }
-        let (width, height, format) = (config.width, config.height, config.format);
+        let (width, height, format) = (config.width, config.height, self.color_format);
         let fits = self.late_target.as_ref().is_some_and(|(texture, _)| {
             (texture.width(), texture.height(), texture.format()) == (width, height, format)
         });
@@ -10680,6 +10874,7 @@ impl RenderFrame {
             self.frame_generation.release();
             return (false, false);
         }
+        let behind_swapchain = self.frame_generation.behind_swapchain();
         // DLSS's generator where DLSS Super Resolution draws the frame (not the FSR it may
         // have fallen back to), FSR 3's everywhere else.
         let dlss_upscales = self.upscaling()
@@ -10700,6 +10895,7 @@ impl RenderFrame {
             self.color_format,
             (self.output_width, self.output_height),
             dlss_upscales,
+            behind_swapchain,
             || match sources.build("frame_generation_present.wgsl", &defines) {
                 Ok(source) => Some(source),
                 Err(error) => {
@@ -14198,6 +14394,9 @@ impl RenderFrame {
             dlss,
             dlss_model,
             frame_generation,
+            frame_generation_paused,
+            refresh_rate,
+            generation_target,
             vsync,
             dynamic,
             debug_view,
@@ -14288,7 +14487,10 @@ impl RenderFrame {
         self.frame_camera_physical = physical_camera;
         self.profiler_frame = profiler_frame;
         self.latency_frame = latency_frame;
-        self.frame_generation.set_enabled(frame_generation);
+        self.frame_generation.set_mode(frame_generation);
+        self.frame_generation.set_paused(frame_generation_paused);
+        self.refresh_rate = refresh_rate;
+        self.generation_target = generation_target;
         if vsync != self.vsync_mode {
             self.apply_vsync_mode(vsync);
         }
@@ -16140,6 +16342,8 @@ impl RenderFrame {
         // A real frame the last frame left waiting goes out before this one is drawn: late
         // rather than never, whoever forgot to present it.
         self.present_pending()?;
+        // Before the window's texture is acquired, since it may make the swapchain again.
+        self.place_streamline_generation();
         // Whether the frame before this one generated, which the generator's history needs;
         // taken before anything can skip this frame, so a skipped frame starts it over.
         let generation_continues = self.frame_generation.take_continuing();
@@ -16486,7 +16690,22 @@ impl RenderFrame {
             near: camera.near,
             far: camera.far,
             depth_of_field: settings.depth_of_field.filter(|_| camera.perspective),
-            motion_blur: settings.motion_blur.filter(|_| camera.perspective),
+            // NVIDIA asks for half the motion blur while its Frame Generation runs: a blur is as
+            // long as a drawn frame, and twice the frames or more are shown.
+            motion_blur: settings
+                .motion_blur
+                .filter(|_| camera.perspective)
+                .map(|blur| {
+                    match self.frame_generation.behind_swapchain()
+                        && !self.frame_generation.paused()
+                    {
+                        true => crate::MotionBlur {
+                            shutter: blur.shutter * 0.5,
+                            ..blur
+                        },
+                        false => blur,
+                    }
+                }),
             debug: match self.debug_view {
                 DebugView::CircleOfConfusion => 1,
                 DebugView::Velocity => 2,
@@ -16519,6 +16738,16 @@ impl RenderFrame {
         let (generating, generation_targets_made) = match self.presents() {
             true => self.frame_generation_frame(),
             false => (false, false),
+        };
+        // Streamline's Frame Generation is told what to make of this frame, or to pause: a
+        // paused frame is drawn and presented as one that generates nothing.
+        #[cfg(windows)]
+        let generating = {
+            if generating && self.frame_generation.behind_swapchain() {
+                self.steer_streamline_generation();
+            }
+            generating
+                && !(self.frame_generation.behind_swapchain() && self.frame_generation.paused())
         };
         // A frame that was to generate late and cannot (its generator could not be made)
         // acquires here instead, as any other frame does at the top.
@@ -19270,6 +19499,17 @@ impl RenderFrame {
                 scope.placement(lens_picture),
             );
         }
+        // Streamline's features find their camera by the frame's number, which its latency
+        // markers carry too.
+        #[cfg(windows)]
+        if crate::streamline::serves(&self.device) {
+            let world_to_view = camera.projection.inverse() * view_proj;
+            let camera = self
+                .frame_generation
+                .track_camera((world_to_view, camera.projection));
+            let number = self.frame_generation.number_frame(self.latency_frame);
+            ackee_upscale::dlss::streamline::begin_frame(number, Some(camera));
+        }
         // A generating frame's numbers: the upscaler's sizes and jitter, the camera without the
         // jitter, and whether the generator starts over (see `frame_generation.rs`).
         let generation_frame = generating.then(|| {
@@ -19322,7 +19562,7 @@ impl RenderFrame {
         }
         let surface_view = surface_texture
             .as_ref()
-            .map(|t| t.texture().create_view(&Default::default()));
+            .map(|t| window_view(t.texture(), self.color_format));
         // A generating frame draws the HUD-less frame into a texture of its own: the window's
         // texture takes the generated frame, and the real one is put together when presented.
         let generation_targets = self
@@ -22988,7 +23228,8 @@ impl RenderFrame {
         let generated = match generation_frame.filter(|_| !late) {
             Some(frame) => {
                 let drew = self.frame_generation.finish_frame();
-                let present_generated = drew && !frame.reset;
+                let present_generated =
+                    drew && !frame.reset && !self.frame_generation.behind_swapchain();
                 if !present_generated && let Some(view) = surface_view.as_ref() {
                     self.frame_generation.record_real(&mut encoder, view);
                 }
@@ -23072,6 +23313,10 @@ impl RenderFrame {
                 let presented = self.present(texture, generated);
                 self.frame_generation
                     .set_pending(generated && presented.is_ok());
+                #[cfg(windows)]
+                if self.frame_generation.behind_swapchain() {
+                    self.frame_generation.after_present();
+                }
                 presented
             }
             None => Ok(()),
@@ -23754,7 +23999,13 @@ impl WindowStart {
         } = self;
         // Shown from now until the game's first frame: the build below is most of a cold start.
         crate::splash::begin(&surface, &device, &queue, &config);
-        let color_format = config.format;
+        // What the window is drawn in: its images' own format, or the view of them it is drawn
+        // through.
+        let color_format = config
+            .view_formats
+            .first()
+            .copied()
+            .unwrap_or(config.format);
         let health = crate::device_health::DeviceHealth::watch(&device);
         let mut renderer = Renderer::build(
             adapter,
@@ -23802,6 +24053,25 @@ async fn request_adapter(
 async fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let made = open_device(adapter).await?;
+    // The one Streamline serves, where it waits for one.
+    #[cfg(windows)]
+    crate::streamline::adopt(&made.0);
+    Ok(made)
+}
+
+/// The view a window's image is drawn through: in `format`, which the frame's passes were built
+/// for and which is sRGB where the image itself has to be a plain one (Streamline's window on
+/// Vulkan, configured to allow that one other view).
+fn window_view(texture: &wgpu::Texture, format: wgpu::TextureFormat) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        format: (texture.format() != format).then_some(format),
+        ..Default::default()
+    })
+}
+
+/// Makes [`request_device`]'s device.
+async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
         // A phone's cook (Phase 100A11).
         | wgpu::Features::TEXTURE_COMPRESSION_ASTC

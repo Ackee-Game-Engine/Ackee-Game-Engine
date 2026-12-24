@@ -1302,12 +1302,16 @@ fn report_latency(renderer: &Renderer) {
     let timings = low_latency.driver_timings();
     if let Some(frame) = timings.iter().rev().find(|frame| frame.complete()) {
         let after = |at: u64| (at as f64 - frame.simulation_start as f64) / 1000.0;
+        // Streamline has no marker for the input's reading.
+        let input = match frame.input_sample {
+            0 => String::new(),
+            at => format!("input {:.2}, ", after(at)),
+        };
         println!(
-            "its newest whole frame, {}, in ms after the simulation's start: input {:.2}, \
+            "its newest whole frame, {}, in ms after the simulation's start: {input}\
              simulation end {:.2}, render submit {:.2} to {:.2}, present {:.2} to {:.2}, \
              driver {:.2} to {:.2}, OS render queue {:.2} to {:.2}, GPU render {:.2} to {:.2}",
             frame.frame,
-            after(frame.input_sample),
             after(frame.simulation_end),
             after(frame.render_submit_start),
             after(frame.render_submit_end),
@@ -1359,6 +1363,25 @@ fn report_presents(world: &mut World) {
              {shown:.1} fps presented, {real:.1} fps rendered after {warmup} warm-up presents"
         ),
         None => println!("presented {presented} frames ({generated} generated)"),
+    }
+    // How long the drawn frames took, one to the next, and what the slowest hundredth came to.
+    let real: Vec<_> = timed.iter().filter(|p| !p.generated).collect();
+    let mut frames: Vec<f64> = real
+        .windows(2)
+        .map(|pair| (pair[1].at - pair[0].at).as_secs_f64() * 1000.0)
+        .collect();
+    if !frames.is_empty() {
+        frames.sort_by(f64::total_cmp);
+        let mean = frames.iter().sum::<f64>() / frames.len() as f64;
+        let slowest = &frames[frames.len() - frames.len().div_ceil(100)..];
+        let low = slowest.iter().sum::<f64>() / slowest.len() as f64;
+        println!(
+            "rendered frame times: mean {mean:.2} ms ({:.1} fps), median {:.2} ms, 1% lows \
+             {low:.2} ms ({:.1} fps)",
+            1000.0 / mean,
+            frames[frames.len() / 2],
+            1000.0 / low,
+        );
     }
     // Where frames were generated, how evenly the real frames sat between them: each real frame's
     // time after its generated frame, as a share of the time to the next generated frame. Once

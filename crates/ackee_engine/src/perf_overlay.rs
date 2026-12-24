@@ -3,7 +3,8 @@
 //! A key the games do not use — F10 unless `[debug] overlay_key` in `ackee.toml` says
 //! otherwise — shows, over the game in the UI layer:
 //!
-//! - the frame time in milliseconds and the frames a second it means;
+//! - the frame time in milliseconds and the frames a second it means; while frames are
+//!   generated, that of the frames drawn and that of the frames shown, each as both;
 //! - the CPU scopes that took longest in the last frame, and the GPU passes that took longest
 //!   in the last frame the GPU has reported (a frame or two behind);
 //! - what the renderer drew: its draw counts ([`RenderStats`]);
@@ -69,6 +70,8 @@ pub struct PerfOverlay {
     profiler_was_on: bool,
     /// The frame time, smoothed, in milliseconds.
     smoothed_ms: Option<f64>,
+    /// The renderer's counts at the last refresh, and when that was.
+    counted: Option<PresentCount>,
     frames: u32,
     memory: Option<VideoMemory>,
     lines: Vec<String>,
@@ -83,6 +86,7 @@ impl PerfOverlay {
             page: OverlayPage::Performance,
             profiler_was_on: false,
             smoothed_ms: None,
+            counted: None,
             frames: 0,
             memory: None,
             lines: Vec::new(),
@@ -120,11 +124,54 @@ pub struct VideoMemory {
     pub reserved: u64,
 }
 
+/// How many frames a window had shown at a moment, and how many of those were generated.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PresentCount {
+    pub at: std::time::Duration,
+    pub presented: u64,
+    pub generated: u64,
+}
+
+impl PresentCount {
+    fn of(renderer: &Renderer) -> Self {
+        Self {
+            at: profile::now(),
+            presented: renderer.presented_frames(),
+            generated: renderer.generated_frames(),
+        }
+    }
+}
+
+/// The frame times on either side of frame generation, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GeneratedSample {
+    /// From one frame the renderer drew to the next.
+    pub rendered_ms: f64,
+    /// From one frame the window showed to the next, generated ones included.
+    pub displayed_ms: f64,
+}
+
+impl GeneratedSample {
+    /// What the frames between two counts came to; `None` where none of them was generated.
+    pub fn between(before: PresentCount, now: PresentCount) -> Option<Self> {
+        let elapsed = now.at.checked_sub(before.at)?.as_secs_f64() * 1000.0;
+        let shown = now.presented.checked_sub(before.presented)?;
+        let generated = now.generated.checked_sub(before.generated)?;
+        let drawn = shown.checked_sub(generated)?;
+        (generated > 0 && drawn > 0).then(|| Self {
+            rendered_ms: elapsed / drawn as f64,
+            displayed_ms: elapsed / shown as f64,
+        })
+    }
+}
+
 /// What the overlay shows, gathered from the profiler and the renderer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OverlaySample {
     /// The frame time in milliseconds (smoothed by the caller).
     pub frame_ms: Option<f64>,
+    /// The two frame times while frames are generated, shown in the place of the one.
+    pub generated: Option<GeneratedSample>,
     /// The last frame the profiler finished, for its CPU scopes.
     pub cpu: Option<FrameRecord>,
     /// The last frame with GPU scopes in it.
@@ -219,12 +266,15 @@ fn top_scopes(frame: &FrameRecord, gpu: bool) -> Vec<String> {
 /// The overlay's lines for a sample.
 pub fn overlay_lines(sample: &OverlaySample) -> Vec<String> {
     let mut lines = Vec::new();
-    lines.push(match sample.frame_ms {
-        Some(frame_ms) if frame_ms > 0.0 => {
-            format!("Frame {frame_ms:.2} ms ({:.1} fps)", 1000.0 / frame_ms)
+    let time = |name: &str, ms: f64| format!("{name} {ms:.2} ms ({:.1} fps)", 1000.0 / ms);
+    match (sample.generated, sample.frame_ms) {
+        (Some(times), _) => {
+            lines.push(time("Rendered", times.rendered_ms));
+            lines.push(time("Displayed", times.displayed_ms));
         }
-        _ => "Frame -".to_owned(),
-    });
+        (None, Some(frame_ms)) if frame_ms > 0.0 => lines.push(time("Frame", frame_ms)),
+        _ => lines.push("Frame -".to_owned()),
+    }
     let track = |label: &str, frame: &Option<FrameRecord>, gpu: bool| {
         let scopes = frame
             .as_ref()
@@ -315,6 +365,7 @@ pub fn perf_overlay_system(world: &mut World) {
             profile::set_enabled(true);
             overlay.frames = 0;
             overlay.smoothed_ms = None;
+            overlay.counted = None;
             overlay.memory = None;
         } else if !overlay.profiler_was_on {
             profile::set_enabled(false);
@@ -347,8 +398,15 @@ pub fn perf_overlay_system(world: &mut World) {
                     .unwrap_or_else(|| vec!["Audio -".to_owned()]);
             }
         } else if overlay.frames % REFRESH_FRAMES == 0 {
+            let counted = world.resource::<Renderer>().map(PresentCount::of);
+            let generated = overlay
+                .counted
+                .zip(counted)
+                .and_then(|(before, now)| GeneratedSample::between(before, now));
+            overlay.counted = counted;
             let sample = OverlaySample {
                 frame_ms: overlay.smoothed_ms,
+                generated,
                 cpu,
                 gpu: last_gpu_frame(),
                 stats: world.resource::<Renderer>().map(Renderer::stats),
@@ -448,6 +506,7 @@ mod tests {
         };
         let lines = overlay_lines(&OverlaySample {
             frame_ms: Some(cpu.duration.as_secs_f64() * 1000.0),
+            generated: None,
             cpu: Some(cpu),
             gpu: Some(gpu),
             stats: Some(stats),
@@ -513,6 +572,47 @@ mod tests {
             sample.line(),
             "Latency 7.00 ms input to present; NVIDIA Reflex off"
         );
+    }
+
+    /// While frames are generated the frames drawn and the frames shown have a line each; a
+    /// stretch without one has the frame time alone.
+    #[test]
+    fn generated_frames_split_the_frame_time_in_two() {
+        let at = |ms, presented, generated| PresentCount {
+            at: Duration::from_millis(ms),
+            presented,
+            generated,
+        };
+        let sample = |before, now| {
+            overlay_lines(&OverlaySample {
+                frame_ms: Some(20.0),
+                generated: GeneratedSample::between(before, now),
+                ..Default::default()
+            })
+        };
+        // 2X: 15 frames drawn in 300 ms, 30 shown.
+        assert_eq!(
+            sample(at(1_000, 100, 40), at(1_300, 130, 55))[..2],
+            [
+                "Rendered 20.00 ms (50.0 fps)",
+                "Displayed 10.00 ms (100.0 fps)"
+            ]
+        );
+        // 4X: 15 drawn, 60 shown.
+        assert_eq!(
+            sample(at(1_000, 100, 40), at(1_300, 160, 85))[..2],
+            [
+                "Rendered 20.00 ms (50.0 fps)",
+                "Displayed 5.00 ms (200.0 fps)"
+            ]
+        );
+        for (before, now) in [
+            (at(1_000, 100, 40), at(1_300, 115, 40)),
+            // Another renderer, whose counts began again.
+            (at(1_000, 100, 40), at(1_300, 15, 5)),
+        ] {
+            assert_eq!(sample(before, now)[0], "Frame 20.00 ms (50.0 fps)");
+        }
     }
 
     #[test]

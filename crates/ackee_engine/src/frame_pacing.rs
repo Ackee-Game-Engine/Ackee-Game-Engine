@@ -132,6 +132,61 @@ impl FrameLimiter {
     }
 }
 
+/// When a frame starts while the engine presents generated frames and a low latency mode is on
+/// (Phase 117d, ADR 0149): as late as it can and still be drawn as soon.
+///
+/// A frame read as soon as the one before is handed over then waits, twice: for the render
+/// thread to be done with that one, and in the render thread for the presenter to show it. The
+/// input in it grows old meanwhile, and the driver's low latency mode does not help, because it
+/// looks for a queue in front of the GPU and there is none. So the start of the frame is held
+/// instead, for as long as those waits come to
+/// ([`ackee_render::Renderer::frame_start_slack`]) less a margin.
+///
+/// It is found by feedback. While every one of the last few frames had time to spare, the hold
+/// grows by most of the least any had; the frame that comes late shortens it at once. So a load
+/// or a slow frame costs one frame's time and a steady game settles within a second.
+#[derive(Debug, Default, Clone)]
+pub struct FrameStart {
+    hold: Duration,
+    /// The least spare time since the hold last changed, and over how many frames.
+    least: Option<Duration>,
+    seen: u32,
+}
+
+impl FrameStart {
+    /// The time a frame is left to spare, for what one simulation takes more than another.
+    pub const MARGIN: Duration = Duration::from_micros(1500);
+    /// How many frames must have had time to spare before the hold grows. The slack read back
+    /// is the frame before's, so the first frames after a change still show the old hold.
+    const FRAMES: u32 = 4;
+    /// The longest a frame is held: past this the game is not running at a rate worth pacing.
+    const LONGEST: Duration = Duration::from_millis(100);
+
+    /// How long to hold the next frame, given what the last one had to spare; `None` while
+    /// nothing is to be held.
+    pub fn next(&mut self, slack: Option<Duration>) -> Duration {
+        let Some(slack) = slack else {
+            *self = Self::default();
+            return Duration::ZERO;
+        };
+        if slack < Self::MARGIN / 2 {
+            // Late, or nearly: by how much is not known, so it gives up an eighth as well.
+            let less = (Self::MARGIN - slack) + self.hold / 8;
+            self.hold = self.hold.saturating_sub(less);
+            (self.least, self.seen) = (None, 0);
+            return self.hold;
+        }
+        self.least = Some(self.least.map_or(slack, |least| least.min(slack)));
+        self.seen += 1;
+        if self.seen >= Self::FRAMES {
+            let spare = self.least.take().unwrap_or_default();
+            self.hold = (self.hold + spare.saturating_sub(Self::MARGIN) * 3 / 4).min(Self::LONGEST);
+            self.seen = 0;
+        }
+        self.hold
+    }
+}
+
 /// How long frame generation holds the real frame after the generated one, without V-Sync.
 ///
 /// `production` is the smoothed time a frame takes to simulate and draw, the hold and the
@@ -198,6 +253,8 @@ pub(crate) struct FramePacer {
     display: Option<DisplayPacing>,
     /// The minimum present duration last given the renderer, in seconds (Phase 100A12).
     min_present: f64,
+    /// When a frame starts while the engine presents generated ones (Phase 117d).
+    start: FrameStart,
 }
 
 /// The limit kept on the display's refreshes rather than the clock (Phase 100A12): see
@@ -340,7 +397,23 @@ impl FramePacer {
             self.min_present = min_present;
             renderer.set_min_present_duration(min_present);
         }
+        self.hold_start(renderer);
         self.pace(renderer.low_latency(), interval);
+    }
+
+    /// Holds the next frame's start for the time the last had to spare, where the engine
+    /// presents generated frames and a low latency mode is on ([`FrameStart`]).
+    fn hold_start(&mut self, renderer: &mut Renderer) {
+        let slack = match renderer.low_latency().paces_frames() {
+            true => renderer.frame_start_slack(),
+            false => None,
+        };
+        let hold = self.start.next(slack);
+        if hold > Duration::ZERO {
+            ackee_core::profile_scope!("frame start");
+            wait_until(ackee_core::profile::now() + hold, &mut self.margin);
+        }
+        renderer.hold_frame_start(hold);
     }
 
     /// The wait before the next frame, given the interval the limit asks for: the driver's
@@ -392,6 +465,61 @@ mod tests {
 
     fn ms(value: f64) -> Duration {
         Duration::from_secs_f64(value / 1000.0)
+    }
+
+    /// A game whose frames wait `chain` in all between being read and being drawn: each has to
+    /// spare what the hold leaves of that.
+    fn settle(start: &mut FrameStart, frames: usize, chain: impl Fn(usize) -> f64) -> Vec<f64> {
+        let mut hold = 0.0_f64;
+        (0..frames)
+            .map(|frame| {
+                let slack = (chain(frame) - hold).max(0.0);
+                hold = start.next(Some(ms(slack))).as_secs_f64() * 1000.0;
+                hold
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_frame_starts_as_late_as_it_can_and_still_be_drawn_as_soon() {
+        let mut start = FrameStart::default();
+        let holds = settle(&mut start, 60, |_| 32.0);
+        let last = *holds.last().unwrap();
+        assert!(
+            (29.0..=31.0).contains(&last),
+            "{last} ms of the 32 are held"
+        );
+        assert!(
+            holds.iter().all(|hold| *hold <= 30.6),
+            "never past the margin"
+        );
+        // The frames get quicker: the first late one shortens the hold, and it settles again.
+        let holds = settle(&mut start, 1, |_| 10.0);
+        assert!(holds[0] < last, "a late frame shortens it at once");
+        let mut start = FrameStart {
+            hold: ms(30.0),
+            ..Default::default()
+        };
+        let mut held = 30.0_f64;
+        for _ in 0..60 {
+            held = start.next(Some(ms((10.0 - held).max(0.0)))).as_secs_f64() * 1000.0;
+        }
+        assert!((6.0..=10.0).contains(&held), "{held} ms of the 10 are held");
+    }
+
+    #[test]
+    fn a_frame_starts_at_once_where_there_is_nothing_to_wait_for() {
+        let mut start = FrameStart::default();
+        settle(&mut start, 60, |_| 32.0);
+        assert_eq!(start.next(None), Duration::ZERO, "no frames are generated");
+        assert_eq!(start.next(Some(Duration::ZERO)), Duration::ZERO);
+        // One slow frame among many does not make the hold longer than the others allow.
+        let holds = settle(
+            &mut start,
+            200,
+            |frame| if frame % 50 == 49 { 90.0 } else { 20.0 },
+        );
+        assert!(holds.iter().all(|hold| *hold <= 18.6), "{holds:?}");
     }
 
     #[test]

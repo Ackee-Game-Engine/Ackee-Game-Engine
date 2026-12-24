@@ -1958,6 +1958,9 @@ pub(crate) struct FrameSettings {
     /// The frame's number for the low latency mode's markers
     /// ([`crate::low_latency::LowLatency::begin_frame`]); 0 where no frame was begun.
     latency_frame: u64,
+    /// How long the frame's start was held for the render thread and its presenter
+    /// ([`Renderer::hold_frame_start`]).
+    start_held: std::time::Duration,
     /// The render scales asked for ([`Renderer::set_render_scale`], and the quality mode's).
     render_scale: RenderScale,
     /// DLSS switched on over the device's capability, and the model it runs.
@@ -2361,6 +2364,10 @@ struct FrameHalf {
     /// Whether the packet the render thread has will have its virtual geometry pages finished
     /// after it is drawn (`deterministic_streaming`), so that finishing them here is done.
     streaming_finished_there: bool,
+    /// How long the main thread has waited for the render thread since the last packet was
+    /// handed over, and how long it had before that one was.
+    waited: std::time::Duration,
+    last_waited: std::time::Duration,
     /// A draw on the render thread that failed, until the next frame reports it.
     failed: Option<RenderError>,
 }
@@ -2374,6 +2381,8 @@ impl FrameHalf {
             #[cfg(not(target_arch = "wasm32"))]
             thread: None,
             streaming_finished_there: false,
+            waited: std::time::Duration::ZERO,
+            last_waited: std::time::Duration::ZERO,
             failed: None,
         }
     }
@@ -2444,7 +2453,9 @@ impl FrameHalf {
         if self.here.is_none()
             && let Some(thread) = self.thread.as_mut()
         {
+            let began = ackee_core::profile::now();
             let (frame, drawn) = thread.take_back();
+            self.waited += ackee_core::profile::now().saturating_sub(began);
             if let Err(error) = drawn {
                 self.failed.get_or_insert(error);
             }
@@ -2473,6 +2484,7 @@ impl FrameHalf {
             self.published.take();
             let _ = self.published.set(FramePublished::of(&frame));
             self.streaming_finished_there = packet.settings.deterministic_streaming;
+            self.last_waited = std::mem::take(&mut self.waited);
             thread.hand_over(RenderJob {
                 frame,
                 packet,
@@ -2571,6 +2583,8 @@ struct FramePublished {
     frame_generator: Option<&'static str>,
     generation_capability: crate::frame_generation::Capability,
     generation_times: u8,
+    /// [`CopySchedule::idled`].
+    presenter_idled: Option<std::time::Duration>,
     presented_frames: u64,
     generated_frames: u64,
     pending_present: bool,
@@ -2640,6 +2654,10 @@ impl FramePublished {
             frame_generator: frame.frame_generation.generator_name(),
             generation_capability: frame.frame_generation.capability(),
             generation_times: frame.frame_generation.times(),
+            #[cfg(not(target_arch = "wasm32"))]
+            presenter_idled: frame.copy_schedule.idled,
+            #[cfg(target_arch = "wasm32")]
+            presenter_idled: None,
             presented_frames: log.shown(),
             generated_frames: log.generated(),
             pending_present: frame.frame_generation.pending(),
@@ -2971,6 +2989,15 @@ struct CopySchedule {
     drawn_at: Option<std::time::Duration>,
     waited_for_frames: f64,
     interval: Option<f64>,
+    /// How long the frame being drawn was held before it began ([`Renderer::hold_frame_start`]),
+    /// which is no sign of a simulation slower than the draw.
+    start_held: std::time::Duration,
+    /// How long this draw has waited for the presenter with nothing of its own submitted yet:
+    /// time the frame could have started later by. Once the draw hands its images over it is
+    /// what `idled` says; `None` there where the last draw generated nothing.
+    idle: std::time::Duration,
+    idled: Option<std::time::Duration>,
+    submitted: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3085,9 +3112,13 @@ impl CopySchedule {
 
     /// A draw begins: how long the frame half waited for it since the last one ended.
     fn draw_began(&mut self) {
+        self.idle = std::time::Duration::ZERO;
+        self.idled = None;
+        self.submitted = false;
         if let Some(drawn) = self.drawn_at.take() {
             let waited = ackee_core::profile::now()
                 .saturating_sub(drawn)
+                .saturating_sub(self.start_held)
                 .as_secs_f64();
             self.waited_for_frames += (waited - self.waited_for_frames) * Self::SMOOTHING;
         }
@@ -3116,6 +3147,7 @@ impl CopySchedule {
     fn handed(&mut self, generated: bool, pacing: &HeldPacing) {
         let first = self.handed + 1;
         self.handed += u64::from(generated) + 1;
+        self.idled = generated.then_some(self.idle);
         if pacing.display_paced {
             self.pending.clear();
             return;
@@ -3304,7 +3336,7 @@ impl CopySchedule {
             }
             self.flush(queue);
             presenter.let_go(count);
-            presenter.wait_copy(count);
+            self.idle_for(|| presenter.wait_copy(count));
             self.waited = true;
             self.pending.pop_front();
         }
@@ -3331,7 +3363,7 @@ impl CopySchedule {
                 // The presenter says as soon as the GPU has finished the generated frame.
                 CopyDue::Unknown => {
                     self.flush(queue);
-                    presenter.wait_known(count);
+                    self.idle_for(|| presenter.wait_known(count));
                     continue;
                 }
             };
@@ -3348,7 +3380,7 @@ impl CopySchedule {
                 break;
             }
             self.flush(queue);
-            presenter.wait_copy(count);
+            self.idle_for(|| presenter.wait_copy(count));
             self.waited = true;
             self.pending.pop_front();
             self.free_at = self.free_at.max(ackee_core::profile::now()) + Self::COPY;
@@ -3363,8 +3395,18 @@ impl CopySchedule {
         }
     }
 
+    /// Runs a wait for the presenter, counted while nothing of the frame is submitted.
+    fn idle_for(&mut self, wait: impl FnOnce()) {
+        let began = ackee_core::profile::now();
+        wait();
+        if !self.submitted {
+            self.idle += ackee_core::profile::now().saturating_sub(began);
+        }
+    }
+
     fn flush(&mut self, queue: &wgpu::Queue) {
         if !self.batch.is_empty() {
+            self.submitted = true;
             queue.submit(std::mem::take(&mut self.batch));
         }
     }
@@ -6020,6 +6062,7 @@ impl Renderer {
             physical_camera: None,
             profiler_frame: None,
             latency_frame: 0,
+            start_held: std::time::Duration::ZERO,
             post_effects: Default::default(),
             render_scale: RenderScale {
                 scale: 1.0,
@@ -10154,6 +10197,23 @@ impl Renderer {
     /// `"fsr3 frame generation"`), or `None` before one is made.
     pub fn frame_generator(&self) -> Option<&'static str> {
         self.frame.published().frame_generator
+    }
+
+    /// How much later the last frame could have started and still been drawn as soon, while the
+    /// engine presents generated frames on a render thread: how long the main thread waited to
+    /// hand the frame over, and how long the draw before it waited for the presenter with
+    /// nothing of its own submitted. `None` at any other time, and where NVIDIA Streamline
+    /// presents, whose Reflex holds the frame's start itself.
+    pub fn frame_start_slack(&self) -> Option<std::time::Duration> {
+        let idled = self.frame.published().presenter_idled?;
+        self.pipelined().then_some(self.frame.last_waited + idled)
+    }
+
+    /// Says that the next frame's start is held for `held`, on the strength of
+    /// [`Renderer::frame_start_slack`], so that the render thread does not take the wait for a
+    /// simulation slower than the draw.
+    pub fn hold_frame_start(&mut self, held: std::time::Duration) {
+        self.assets.settings.start_held = held;
     }
 
     /// How many images this renderer has presented, generated ones included.
@@ -14373,6 +14433,7 @@ impl Renderer {
             physical_camera,
             profiler_frame: ackee_core::profile::current_frame(),
             latency_frame: self.assets.low_latency.current_frame(),
+            start_held: std::mem::take(&mut self.assets.settings.start_held),
             ..self.assets.settings.clone()
         }
     }
@@ -14418,6 +14479,7 @@ impl RenderFrame {
             physical_camera,
             profiler_frame,
             latency_frame,
+            start_held,
             render_scale,
             dlss,
             dlss_model,
@@ -14515,6 +14577,12 @@ impl RenderFrame {
         self.frame_camera_physical = physical_camera;
         self.profiler_frame = profiler_frame;
         self.latency_frame = latency_frame;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.copy_schedule.start_held = start_held;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = start_held;
         self.frame_generation.set_mode(frame_generation);
         self.frame_generation.set_paused(frame_generation_paused);
         self.refresh_rate = refresh_rate;

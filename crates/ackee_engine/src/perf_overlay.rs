@@ -158,7 +158,7 @@ impl GeneratedSample {
         let shown = now.presented.checked_sub(before.presented)?;
         let generated = now.generated.checked_sub(before.generated)?;
         let drawn = shown.checked_sub(generated)?;
-        (generated > 0 && drawn > 0).then(|| Self {
+        (generated > 0 && drawn > 0).then_some(Self {
             rendered_ms: elapsed / drawn as f64,
             displayed_ms: elapsed / shown as f64,
         })

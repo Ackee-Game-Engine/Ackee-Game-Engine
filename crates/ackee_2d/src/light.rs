@@ -115,58 +115,6 @@ pub fn lit(origin: [f32; 2], radius: f32, occluders: &[Segment], point: [f32; 2]
         .all(|t| t >= distance - 1e-4)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_wall_casts_a_shadow() {
-        let wall = vec![([2.0, -1.0], [2.0, 1.0])];
-        assert!(lit([0.0, 0.0], 10.0, &wall, [1.0, 0.0]));
-        assert!(!lit([0.0, 0.0], 10.0, &wall, [3.0, 0.0]), "behind the wall");
-        assert!(lit([0.0, 0.0], 10.0, &wall, [3.0, 3.0]), "past its end");
-        let polygon = visibility([0.0, 0.0], 10.0, &wall);
-        assert!(contains(&polygon, [1.5, 0.0]));
-        assert!(!contains(&polygon, [3.0, 0.0]));
-        assert!(contains(&polygon, [3.0, 3.0]));
-        assert!(!contains(&polygon, [11.0, 0.0]), "out of range");
-    }
-
-    #[test]
-    fn a_mask_reaches_into_the_walls_it_meets() {
-        let wall = vec![([2.0, -1.0], [2.0, 1.0])];
-        let mask = mask_polygon([0.0, 0.0], 10.0, 0.5, &wall);
-        assert!(contains(&mask, [2.25, 0.0]), "half a unit into the wall");
-        assert!(!contains(&mask, [2.75, 0.0]), "no further");
-        assert!(
-            contains(&mask, [3.0, 3.0]),
-            "past the wall's end, as before"
-        );
-        let open = mask_polygon([0.0, 0.0], 10.0, 0.5, &[]);
-        assert!(
-            open.iter()
-                .all(|p| ((p[0] * p[0] + p[1] * p[1]).sqrt() - 10.0).abs() < 1e-3)
-        );
-    }
-
-    #[test]
-    fn a_light_in_a_box_sees_the_box() {
-        let chain = vec![vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]];
-        let polygon = visibility([0.0, 0.0], 5.0, &segments_of(&chain));
-        assert!(
-            polygon
-                .iter()
-                .all(|p| p[0].abs() <= 1.0 + 1e-4 && p[1].abs() <= 1.0 + 1e-4)
-        );
-        assert!(contains(&polygon, [0.9, 0.9]));
-        assert_eq!(
-            visibility([0.0, 0.0], 5.0, &segments_of(&chain)),
-            polygon,
-            "deterministic"
-        );
-    }
-}
-
 /// A 2D light as a scene says it.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -222,4 +170,56 @@ pub fn mask_polygon(
             [origin[0] + dx * reach, origin[1] + dy * reach]
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wall_casts_a_shadow() {
+        let wall = vec![([2.0, -1.0], [2.0, 1.0])];
+        assert!(lit([0.0, 0.0], 10.0, &wall, [1.0, 0.0]));
+        assert!(!lit([0.0, 0.0], 10.0, &wall, [3.0, 0.0]), "behind the wall");
+        assert!(lit([0.0, 0.0], 10.0, &wall, [3.0, 3.0]), "past its end");
+        let polygon = visibility([0.0, 0.0], 10.0, &wall);
+        assert!(contains(&polygon, [1.5, 0.0]));
+        assert!(!contains(&polygon, [3.0, 0.0]));
+        assert!(contains(&polygon, [3.0, 3.0]));
+        assert!(!contains(&polygon, [11.0, 0.0]), "out of range");
+    }
+
+    #[test]
+    fn a_mask_reaches_into_the_walls_it_meets() {
+        let wall = vec![([2.0, -1.0], [2.0, 1.0])];
+        let mask = mask_polygon([0.0, 0.0], 10.0, 0.5, &wall);
+        assert!(contains(&mask, [2.25, 0.0]), "half a unit into the wall");
+        assert!(!contains(&mask, [2.75, 0.0]), "no further");
+        assert!(
+            contains(&mask, [3.0, 3.0]),
+            "past the wall's end, as before"
+        );
+        let open = mask_polygon([0.0, 0.0], 10.0, 0.5, &[]);
+        assert!(
+            open.iter()
+                .all(|p| ((p[0] * p[0] + p[1] * p[1]).sqrt() - 10.0).abs() < 1e-3)
+        );
+    }
+
+    #[test]
+    fn a_light_in_a_box_sees_the_box() {
+        let chain = vec![vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]];
+        let polygon = visibility([0.0, 0.0], 5.0, &segments_of(&chain));
+        assert!(
+            polygon
+                .iter()
+                .all(|p| p[0].abs() <= 1.0 + 1e-4 && p[1].abs() <= 1.0 + 1e-4)
+        );
+        assert!(contains(&polygon, [0.9, 0.9]));
+        assert_eq!(
+            visibility([0.0, 0.0], 5.0, &segments_of(&chain)),
+            polygon,
+            "deterministic"
+        );
+    }
 }

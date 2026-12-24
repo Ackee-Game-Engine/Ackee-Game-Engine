@@ -701,6 +701,41 @@ pub fn save_recording(world: &mut World) {
     }
 }
 
+/// The generation of the console variables [`apply_cvar_effects`] last applied.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CvarsApplied(pub u64);
+
+/// Applies the audio console variables when they change (Phase 85b): `a.master_volume` and
+/// `a.max_voices`, only where something set them, so a game's own mix is untouched otherwise.
+/// Runs in every build: both are shipping variables.
+pub fn apply_cvar_effects(world: &mut World) {
+    let generation = ackee_core::cvar::generation();
+    if world
+        .resource::<CvarsApplied>()
+        .is_some_and(|applied| applied.0 == generation)
+    {
+        return;
+    }
+    world.insert_resource(CvarsApplied(generation));
+    let set = |name: &str| {
+        ackee_core::cvar::get(name)
+            .filter(|(_, source)| *source != ackee_core::cvar::Source::Default)
+            .map(|(value, _)| value)
+    };
+    let volume = set("a.master_volume").and_then(|v| v.as_float());
+    let voices = set("a.max_voices")
+        .and_then(|v| v.as_int())
+        .filter(|n| *n > 0);
+    if let Some(audio) = world.resource_mut::<ackee_audio::Audio>() {
+        if let Some(volume) = volume {
+            audio.set_bus_volume(ackee_audio::Bus::Master, volume as f32);
+        }
+        if let Some(voices) = voices {
+            audio.set_max_voices(voices as u32);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,40 +891,5 @@ mod tests {
     #[test]
     fn a_shipping_session_alone_runs_cheats() {
         assert_eq!(session_of(&World::new()), Session::Alone);
-    }
-}
-
-/// The generation of the console variables [`apply_cvar_effects`] last applied.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CvarsApplied(pub u64);
-
-/// Applies the audio console variables when they change (Phase 85b): `a.master_volume` and
-/// `a.max_voices`, only where something set them, so a game's own mix is untouched otherwise.
-/// Runs in every build: both are shipping variables.
-pub fn apply_cvar_effects(world: &mut World) {
-    let generation = ackee_core::cvar::generation();
-    if world
-        .resource::<CvarsApplied>()
-        .is_some_and(|applied| applied.0 == generation)
-    {
-        return;
-    }
-    world.insert_resource(CvarsApplied(generation));
-    let set = |name: &str| {
-        ackee_core::cvar::get(name)
-            .filter(|(_, source)| *source != ackee_core::cvar::Source::Default)
-            .map(|(value, _)| value)
-    };
-    let volume = set("a.master_volume").and_then(|v| v.as_float());
-    let voices = set("a.max_voices")
-        .and_then(|v| v.as_int())
-        .filter(|n| *n > 0);
-    if let Some(audio) = world.resource_mut::<ackee_audio::Audio>() {
-        if let Some(volume) = volume {
-            audio.set_bus_volume(ackee_audio::Bus::Master, volume as f32);
-        }
-        if let Some(voices) = voices {
-            audio.set_max_voices(voices as u32);
-        }
     }
 }

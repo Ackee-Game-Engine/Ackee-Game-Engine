@@ -540,7 +540,7 @@ step_dlss() {
     for backend in vulkan dx12; do
         echo "--- DLSS Frame Generation and Reflex behind a window on $backend"
         ACKEE_REQUIRE_STREAMLINE=1 WGPU_BACKEND=$backend \
-            cargo test -p ackee_engine --test streamline || status=1
+            cargo test -p ackee_engine --test streamline -- --ignored || status=1
     done
     return $status
 }

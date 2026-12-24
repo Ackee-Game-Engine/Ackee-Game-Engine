@@ -208,7 +208,7 @@ impl FacePerformance {
             if text.is_empty() {
                 return Ok(());
             }
-            let bytes = base64_decode(text).map_err(&fail)?;
+            let bytes = base64_decode(text).map_err(fail)?;
             if bytes.len() != count * 6 {
                 return Err(fail(
                     "a rotation track is not three angles per frame".into(),

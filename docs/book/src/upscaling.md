@@ -281,7 +281,8 @@ the portable FSR`. `DLSS draws the frames` is DLSS starting when a scene first a
 three seconds as the game starts. After that a frame costs nothing more on Direct3D 12, and about
 0.4 ms more on Vulkan whether or not a feature runs
 ([`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md),
-*NVIDIA Streamline*).
+*NVIDIA Streamline*). A game that wants neither DLSS nor Reflex's part in it can leave it out with
+`r.streamline = "off"` under `[cvars]` in `ackee.toml`; Reflex then goes through the driver.
 
 **What it does on a player's machine.** The engine never asks Streamline to update itself. NVIDIA's
 display driver has an updater of its own (`nvngx_update.exe`) that it starts when any program starts

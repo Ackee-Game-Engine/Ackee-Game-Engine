@@ -174,17 +174,12 @@ pub const RENDERING: &[Def] = &[
         DEV,
     )
     .with_env(&[EnvAlias::value("ACKEE_BACKEND_FAIL")]),
-    Def::switch(
-        "r.dlss_splice",
-        "Splices DLSS's output into the frame graph; off copies it",
-        DEV,
-    )
-    .with_env(&[EnvAlias::value("ACKEE_DLSS_SPLICE")]),
     Def::new(
         "r.dlss_dir",
         Kind::Text,
         "",
-        "Where NVIDIA's DLSS libraries are looked for after the executable's directory",
+        "Where NVIDIA's Streamline and DLSS libraries are looked for before the executable's \
+         directory",
         DEV,
     )
     .with_env(&[EnvAlias::value("ACKEE_DLSS_DIR")]),

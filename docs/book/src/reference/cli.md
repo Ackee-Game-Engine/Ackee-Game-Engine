@@ -548,7 +548,7 @@ installs and changes nothing. Each check is ok, a warning or missing:
 | `player`, `editor` | `ackee_player` and `ackee_editor` beside `ackee`, the same version as it | missing |
 | `launcher` | `ackee_launcher` beside `ackee`, the same version as it | warning |
 | `dxc`, `agility` | On Windows: the optional libraries, each with what a game loses without it | warning |
-| `dlss` | On Windows: whether DLSS is set up, and if not, whether [NVIDIA's DLSS SDK is on this computer](../upscaling.md#setting-up-dlss), with the command that sets it up | warning |
+| `dlss` | On Windows: whether DLSS is set up, and if not, whether [NVIDIA's Streamline SDK is on this computer](../upscaling.md#setting-up-dlss), with the command that sets it up | warning |
 | `steam` | The Steam shim and Valve's library | warning |
 | `gpu` | The adapter, backend and driver the engine would draw with; a software renderer is a warning | warning |
 | `disk` | Free space where builds go (`CARGO_TARGET_DIR`, or `target` in the checkout); under 60 GB is a warning | warning |
@@ -649,7 +649,8 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--backend auto|vulkan|dx12] [--low-latency off|on|boost]   (the window only)
              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]   (the window only)
              [--pipelined-rendering | --no-pipelined-rendering]   (the window only)
-             [--frame-generation | --no-frame-generation]   (the window only)
+             [--frame-generation | --frame-generation-mode off|2x|3x|4x|5x|6x|dynamic |
+              --no-frame-generation]   (the window only)
              [--frame-rate-limit FPS]                       (the window only)
              [--window-mode MODE] [--monitor N]             (the window only)
              [--splash KEY=VALUE,...] [--window-icon FILE]  (the window only)
@@ -729,10 +730,11 @@ player's choice saved from the game's options (`backend` by name) wins over both
 `WGPU_BACKEND` over everything; `--screenshot` and `--simulate` runs keep what `WGPU_BACKEND` gives
 them. `ackee run` passes the project's.
 
-`--frame-generation` and `--no-frame-generation` override `[window] frame_generation` for one
-run. Only a window generates frames; a `--screenshot` or `--simulate` run keeps the setting and
+`--frame-generation-mode off|2x|3x|4x|5x|6x|dynamic` overrides `[window] frame_generation` for one
+run; `--frame-generation` is `2x` and `--no-frame-generation` is `off`. Only a window generates frames; a `--screenshot` or `--simulate` run keeps the setting and
 never generates one ([Frame generation](../upscaling.md#frame-generation)). With `--frames N` a
-windowed run prints how many images it presented, how many were generated and at what rates.
+windowed run prints how many images it presented, how many were generated and at what rates, and
+the rendered frame times with their 1% lows.
 
 `--low-latency off|on|boost` overrides `[window] low_latency` for one run: the GPU driver's low
 latency mode, which is NVIDIA Reflex on an NVIDIA GPU with Vulkan or Direct3D 12 and nothing

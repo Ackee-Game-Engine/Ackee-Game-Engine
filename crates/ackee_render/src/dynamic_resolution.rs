@@ -540,7 +540,7 @@ impl FrameTimer {
     }
 }
 
-/// An output size and quality mode, and NGX's range of render sizes for them.
+/// An output size and quality mode, and NVIDIA's range of render sizes for them.
 pub(crate) type DlssRangeKey = (
     ([u32; 2], ackee_upscale::Quality),
     Option<([u32; 2], [u32; 2])>,
@@ -569,9 +569,9 @@ pub(crate) struct DynamicResolutionState {
     pub last_draw: Option<(std::time::Duration, f32)>,
     /// The last measurement taken, in milliseconds.
     pub last_ms: Option<f32>,
-    /// NGX's range of render sizes for the quality mode, while DLSS draws.
+    /// NVIDIA's range of render sizes for the quality mode, while DLSS draws.
     pub dlss_range: Option<([u32; 2], [u32; 2])>,
-    /// NGX's answer for an output size and quality mode, which does not change.
+    /// NVIDIA's answer for an output size and quality mode, which does not change.
     pub dlss_range_cache: Option<DlssRangeKey>,
 }
 

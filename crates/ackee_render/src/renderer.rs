@@ -2258,11 +2258,11 @@ const GUIDE_PRE_PASS_TARGETS: u32 = 7;
 /// depth copy, eight for each `Rgba8Unorm` (four of them) and four for the guide depth.
 const GUIDE_PRE_PASS_BYTES: u32 = 44;
 
-/// What NGX's recommended render size is asked for: the output size and the quality mode.
+/// What NVIDIA's recommended render size is asked for: the output size and the quality mode.
 type DlssSizeKey = ([u32; 2], ackee_upscale::Quality);
 
 /// The upscaler drawing the frames. DLSS is kept as itself rather than behind the trait, since
-/// the render size is NGX's to recommend and its quality mode is set on it.
+/// the render size is NVIDIA's to recommend and its quality mode is set on it.
 enum ActiveUpscaler {
     Dlss(Box<ackee_upscale::dlss::Dlss>),
     Other(Box<dyn ackee_upscale::Upscaler>),
@@ -2284,16 +2284,6 @@ impl ActiveUpscaler {
         match self {
             Self::Dlss(dlss) => dlss.name(),
             Self::Other(other) | Self::Failed(other) => other.name(),
-        }
-    }
-
-    /// Whether recording submits the encoder it is handed ([`ackee_upscale::Upscaler::submits`]):
-    /// DLSS's older path only.
-    fn submits(&self) -> bool {
-        use ackee_upscale::Upscaler as _;
-        match self {
-            Self::Dlss(dlss) => dlss.submits(),
-            Self::Other(other) | Self::Failed(other) => other.submits(),
         }
     }
 }
@@ -2575,8 +2565,6 @@ struct FramePublished {
     dlss_model_active: Option<ackee_upscale::dlss::DlssModel>,
     ray_reconstruction_available: bool,
     ray_reconstructed: bool,
-    /// Whether the last frame's graph submitted part of the frame early ([`Recorded::submitted_early`](crate::graph::Recorded::submitted_early)).
-    submitted_early: bool,
     mip_bias: f32,
     target_generation: u64,
     frame_generation_available: bool,
@@ -2647,7 +2635,6 @@ impl FramePublished {
             dlss_model_active,
             ray_reconstruction_available: frame.ray_reconstruction_available(),
             ray_reconstructed: frame.ray_reconstructed,
-            submitted_early: frame.submitted_early,
             mip_bias: frame.parameters.mip_bias(),
             target_generation: frame.target_generation,
             frame_generation_available: frame.frame_generation_available(),
@@ -4423,12 +4410,12 @@ pub(crate) struct RenderFrame {
     /// upscaler off gives back the scale the game had before it.
     upscale_scale: f32,
     /// Whether `upscale_scale` was set by name ([`Renderer::set_render_scale`]) since the mode
-    /// or the quality last chose it. DLSS draws at NGX's recommended size only while it was not.
+    /// or the quality last chose it. DLSS draws at NVIDIA's recommended size only while it was not.
     upscale_scale_by_name: bool,
-    /// Whether the render size is the one NGX recommended, rather than the output's times a
+    /// Whether the render size is the one NVIDIA recommended, rather than the output's times a
     /// scale.
     dlss_sized: bool,
-    /// NGX's last recommendation: for which output and mode, and the size (`None` where NGX
+    /// NVIDIA's last recommendation: for which output and mode, and the size (`None` where NVIDIA
     /// has none). Asked again only when either changes, or the upscaler is made again.
     dlss_recommended: Option<(DlssSizeKey, Option<[u32; 2]>)>,
     /// The switch on top of [`RenderCaps::dlss`] ([`Renderer::set_dlss`]).
@@ -4614,9 +4601,6 @@ pub(crate) struct RenderFrame {
     /// Whether the last frame was denoised by Ray Reconstruction. A frame that switches either
     /// way starts the upscaler's history over, since the other one drew the frames between.
     ray_reconstructed: bool,
-    /// Whether the last frame's graph submitted the part before a submitting group early
-    /// (DLSS's older path; 28e spliced it away).
-    submitted_early: bool,
     /// What the last upscaled frame was drawn with; a change throws the history away.
     upscale_key: Option<UpscaleKey>,
     /// Which fallbacks have been said in the log (DLSS to FSR, an upscaler to TAA), so each
@@ -5182,10 +5166,10 @@ impl Renderer {
 
     /// A wgpu instance configured from the environment (`WGPU_BACKEND` and friends).
     ///
-    /// Where DLSS was asked for ([`crate::allow_dlss`] or `ACKEE_DLSS=on`) and can run through
-    /// Vulkan -- an NVIDIA GPU picked on Vulkan, the `ackee_ngx` shim beside the executable --
-    /// the instance carries the Vulkan extensions NGX needs, which can only be enabled here.
-    /// Everywhere else it is the plain instance, created exactly as without DLSS.
+    /// Where DLSS or a low latency mode was asked for ([`crate::allow_dlss`],
+    /// [`crate::allow_low_latency`]) and NVIDIA Streamline runs, the instance is made through it,
+    /// which can only be done here. Everywhere else it is the plain instance, created exactly as
+    /// without DLSS.
     ///
     /// D3D12 is given DXC by path and the Agility SDK where one is beside the executable
     /// ([`crate::backend`], Phase 28b), rather than wgpu's default compiler, which quietly
@@ -5242,11 +5226,10 @@ impl Renderer {
         caps.wide_atomics &=
             caps.gpu_driven && device_features.contains(RenderCaps::WIDE_ATOMIC_FEATURES);
         // DLSS as the adapter allows it, narrowed to what the device was created with: the
-        // questions `detect` asked of the adapter, then, on Vulkan, whether the instance and
-        // device carry NGX's extensions (`dlss_device`).
+        // questions `detect` asked of the adapter, then whether Streamline serves the device.
         let why_no_dlss = RenderCaps::why_no_dlss(&adapter, &device, caps.tier);
         caps.dlss &= why_no_dlss.is_none();
-        // Ray Reconstruction on top of DLSS and ray queries as the device has them; the shim
+        // Ray Reconstruction on top of DLSS and ray queries as the device has them; Streamline
         // is only asked where DLSS already runs.
         let why_no_ray_reconstruction = RenderCaps::why_no_ray_reconstruction(&adapter, &caps);
         caps.ray_reconstruction = why_no_ray_reconstruction.is_none();
@@ -6206,7 +6189,6 @@ impl Renderer {
                 ray_reconstruction_failed: std::sync::atomic::AtomicBool::new(false),
                 ray_reconstruction_guides: None,
                 ray_reconstructed: false,
-                submitted_early: false,
                 upscale_key: None,
                 upscale_fallbacks_logged: [false; 2],
                 frame_generation,
@@ -6451,7 +6433,7 @@ impl Renderer {
     /// The GPU features this renderer draws without, each with why (Phase 28k): what the
     /// editor's Problems panel lists, so a card that looks as if it should trace or draw with
     /// mesh shaders says what stopped it -- most often a missing DXC on D3D12. Asks the device
-    /// and, where DLSS was asked for, the NGX shim, so it is for a panel to ask once, not a
+    /// and, where DLSS was asked for, NVIDIA Streamline, so it is for a panel to ask once, not a
     /// frame to ask every time. Empty on the Downlevel tier, whose limits are the tier's.
     pub fn features_off(&self) -> Vec<(&'static str, String)> {
         let caps = *self.caps();
@@ -6791,13 +6773,13 @@ impl RenderFrame {
 }
 
 impl Renderer {
-    /// Chooses the network DLSS Super Resolution runs: NGX's default for each quality mode
-    /// ([`DlssModel::Auto`](ackee_upscale::dlss::DlssModel::Auto), the default), the
-    /// Transformer model, or the CNN model NVIDIA has deprecated. Kept on any machine, so a
-    /// game's options menu reads back what it wrote; acted on while DLSS draws, from the next
-    /// frame, by creating NGX's feature again -- one frame, with the upscaler's history reset,
-    /// as a new quality mode does. Ray Reconstruction has no CNN model: while it draws, the
-    /// choice waits for Super Resolution.
+    /// Chooses the network DLSS Super Resolution runs: NVIDIA's choice for the quality mode and
+    /// the card ([`DlssModel::Auto`](ackee_upscale::dlss::DlssModel::Auto), the default), either
+    /// generation of the Transformer model, or the CNN model NVIDIA has deprecated. Kept on any
+    /// machine, so a game's options menu reads back what it wrote; acted on while DLSS draws, from
+    /// the next frame, by making the feature again -- with the upscaler's history reset, as a new
+    /// quality mode does. While Ray Reconstruction draws, which has models of its own, the choice
+    /// waits for Super Resolution.
     pub fn set_dlss_model(&mut self, model: ackee_upscale::dlss::DlssModel) {
         self.assets.settings.dlss_model = model;
         if let Some(frame) = self.frame.eager() {
@@ -6810,11 +6792,11 @@ impl Renderer {
         self.assets.settings.dlss_model
     }
 
-    /// The model DLSS Super Resolution runs: `Transformer` or `Cnn`, never `Auto`; `None` while
-    /// DLSS does not draw or before its first frame. A CNN request that NGX did not take -- a
-    /// DLSS library without the CNN model, or a driver-side override such as the NVIDIA app's
-    /// DLSS model presets -- reads `Transformer`, which is how a menu can say the CNN model is
-    /// not available here. See [`ackee_upscale::dlss::Dlss::active_model`].
+    /// The model DLSS Super Resolution runs, never `Auto`; `None` while DLSS does not draw or
+    /// before its first frame. It is not the one asked for where NVIDIA's library did not take
+    /// that -- one without the model, or one chosen for every game in the NVIDIA app -- which is
+    /// how a menu can say a model is not available here. See
+    /// [`ackee_upscale::dlss::Dlss::active_model`].
     pub fn dlss_model_active(&self) -> Option<ackee_upscale::dlss::DlssModel> {
         if !self.upscaling() {
             return None;
@@ -9075,7 +9057,7 @@ impl Renderer {
 
     /// Render size over output size, along each axis: dynamic resolution's while it runs
     /// ([`Renderer::dynamic_resolution_running`]), the upscaler's while one draws (the
-    /// horizontal ratio of NGX's recommended size while DLSS draws at it), and the one
+    /// horizontal ratio of NVIDIA's recommended size while DLSS draws at it), and the one
     /// [`Renderer::set_render_scale`] last set otherwise.
     pub fn render_scale(&self) -> f32 {
         self.frame.published().render_scale
@@ -9110,7 +9092,7 @@ impl Renderer {
     /// against the scene's depth buffer, which is no longer the output's size.
     ///
     /// While an upscaling mode is chosen ([`AntiAliasing::upscales`]) this sets the scale it
-    /// draws at instead, over what its quality mode chose (and over NGX's recommended size,
+    /// draws at instead, over what its quality mode chose (and over NVIDIA's recommended size,
     /// for DLSS), and no higher than 1: an upscaler reconstructs the output from below it. The
     /// scale without one is kept for when it is turned off.
     ///
@@ -9212,7 +9194,7 @@ impl RenderFrame {
         }
     }
 
-    /// Works the render size out from the output's and the scale in force (or NGX's
+    /// Works the render size out from the output's and the scale in force (or NVIDIA's
     /// recommendation while DLSS draws), and resizes what is sized by it. Everything but the
     /// post chain sizes itself on the frame it is next used. Returns whether the size changed.
     fn apply_render_size(&mut self) -> bool {
@@ -9232,7 +9214,7 @@ impl RenderFrame {
     }
 
     /// The render size at `scale` of the output's. While dynamic resolution runs and DLSS
-    /// draws, each side is kept inside the range NGX evaluates the quality mode at without
+    /// draws, each side is kept inside the range NVIDIA evaluates the quality mode at without
     /// recreating its feature.
     fn size_at(&self, scale: f32) -> (u32, u32) {
         let scaled = |v: u32| ((v as f32 * scale).round() as u32).clamp(1, 16384);
@@ -9245,9 +9227,9 @@ impl RenderFrame {
         }
     }
 
-    /// The render size NGX recommends for the output and the quality mode, while DLSS draws
+    /// The render size NVIDIA recommends for the output and the quality mode, while DLSS draws
     /// and neither a scale set by name nor dynamic resolution chooses it; `None` otherwise,
-    /// and where NGX has no recommendation. Makes the upscaler if it is not made yet, since
+    /// and where NVIDIA has no recommendation. Makes the upscaler if it is not made yet, since
     /// the recommendation is its to give.
     fn dlss_recommended_size(&mut self) -> Option<[u32; 2]> {
         if !self.upscaling()
@@ -9392,13 +9374,13 @@ impl RenderFrame {
     /// FSR 3.1 port in `ackee_upscale::fsr3`) for FSR and wherever DLSS does not. The portable
     /// FSR is our shader and our history, so a frame drawn twice is the same frame twice.
     ///
-    /// [`RenderCaps::dlss`] is answered without starting NGX, so DLSS can still turn out not to
-    /// run here (an old driver, no `nvngx_dlss.dll`): that is said once in the log, the axis
+    /// [`RenderCaps::dlss`] is answered without making the feature, so DLSS can still turn out not
+    /// to run here: that is said once in the log, the axis
     /// goes off for good, and the portable FSR draws.
     fn make_upscaler(&mut self, mode: AntiAliasing) -> ActiveUpscaler {
         debug_assert!(mode.upscales(), "only an upscaling mode makes an upscaler");
         if mode == AntiAliasing::Dlss && self.upscaler_available(mode) {
-            match ackee_upscale::dlss::Dlss::new(&self.device, &self.queue) {
+            match ackee_upscale::dlss::Dlss::new(&self.device) {
                 Ok(mut dlss) => {
                     dlss.set_quality(self.post.settings.upscaler_quality);
                     dlss.set_model(self.dlss_model);
@@ -9444,14 +9426,6 @@ impl Renderer {
     /// Whether the last frame was denoised and upscaled by DLSS Ray Reconstruction.
     pub fn ray_reconstruction_active(&self) -> bool {
         self.frame.published().ray_reconstructed
-    }
-
-    /// Whether the last frame went to the GPU in more than one submission because its upscaler
-    /// or frame generator submitted the encoder it was handed: DLSS on its older path (an
-    /// `ackee_ngx.dll` older than interface 6 on D3D12, or `ACKEE_DLSS_SPLICE=off`). Since 28e
-    /// DLSS splices its work into the frame and this is `false`.
-    pub fn frame_submitted_early(&self) -> bool {
-        self.frame.published().submitted_early
     }
 
     /// The Ray Reconstruction guides the last frame that drew with it wrote, read back at the
@@ -9508,7 +9482,7 @@ impl Renderer {
         }))
     }
 
-    /// Whether anything of Ray Reconstruction has been made on this renderer: the NGX feature,
+    /// Whether anything of Ray Reconstruction has been made on this renderer: the NVIDIA feature,
     /// its guide pass and targets, or the pre-pass's guide pipelines. None of it is until a
     /// frame draws with it.
     pub fn ray_reconstruction_resources(&self) -> bool {
@@ -9576,7 +9550,7 @@ impl RenderFrame {
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if slot.is_none() {
-            match ackee_upscale::dlss::DlssRayReconstruction::new(&self.device, &self.queue) {
+            match ackee_upscale::dlss::DlssRayReconstruction::new(&self.device) {
                 Ok(rr) => {
                     tracing::info!(
                         backend = ?rr.backend(),
@@ -10621,7 +10595,7 @@ impl Renderer {
     /// Sets dynamic resolution's frame budget and bounds, sanitized
     /// ([`DynamicResolution::sanitized`](crate::DynamicResolution::sanitized)). Kept while
     /// it is off. While an upscaler draws, the upper bound is at most 1; while DLSS does, the
-    /// bounds are also kept inside the range NGX evaluates the quality mode at.
+    /// bounds are also kept inside the range NVIDIA evaluates the quality mode at.
     pub fn set_dynamic_resolution_settings(&mut self, settings: crate::DynamicResolution) {
         self.assets.settings.dynamic.settings = settings.sanitized();
         if let Some(frame) = self.frame.eager() {
@@ -10708,7 +10682,7 @@ impl RenderFrame {
     }
 
     /// The bounds the controller keeps to: the setting's, at most 1 while an upscaling mode
-    /// is chosen, and inside NGX's range while DLSS draws.
+    /// is chosen, and inside NVIDIA's range while DLSS draws.
     fn dynamic_bounds(&self) -> (f32, f32) {
         let settings = self.dynamic.settings.sanitized();
         let (mut lower, mut upper) = (settings.min, settings.max);
@@ -10729,7 +10703,7 @@ impl RenderFrame {
         (lower, upper)
     }
 
-    /// NGX's range of render sizes for the quality mode at the output, while DLSS draws.
+    /// NVIDIA's range of render sizes for the quality mode at the output, while DLSS draws.
     fn dlss_dynamic_range(&mut self) -> Option<([u32; 2], [u32; 2])> {
         if !self.upscaling() || self.post.settings.anti_aliasing != AntiAliasing::Dlss {
             return None;
@@ -10963,26 +10937,12 @@ impl RenderFrame {
             return (false, false);
         }
         let behind_swapchain = self.frame_generation.behind_swapchain();
-        // DLSS's generator where DLSS Super Resolution draws the frame (not the FSR it may
-        // have fallen back to), FSR 3's everywhere else.
-        let dlss_upscales = self.upscaling()
-            && self.post.settings.anti_aliasing == AntiAliasing::Dlss
-            && matches!(
-                self.upscaler
-                    .get_mut()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                Some((_, ActiveUpscaler::Dlss(_)))
-            );
-        let adapter = self.adapter.get_info();
         let sources = &self.shader_sources;
         let defines = shader_defines(&self.caps);
         self.frame_generation.ensure(
             &self.device,
-            &self.queue,
-            &adapter,
             self.color_format,
             (self.output_width, self.output_height),
-            dlss_upscales,
             behind_swapchain,
             || match sources.build("frame_generation_present.wgsl", &defines) {
                 Ok(source) => Some(source),
@@ -20259,24 +20219,6 @@ impl RenderFrame {
             .zip(self.virtual_geometry.as_ref())
             .map(|(rays, virtual_geometry)| (virtual_geometry.buffers().pages, rays.entries()));
         let cluster_recording = cluster_rays.as_ref().filter(|_| cluster_frame);
-        // Whether the upscaler and the frame generator submit the encoder they are handed:
-        // DLSS's did until 28e and still do with an older shim on D3D12 or with
-        // `ACKEE_DLSS_SPLICE=off`, and the graph then submits everything before them first.
-        // Otherwise they splice their work into the frame and nothing is submitted early.
-        let upscaler_submits = upscale_frame.is_some()
-            && ((ray_reconstruction
-                && ray_reconstruction_upscaler
-                    .lock()
-                    .expect("not poisoned")
-                    .as_ref()
-                    .is_some_and(|rr| rr.submits()))
-                || upscaler
-                    .lock()
-                    .expect("not poisoned")
-                    .as_ref()
-                    .is_some_and(|(_, active)| active.submits()));
-        let generator_submits = generation_frame.is_some() && frame_generation.submits();
-
         // The frame's recording groups (Phase 23): each records into an encoder of its own, the
         // pool's at once on the worker pool, and the GPU is handed them in this order.
         let mut graph = RenderGraph::new();
@@ -22922,11 +22864,8 @@ impl RenderFrame {
                 reads.extend(finished);
                 reads.push(normals);
             }
-            // On this thread, in order: DLSS splices its work into the group's commands (or, on
-            // its older path, submits the encoder it is handed).
-            graph.begin_group(
-                RecordingGroup::in_order("record upscale").submitting(upscaler_submits),
-            );
+            // On this thread, in order: DLSS splices its work into the group's commands.
+            graph.begin_group(RecordingGroup::in_order("record upscale"));
             graph.add_pass("upscale", &reads, &[upscaled], move |ctx| {
                 // Pooled (dynamic resolution), the upscaler reads copies at the capacity, with
                 // this frame's render size in their corner.
@@ -22979,7 +22918,7 @@ impl RenderFrame {
                         ),
                         specular_hit_distance: Some(textures.hit_distance),
                         // How the image in each reflection moved: the trace's motion where a
-                        // ray was traced, the surface's elsewhere. Without it NGX works the
+                        // ray was traced, the surface's elsewhere. Without it NVIDIA works the
                         // motion out from the hit distance, which is right for a mirror and
                         // guesswork for a rough lobe or a moving reflector.
                         specular_motion: Some(textures.specular_motion),
@@ -23180,12 +23119,7 @@ impl RenderFrame {
                     surface_texture.as_ref(),
                 ) {
                     let generated = graph.import("generated frame", view);
-                    // DLSS's generator splices its work in as its upscaler does (or submits the
-                    // encoder it is handed, on the older path).
-                    graph.begin_group(
-                        RecordingGroup::in_order("record frame generation")
-                            .submitting(generator_submits),
-                    );
+                    graph.begin_group(RecordingGroup::in_order("record frame generation"));
                     graph.add_pass(
                         "frame generation",
                         &[output, layer, scene_depth, velocity],
@@ -23272,11 +23206,8 @@ impl RenderFrame {
             graph.audit_tiles();
         }
         let mut recorded = graph
-            .record_submitting(device, graph_pool, timer, vec![head], &mut |commands| {
-                schedule.submit(device, queue, presenter, commands);
-            })
+            .record(device, graph_pool, timer, vec![head])
             .expect("the frame graph is well formed");
-        self.submitted_early = recorded.submitted_early;
         self.frame_passes = std::mem::take(&mut recorded.passes);
         for warning in recorded.tile_warnings.drain(..) {
             if self.tile_warnings.insert(warning.clone()) {
@@ -24355,8 +24286,7 @@ async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Que
         experimental_features,
         ..Default::default()
     };
-    // RTX Mega Geometry's extensions and opacity micromaps' (with NGX's beside them) where they
-    // were asked for and the adapter has them (crate::vulkan_device).
+    // RTX Mega Geometry's extensions and opacity micromaps' where they were asked for and the adapter has them (crate::vulkan_device).
     #[cfg(windows)]
     {
         let mut wanted = crate::vulkan_device::Wanted::default();
@@ -24381,11 +24311,6 @@ async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Que
         if let Some(device) = crate::vulkan_device::request_device(adapter, &raised, wanted) {
             return Ok(device);
         }
-    }
-    // The same device with NGX's Vulkan extensions added, where DLSS can run on it; the plain
-    // one everywhere else, and wherever that fails.
-    if let Some(device) = crate::dlss_device::request_device(adapter, &descriptor) {
-        return Ok(device);
     }
     adapter
         .request_device(&descriptor)

@@ -231,12 +231,6 @@ pub trait FrameGenerator: crate::MaybeSend {
     ) -> Result<(), UpscaleError> {
         self.record(device, queue, frame.encoder(), inputs)
     }
-
-    /// Whether [`FrameGenerator::record_into`] still submits the frame's encoder and replaces it
-    /// (see [`crate::Upscaler::submits`]). `false` by default.
-    fn submits(&self) -> bool {
-        false
-    }
 }
 
 /// The formats `current` may take.

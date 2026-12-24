@@ -1,20 +1,19 @@
-//! DLSS Ray Reconstruction (Phase 22, milestone 22f): NVIDIA's one-pass denoiser and upscaler
-//! for ray-traced lighting, NGX's "DLSSD" feature in `nvngx_dlssd.dll`.
+//! DLSS Ray Reconstruction: NVIDIA's one-pass denoiser and upscaler for ray-traced lighting.
 //!
 //! Where Super Resolution takes a clean frame and upscales it, Ray Reconstruction takes the
 //! *noisy* frame -- ray-traced reflections straight from the tracer, without Phase 16's
 //! denoiser -- and denoises and upscales it together, guided by the surface's albedos, normal
-//! and roughness. It is a separate feature from [`super::Dlss`] with its own NGX context, and
-//! it needs `ackee_ngx.dll` interface 2 and `nvngx_dlssd.dll` beside it. Everything else --
-//! the shim's search path, the backends, the Vulkan instance and device helpers, the
-//! encoder-swap contract of `record` -- is as for [`super::Dlss`], and so are the conventions
-//! for colour, depth, motion and jitter in [`UpscaleInputs`].
+//! and roughness. It is a feature of its own beside [`super::Dlss`], with its own files
+//! (`sl.dlss_d.dll` and `nvngx_dlssd.dll`). Everything else -- where the files are looked for,
+//! the backends, the encoder-swap contract of `record` -- is as for [`super::Dlss`], and so are
+//! the conventions for colour, depth, motion and jitter in [`UpscaleInputs`]. It runs NVIDIA's
+//! default model, which its guide recommends: preset F, DLSS 4.5's, on every RTX card.
 //!
 //! # What the renderer writes
 //!
 //! Every guide is at the render size, on the same texel grid as the colour and depth (only the
 //! top-left `render_size` rectangle is read), created with `TEXTURE_BINDING`, and cleared where
-//! nothing was drawn to the value given for the sky. Formats are linear: NGX does not accept
+//! nothing was drawn to the value given for the sky. Formats are linear: NVIDIA does not accept
 //! sRGB guides.
 //!
 //! | Guide | Format | Contents | Sky |
@@ -25,7 +24,7 @@
 //! | [`NormalRoughness::Octahedral`] | `Rgba8Unorm` | The pre-pass's target as it is today: rg the octahedral **world-space** shading normal (`common/octahedral.wgsl`), b the perceptual roughness | anything (depth 1 marks the sky) |
 //! | or [`NormalRoughness::WorldSpace`] | `Rgba16Float` | xyz the unit **world-space** shading normal, w the perceptual roughness | `(0, 0, 0, 0)` |
 //! | [`RayReconstructionGuides::specular_hit_distance`] (optional) | `R16Float` or `R32Float` | The world-space distance in metres from the shaded point to where its reflection ray hit, for the same ray whose radiance is in the colour | [`SKY_HIT_DISTANCE`] (and on a miss) |
-//! | [`RayReconstructionGuides::specular_motion`] (optional) | `Rg16Float` or `Rg32Float` | Motion of the *reflected* geometry, in [`UpscaleInputs::motion`]'s convention and scale (NGX scales it as it scales the motion) | zero |
+//! | [`RayReconstructionGuides::specular_motion`] (optional) | `Rg16Float` or `Rg32Float` | Motion of the *reflected* geometry, in [`UpscaleInputs::motion`]'s convention and scale (NVIDIA scales it as it scales the motion) | zero |
 //!
 //! "Perceptual roughness" is the material's roughness parameter (glTF's `roughnessFactor`
 //! times its texture), not `alpha = roughness²`. The normal is the shading normal after normal
@@ -38,12 +37,12 @@
 //! [`NormalRoughness::Octahedral`] exists so the renderer can hand over its pre-pass target
 //! unchanged: [`DlssRayReconstruction::record`] decodes it into an internal `Rgba16Float`
 //! world-normal-and-roughness texture with one compute pass (a texel per thread, depth deciding
-//! the sky), which is the layout NGX reads with its roughness-packed mode. Eight bits of
+//! the sky), which is the layout NVIDIA reads with its roughness-packed mode. Eight bits of
 //! octahedral normal is about a third of a degree; NVIDIA recommends testing a low-precision
 //! normal against a 16-bit one, which [`NormalRoughness::WorldSpace`] allows.
 //!
 //! Ray Reconstruction has no exposure input, sharpening or dynamic resolution: the feature is
-//! created at the render size it is first given (NGX's optimal size for the mode, from
+//! created at the render size it is first given (NVIDIA's optimal size for the mode, from
 //! [`DlssRayReconstruction::optimal_render_size`]) and recreated when that changes;
 //! [`UpscaleInputs::exposure`] and [`UpscaleInputs::sharpness`] are ignored, and so are the
 //! reactive and transparency masks. NVIDIA also asks for many jitter phases (at least 32) and
@@ -93,7 +92,7 @@ fn rr_specular_albedo(f0: vec3<f32>, roughness: f32, n_dot_v_in: f32) -> vec3<f3
 }
 "#;
 
-/// Decodes [`NormalRoughness::Octahedral`] into NGX's layout. `octahedral_decode` mirrors
+/// Decodes [`NormalRoughness::Octahedral`] into NVIDIA's layout. `octahedral_decode` mirrors
 /// `crates/ackee_render/src/shaders/common/octahedral.wgsl`, which this crate cannot include;
 /// a unit test checks the two functions are the same token for token.
 #[cfg_attr(
@@ -121,7 +120,7 @@ fn cs_decode(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let texel = vec2<i32>(id.xy);
-    // Where nothing was drawn depth is 1, and NGX wants a zero normal and roughness.
+    // Where nothing was drawn depth is 1, and NVIDIA wants a zero normal and roughness.
     if textureLoad(depth, texel, 0).r >= 1.0 {
         textureStore(decoded, texel, vec4<f32>(0.0));
         return;
@@ -136,9 +135,9 @@ fn cs_decode(@builtin(global_invocation_id) id: vec3<u32>) {
 pub enum NormalRoughness<'a> {
     /// The engine pre-pass's `Rgba8Unorm` target: rg the octahedral world-space shading normal
     /// (as `common/octahedral.wgsl` encodes it), b the perceptual roughness, a unused. Decoded
-    /// by [`DlssRayReconstruction::record`] into NGX's layout, with depth 1 marking the sky.
+    /// by [`DlssRayReconstruction::record`] into NVIDIA's layout, with depth 1 marking the sky.
     Octahedral(&'a wgpu::Texture),
-    /// NGX's layout: an `Rgba16Float` (or `Rgba32Float`) texture with the unit world-space
+    /// NVIDIA's layout: an `Rgba16Float` (or `Rgba32Float`) texture with the unit world-space
     /// shading normal in xyz and the perceptual roughness in w; `(0, 0, 0, 0)` for the sky.
     WorldSpace(&'a wgpu::Texture),
 }
@@ -156,7 +155,7 @@ impl<'a> NormalRoughness<'a> {
 /// motion of what reflections show.
 ///
 /// Both are column-major arrays of matrices that multiply column vectors (`M * v`), as
-/// `glam::Mat4::to_cols_array` returns them; that memory is NGX's row-major, vector-on-the-left
+/// `glam::Mat4::to_cols_array` returns them; that memory is NVIDIA's row-major, vector-on-the-left
 /// convention unchanged. `view_to_clip` is the projection **without** the jitter, mapping to
 /// wgpu's clip space (y up, depth 0 at the near plane and 1 at the far plane, matching
 /// [`UpscaleInputs::depth`]).
@@ -191,27 +190,9 @@ pub struct RayReconstructionGuides<'a> {
 /// documentation.
 pub struct DlssRayReconstruction {
     #[cfg(windows)]
-    inner: Runtime,
+    inner: super::sl_rr::Inner,
     #[cfg(not(windows))]
     inner: std::convert::Infallible,
-}
-
-/// What runs Ray Reconstruction, as for [`super::Dlss`].
-#[cfg(windows)]
-enum Runtime {
-    Streamline(Box<super::sl_rr::Inner>),
-    Ngx(Box<super::rr_native::RrInner>),
-}
-
-/// Reads or calls the same member of whichever runtime there is.
-#[cfg(windows)]
-macro_rules! runtime {
-    ($inner:expr, $name:ident => $body:expr) => {
-        match $inner {
-            Runtime::Streamline($name) => $body,
-            Runtime::Ngx($name) => $body,
-        }
-    };
 }
 
 impl std::fmt::Debug for DlssRayReconstruction {
@@ -222,81 +203,28 @@ impl std::fmt::Debug for DlssRayReconstruction {
 }
 
 impl DlssRayReconstruction {
-    /// Whether Ray Reconstruction could run on an adapter, answered without a device: what
-    /// [`super::probe`] checks, and a shim that speaks interface 2. Whether the GPU, the driver
-    /// and `nvngx_dlssd.dll` allow it is only known once [`DlssRayReconstruction::new`]
-    /// initialises NGX on a device.
-    pub fn available(adapter_info: &wgpu::AdapterInfo) -> Result<(), UpscaleError> {
-        super::probe(adapter_info)?;
+    /// Ray Reconstruction on `device`, or why it cannot run there: Streamline has to serve the
+    /// device ([`super::streamline`]) and have started with the feature.
+    pub fn new(device: &wgpu::Device) -> Result<Self, UpscaleError> {
         #[cfg(windows)]
         {
-            super::shim::load(&super::shim::search_directories())?
-                .rr()
-                .map(|_| ())
+            let streamline = super::served(device)?;
+            Ok(Self {
+                inner: super::sl_rr::Inner::new(streamline, device)?,
+            })
         }
         #[cfg(not(windows))]
         {
+            let _ = device;
             Err(super::not_windows())
         }
     }
 
-    /// Initialises NGX on `device` and checks Ray Reconstruction can run there, loading the
-    /// shim from the usual places.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, UpscaleError> {
-        #[cfg(windows)]
-        {
-            if let Some(streamline) = super::streamline::serving(device) {
-                return Ok(Self {
-                    inner: Runtime::Streamline(Box::new(super::sl_rr::Inner::new(
-                        streamline, device,
-                    )?)),
-                });
-            }
-            Self::new_with_shim_from(device, queue, &super::shim::search_directories())
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (device, queue);
-            Err(super::not_windows())
-        }
-    }
-
-    /// [`DlssRayReconstruction::new`], loading the shim from `directory` only.
-    pub fn new_with_shim_dir(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        directory: &std::path::Path,
-    ) -> Result<Self, UpscaleError> {
-        #[cfg(windows)]
-        {
-            Self::new_with_shim_from(device, queue, &[directory.to_path_buf()])
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (device, queue, directory);
-            Err(super::not_windows())
-        }
-    }
-
-    #[cfg(windows)]
-    fn new_with_shim_from(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        directories: &[std::path::PathBuf],
-    ) -> Result<Self, UpscaleError> {
-        let shim = super::shim::load(directories)?;
-        Ok(Self {
-            inner: Runtime::Ngx(Box::new(super::rr_native::RrInner::new(
-                shim, device, queue,
-            )?)),
-        })
-    }
-
-    /// The backend NGX runs on: [`wgpu::Backend::Dx12`] or [`wgpu::Backend::Vulkan`].
+    /// The backend it runs on: [`wgpu::Backend::Dx12`] or [`wgpu::Backend::Vulkan`].
     pub fn backend(&self) -> wgpu::Backend {
         #[cfg(windows)]
         {
-            runtime!(&self.inner, inner => inner.backend())
+            self.inner.backend()
         }
         #[cfg(not(windows))]
         {
@@ -309,7 +237,7 @@ impl DlssRayReconstruction {
     pub fn quality(&self) -> Quality {
         #[cfg(windows)]
         {
-            runtime!(&self.inner, inner => inner.quality)
+            self.inner.quality
         }
         #[cfg(not(windows))]
         {
@@ -321,7 +249,7 @@ impl DlssRayReconstruction {
     pub fn set_quality(&mut self, quality: Quality) {
         #[cfg(windows)]
         {
-            runtime!(&mut self.inner, inner => inner.quality = quality);
+            self.inner.quality = quality;
         }
         #[cfg(not(windows))]
         {
@@ -330,13 +258,13 @@ impl DlssRayReconstruction {
         }
     }
 
-    /// The render size NGX recommends for Ray Reconstruction in `quality` at `output` (the
-    /// output itself for [`Quality::Native`]), or `None` when NGX does not offer the mode
+    /// The render size NVIDIA recommends for Ray Reconstruction in `quality` at `output` (the
+    /// output itself for [`Quality::Native`]), or `None` when NVIDIA does not offer the mode
     /// there. Ray Reconstruction has no dynamic resolution, so this is the size to draw at.
     pub fn optimal_render_size(&self, output: [u32; 2], quality: Quality) -> Option<[u32; 2]> {
         #[cfg(windows)]
         {
-            runtime!(&self.inner, inner => inner.optimal_render_size(output, quality))
+            self.inner.optimal_render_size(output, quality)
         }
         #[cfg(not(windows))]
         {
@@ -350,7 +278,7 @@ impl DlssRayReconstruction {
     ///
     /// This follows [`super::Dlss`]'s [`crate::Upscaler::record`] (the module documentation of
     /// [`crate::dlss`]): `encoder` is submitted with a pass that puts every texture in the
-    /// state NGX reads it in, NGX's work is submitted after it, and `encoder` is replaced by a
+    /// state NVIDIA reads it in, its work is submitted after it, and `encoder` is replaced by a
     /// fresh one that keeps the textures alive until that work has run. The caller must not
     /// hold `encoder`'s passes open across the call. [`DlssRayReconstruction::record_into`]
     /// submits nothing.
@@ -369,7 +297,7 @@ impl DlssRayReconstruction {
                 queue,
                 encoder,
             };
-            runtime!(&mut self.inner, inner => inner.record(device, queue, &mut frame, inputs, guides))
+            self.inner.record(device, queue, &mut frame, inputs, guides)
         }
         #[cfg(not(windows))]
         {
@@ -378,9 +306,9 @@ impl DlssRayReconstruction {
         }
     }
 
-    /// [`DlssRayReconstruction::record`] into `frame`, with NGX's work spliced into it rather
+    /// [`DlssRayReconstruction::record`] into `frame`, with NVIDIA's work spliced into it rather
     /// than submitted ahead of it, as [`crate::Upscaler::record_into`] does for Super
-    /// Resolution (28e). [`DlssRayReconstruction::submits`] says when it still submits.
+    /// Resolution (28e).
     pub fn record_into(
         &mut self,
         device: &wgpu::Device,
@@ -391,28 +319,11 @@ impl DlssRayReconstruction {
     ) -> Result<(), UpscaleError> {
         #[cfg(windows)]
         {
-            runtime!(&mut self.inner, inner => inner.record(device, queue, frame, inputs, guides))
+            self.inner.record(device, queue, frame, inputs, guides)
         }
         #[cfg(not(windows))]
         {
             let _ = (device, queue, frame, inputs, guides);
-            match self.inner {}
-        }
-    }
-
-    /// Whether [`DlssRayReconstruction::record_into`] still submits the frame's encoder and
-    /// replaces it, as [`crate::Upscaler::submits`] says for Super Resolution: on D3D12 with an
-    /// `ackee_ngx.dll` older than interface 6, or with `ACKEE_DLSS_SPLICE=off`.
-    pub fn submits(&self) -> bool {
-        #[cfg(windows)]
-        {
-            match &self.inner {
-                Runtime::Streamline(_) => false,
-                Runtime::Ngx(ngx) => !ngx.splices(),
-            }
-        }
-        #[cfg(not(windows))]
-        {
             match self.inner {}
         }
     }

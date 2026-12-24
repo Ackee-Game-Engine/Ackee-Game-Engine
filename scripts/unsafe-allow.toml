@@ -139,4 +139,14 @@ reason = "in-app purchases on iOS (Phase 100A25): the app's StoreKit shim hands 
 [[allow]]
 crate = "crates/ackee_upscale"
 extra = 4
-reason = "Apple MetalFX's Objective-C calls and wgpu-hal's Metal handles (src/metalfx.rs), each block with its safety comment (3); and Windows asked which drives are fixed, so the search for the DLSS SDK never waits on a network drive (src/dlss/files.rs) (1)"
+reason = "Apple MetalFX's Objective-C calls and wgpu-hal's Metal handles (src/metalfx.rs), each block with its safety comment (3); and Windows asked which drives are fixed, so the search for the Streamline SDK never waits on a network drive (src/dlss/files.rs) (1)"
+
+[[allow]]
+crate = "crates/ackee_streamline"
+extra = 48
+reason = "NVIDIA Streamline (Phase 117a, ADR 0149), which replaces the ackee_ngx shim's 3 blocks and 64 of ackee_upscale's: its C functions looked up in sl.interposer.dll and called (src/session.rs), and Windows' own check of NVIDIA's signatures on it (src/signature.rs), each a foreign call with its safety comment"
+
+[[allow]]
+crate = "crates/ackee_engine"
+extra = 3
+reason = "the Streamline window test (Phase 117a, tests/streamline.rs) asks Windows which window is in front and reads its pixels back, since NVIDIA generates frames only for the window in front and only the screen holds them; each a foreign call with its safety comment"

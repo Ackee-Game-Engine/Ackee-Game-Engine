@@ -118,11 +118,11 @@ fn get(world: &World, name: &str) -> f32 {
         "upscaler_available_ray_reconstruction" => {
             f32::from(renderer.ray_reconstruction_available())
         }
-        // The network DLSS Super Resolution runs: 0 Auto (NVIDIA's default for each quality
-        // mode), 1 Transformer, 2 CNN, as set. And what it runs: 1 Transformer or 2 CNN, 0 while
-        // DLSS does not draw. A CNN request NGX did not take (a DLSS library without the CNN
-        // model, or the NVIDIA app's model override) reads 1, which is what a menu shows as the
-        // CNN model not being available.
+        // The network DLSS Super Resolution runs: 0 Auto (NVIDIA's choice for the quality mode
+        // and the card), 1 Transformer, 2 CNN, 3 Transformer 2, as set. And what it runs, 0 while
+        // DLSS does not draw: another than was asked for where NVIDIA's library did not take
+        // that (one without the model, or the NVIDIA app's override), which is what a menu shows
+        // as the model not being available.
         "dlss_model" => renderer.dlss_model().index() as f32,
         "dlss_model_active" => renderer
             .dlss_model_active()
@@ -378,6 +378,8 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "dlss_model_active"
         | "ray_reconstruction_model_active"
         | "frame_generation_available"
+        | "frame_generation_max"
+        | "frame_generation_multiplier"
         | "dynamic_resolution_scale"
         | "present_mode"
         | "display_refresh_rate"
@@ -440,7 +442,7 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
             renderer.set_frame_rate_limit(value);
             return true;
         }
-        // 0 Auto, 1 Transformer, 2 CNN. Written straight to the renderer, like frame generation:
+        // 0 Auto, 1 Transformer, 2 CNN, 3 Transformer 2. Written straight to the renderer, like frame generation:
         // no scene or volume sets it. Stored on any machine and acted on while DLSS draws, from
         // the next frame; `dlss_model_active` says what came of it.
         "dlss_model" => {
@@ -1206,6 +1208,22 @@ mod tests {
         assert!(set(&mut world, "frame_generation", 0.0));
         assert_eq!(get(&world, "frame_generation"), 0.0);
         assert!(!world.resource::<Renderer>().unwrap().frame_generation());
+
+        // DLSS Multi Frame Generation's modes, kept on a machine that has none of them.
+        for (value, reads) in [(2.0, 1.0), (3.0, 3.0), (6.0, 6.0), (7.0, 7.0), (0.0, 0.0)] {
+            assert!(set(&mut world, "frame_generation", value));
+            assert_eq!(get(&world, "frame_generation"), reads);
+        }
+        for refused in [8.0, -1.0, 2.5] {
+            assert!(!set(&mut world, "frame_generation", refused), "{refused}");
+        }
+        assert_eq!(get(&world, "frame_generation_max"), 0.0);
+        assert!(!set(&mut world, "frame_generation_max", 4.0), "read-only");
+        assert!(set(&mut world, "frame_generation_target", 120.0));
+        assert_eq!(get(&world, "frame_generation_target"), 120.0);
+        assert!(!set(&mut world, "frame_generation_target", 5.0));
+        assert!(set(&mut world, "frame_generation_paused", 1.0));
+        assert_eq!(get(&world, "frame_generation_paused"), 1.0);
     }
 
     /// The DLSS model is written to the renderer and read back as written on any renderer;
@@ -1220,13 +1238,14 @@ mod tests {
         for (value, model) in [
             (1.0, ackee_render::DlssModel::Transformer),
             (2.0, ackee_render::DlssModel::Cnn),
+            (3.0, ackee_render::DlssModel::Transformer2),
             (0.0, ackee_render::DlssModel::Auto),
         ] {
             assert!(set(&mut world, "dlss_model", value));
             assert_eq!(get(&world, "dlss_model"), value);
             assert_eq!(world.resource::<Renderer>().unwrap().dlss_model(), model);
         }
-        for refused in [3.0, -1.0, 1.5] {
+        for refused in [4.0, -1.0, 1.5] {
             assert!(!set(&mut world, "dlss_model", refused), "{refused}");
         }
         assert_eq!(

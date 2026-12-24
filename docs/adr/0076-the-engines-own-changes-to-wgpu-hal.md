@@ -1,6 +1,8 @@
 # ADR 0076: The engine's own changes to wgpu-hal: DLSS spliced into the frame, DXC's output kept
 
 - **Status:** Accepted (Phase 28e)
+- **Since [ADR 0149](0149-nvidia-streamline.md):** the `ackee_ngx` shim is gone, and with it the path
+  that submitted DLSS's work on its own; NVIDIA Streamline records into the same command lists
 - **Date:** 2026-10-03
 
 ## Context

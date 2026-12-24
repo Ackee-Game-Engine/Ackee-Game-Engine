@@ -17,9 +17,11 @@
 //! up front, and shut down before that device goes. So one [`Streamline`] runs at a time, and
 //! [`Streamline::current`] is it; after it is shut down another can start, for either API.
 //!
-//! **Updates are off.** Streamline can download newer versions of itself and of DLSS while a game
+//! **Updates are off.** Streamline can ask for newer versions of itself and of DLSS while a game
 //! runs. A game made with Ackee contacts nobody its author did not choose to, so that is off
-//! unless [`Options::allow_updates`] asks for it.
+//! unless [`Options::allow_updates`] asks for it. NVIDIA's display driver has an updater of its
+//! own, `nvngx_update.exe`, that it starts when any program starts DLSS; that is the driver's and
+//! nothing here reaches it.
 
 #![cfg_attr(
     windows,

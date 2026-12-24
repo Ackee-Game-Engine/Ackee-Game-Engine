@@ -1039,11 +1039,9 @@ fn packages_carry_the_agility_sdk_runtime_when_it_is_beside_the_tools() {
     );
 }
 
-/// A packaged game carries DLSS when this installation has it: the `ackee_ngx.dll` shim,
-/// NVIDIA's `nvngx_dlss.dll`, whichever of the Ray Reconstruction and Frame Generation
-/// libraries are beside them, the SDK's licence and its notices. Both of the pair or neither:
-/// the shim without NVIDIA's library has no model to run, and the library without the shim has nothing
-/// in the engine to call it.
+/// A packaged game carries DLSS when this installation has it: NVIDIA's Streamline, each feature
+/// whose plugin and library are both there, the licences and the notices. Without Streamline or
+/// Super Resolution nothing travels, and a development build is refused.
 #[test]
 #[cfg(windows)]
 fn packages_carry_dlss_when_it_is_beside_the_tools() {
@@ -1062,13 +1060,19 @@ fn packages_carry_dlss_when_it_is_beside_the_tools() {
     } else {
         PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
     };
-    let dlss_files = [
-        "ackee_ngx.dll",
+    let super_resolution = [
+        "sl.interposer.dll",
+        "sl.common.dll",
+        "sl.dlss.dll",
         "nvngx_dlss.dll",
-        "nvngx_dlssd.dll",
-        "nvngx_dlssg.dll",
-        "DLSS-LICENSE.txt",
     ];
+    let ray_reconstruction = ["sl.dlss_d.dll", "nvngx_dlssd.dll"];
+    let put = |names: &[&str]| {
+        for name in names {
+            std::fs::write(dlss_dir.join(name), b"stub").unwrap();
+        }
+    };
+    let carried = |name: &str| out_dir.join(name).is_file();
     let package = || {
         Command::new(env!("CARGO_BIN_EXE_ackee"))
             .args([
@@ -1092,65 +1096,39 @@ fn packages_carry_dlss_when_it_is_beside_the_tools() {
     // An installation without DLSS packages a game without it, which upscales with FSR.
     let out = package();
     assert!(out.status.success(), "{}", text(&out));
-    for file in dlss_files {
-        assert!(!out_dir.join(file).exists(), "{file} came from nowhere");
-    }
+    assert!(!super_resolution.iter().any(|name| carried(name)));
 
-    // Half of the pair is no DLSS: the shim alone has no model to run, so nothing travels —
-    // not the shim, the extras or the licence.
-    std::fs::write(dlss_dir.join("ackee_ngx.dll"), b"stub").unwrap();
-    std::fs::write(dlss_dir.join("nvngx_dlssd.dll"), b"stub").unwrap();
-    std::fs::write(dlss_dir.join("DLSS-LICENSE.txt"), b"terms").unwrap();
+    // Without all of Super Resolution's files nothing travels: not Streamline, not the other
+    // features, not the licence.
+    put(&super_resolution[..3]);
+    put(&ray_reconstruction);
+    put(&["DLSS-LICENSE.txt"]);
     let out = package();
     assert!(out.status.success(), "{}", text(&out));
-    for file in dlss_files {
-        assert!(
-            !out_dir.join(file).exists(),
-            "{file} was packaged without nvngx_dlss.dll"
-        );
+    for name in super_resolution.iter().chain(&ray_reconstruction) {
+        assert!(!carried(name), "{name} was packaged without nvngx_dlss.dll");
     }
+    assert!(!carried("DLSS-LICENSE.txt"));
     assert!(!text(&out).contains("DLSS"), "{}", text(&out));
 
-    // With the pair, it travels with the extras that are there and the licence; the Frame
-    // Generation library is not there, so it is not in the package either.
-    std::fs::write(dlss_dir.join("nvngx_dlss.dll"), b"stub").unwrap();
+    // With them it travels, with the features that are whole and the licences; Frame
+    // Generation's plugin alone, without the library it loads, stays behind.
+    put(&["nvngx_dlss.dll", "sl.dlss_g.dll", "STREAMLINE-LICENSE.txt"]);
     let out = package();
     assert!(out.status.success(), "{}", text(&out));
-    for file in [
-        "ackee_ngx.dll",
-        "nvngx_dlss.dll",
-        "nvngx_dlssd.dll",
-        "DLSS-LICENSE.txt",
-    ] {
-        assert!(out_dir.join(file).is_file(), "missing {file}");
+    let licences = ["STREAMLINE-LICENSE.txt", "DLSS-LICENSE.txt"];
+    for name in super_resolution
+        .iter()
+        .chain(&ray_reconstruction)
+        .chain(&licences)
+    {
+        assert!(carried(name), "missing {name}");
     }
-    assert!(
-        !out_dir.join("nvngx_dlssg.dll").exists(),
-        "nvngx_dlssg.dll came from nowhere"
-    );
-    // The line names what travelled: the pair, Ray Reconstruction's library and the licence,
-    // and not Frame Generation's.
+    assert!(!carried("sl.dlss_g.dll"), "a plugin without its library");
     assert!(
         text(&out).contains(
-            "with DLSS (ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray Reconstruction), \
+            "with DLSS (Super Resolution, Ray Reconstruction; STREAMLINE-LICENSE.txt, \
              DLSS-LICENSE.txt)"
-        ),
-        "the package did not say what it carried: {}",
-        text(&out)
-    );
-    assert!(!text(&out).contains("nvngx_dlssg.dll"), "{}", text(&out));
-
-    // With Frame Generation's library there too, everything travels, and the line says so.
-    std::fs::write(dlss_dir.join("nvngx_dlssg.dll"), b"stub").unwrap();
-    let out = package();
-    assert!(out.status.success(), "{}", text(&out));
-    for file in dlss_files {
-        assert!(out_dir.join(file).is_file(), "missing {file}");
-    }
-    assert!(
-        text(&out).contains(
-            "with DLSS (ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray Reconstruction), \
-             nvngx_dlssg.dll (Frame Generation), DLSS-LICENSE.txt)"
         ),
         "the package did not say what it carried: {}",
         text(&out)
@@ -1188,6 +1166,16 @@ fn packages_carry_dlss_when_it_is_beside_the_tools() {
         "{}",
         text(&out)
     );
+
+    // One of NVIDIA's development builds, as its version resource says, may not be shipped.
+    let label: Vec<u8> = "NVIDIA STREAMLINE - NOT FOR PRODUCTION"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(dlss_dir.join("sl.common.dll"), label).unwrap();
+    let out = package();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("development builds"), "{}", text(&out));
 }
 
 /// Phase 44b: a game with `[platform] steam_app_id` carries the Steam shim and Valve's library

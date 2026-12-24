@@ -17,12 +17,10 @@
 //!   dxil.dll               compiler D3D12 needs to trace rays (see [`dxc`])
 //!   D3D12/D3D12Core.dll    Windows only, when this installation has it: the Agility SDK's
 //!   D3D12/AGILITY-LICENSE.txt  D3D12 runtime and its licence (see [`agility`])
-//!   ackee_ngx.dll          Windows only, when this installation has them: the DLSS shim
-//!   nvngx_dlss.dll         and NVIDIA's Super Resolution and DLAA library, with
-//!   nvngx_dlssd.dll        Ray Reconstruction's and
-//!   nvngx_dlssg.dll        Frame Generation's when they are there too, and
-//!   DLSS-LICENSE.txt       the DLSS SDK's licence, and
-//!   DLSS-NOTICES.txt       the notices NVIDIA's libraries carry (see [`dlss`])
+//!   sl.*.dll               Windows only, when this installation has them: NVIDIA Streamline
+//!   nvngx_dlss*.dll        and the DLSS libraries it loads, and
+//!   STREAMLINE-LICENSE.txt, DLSS-LICENSE.txt, REFLEX-LICENSE.txt, DLSS-NOTICES.txt
+//!                          their licences and notices (see [`dlss`])
 //!   ackee_steam.dll        only for a game with `[platform] steam_app_id`, when this
 //!   steam_api64.dll        installation has them: the Steam shim and Valve's library (on
 //!                          Linux libackee_steam.so and libsteam_api.so; see [`steam`])
@@ -185,7 +183,7 @@ pub struct Packaged {
     pub report: CookReport,
     /// The DXC libraries copied in beside the player, if any (see [`dxc`]).
     pub dxc: Vec<PathBuf>,
-    /// The DLSS libraries copied in beside the player, if any (see [`dlss`]).
+    /// NVIDIA's libraries copied in beside the player, if any (see [`dlss`]).
     pub dlss: Vec<PathBuf>,
     /// The Steam shim and Valve's library copied in beside the player, if any (see [`steam`]).
     pub steam: Vec<PathBuf>,
@@ -828,9 +826,13 @@ fn agility(out: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(copied)
 }
 
-/// The notice `scripts/fetch-dlss.ps1` copies beside the DLSS libraries: the licence of the
-/// NVIDIA DLSS SDK they come from.
-const DLSS_NOTICE: &str = "DLSS-LICENSE.txt";
+/// The licences `scripts/fetch-dlss.ps1` writes beside NVIDIA's libraries: Streamline's (with
+/// those of the code in it), the NVIDIA RTX SDKs licence and the Reflex SDK's.
+const DLSS_LICENCES: [&str; 3] = [
+    "STREAMLINE-LICENSE.txt",
+    "DLSS-LICENSE.txt",
+    "REFLEX-LICENSE.txt",
+];
 
 /// The notices `scripts/fetch-dlss.ps1` extracts from the SDK's programming guide beside the
 /// DLSS libraries: NVIDIA's own (section 9.5) and those of the third-party code built into
@@ -845,57 +847,69 @@ pub fn has_dlss_notices(copied: &[PathBuf]) -> bool {
         .any(|path| path.file_name().is_some_and(|name| name == DLSS_NOTICES))
 }
 
-/// Copies the DLSS shim and NVIDIA's DLSS libraries into a package, so the game can upscale
-/// with DLSS on an NVIDIA RTX GPU rather than with FSR.
+/// Copies NVIDIA's Streamline and DLSS libraries into a package, so the game can upscale with DLSS
+/// on an NVIDIA RTX GPU rather than with FSR.
 ///
-/// NVIDIA's libraries come from the DLSS SDK (`scripts/fetch-dlss.ps1` puts the production
-/// ones beside `ackee_player`), whose licence lets them be distributed in object code as part
-/// of an application; the shim is built from `crates/ackee_ngx`. An installation without them
-/// packages a game without them: the game upscales with FSR, and everything else is the same.
+/// They come from the Streamline SDK (`scripts/fetch-dlss.ps1` puts the production ones beside
+/// `ackee_player`), whose licences let them be distributed in object code as part of an
+/// application. An installation without them packages a game without them: the game upscales with
+/// FSR, and everything else is the same. One of NVIDIA's development builds, which draws over the
+/// game and may not be shipped, is an error.
 fn dlss(out: &Path) -> Result<Vec<PathBuf>, String> {
-    let Some(libraries) = crate::paths::dlss_libraries() else {
-        return Ok(Vec::new());
-    };
+    let libraries = crate::paths::dlss_libraries();
     let mut copied = Vec::new();
     for library in &libraries {
         let name = library
             .file_name()
             .ok_or("the DLSS library path has no file name")?;
+        let bytes = std::fs::read(library)
+            .map_err(|error| format!("cannot read {}: {error}", library.display()))?;
+        if ackee_upscale::dlss::files::is_development_build(&bytes) {
+            return Err(format!(
+                "{} is one of NVIDIA's development builds, which draw over the game and may not \
+                 be shipped: run `scripts/fetch-dlss.ps1` for the production ones",
+                library.display()
+            ));
+        }
         let to = out.join(name);
         copy(library, &to)?;
         copied.push(to);
     }
-    // The licence and the notices travel with them: the SDK's terms go to whoever the game
+    // The licences and the notices travel with them: the SDK's terms go to whoever the game
     // reaches, the guide asks for the notices in the game's documentation, and the game is
     // what reaches a player, not this checkout.
-    for notice in [DLSS_NOTICE, DLSS_NOTICES] {
-        let from = libraries[0].with_file_name(notice);
-        if from.is_file() {
-            let to = out.join(notice);
-            copy(&from, &to)?;
-            copied.push(to);
+    if let Some(library) = libraries.first() {
+        for notice in DLSS_LICENCES.into_iter().chain([DLSS_NOTICES]) {
+            let from = library.with_file_name(notice);
+            if from.is_file() {
+                let to = out.join(notice);
+                copy(&from, &to)?;
+                copied.push(to);
+            }
         }
     }
     Ok(copied)
 }
 
-/// What [`dlss`] carried, for `ackee package` to say: the file names, NVIDIA's optional
-/// libraries marked with what they add ("ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray
-/// Reconstruction), DLSS-LICENSE.txt").
+/// What [`dlss`] carried, for `ackee package` to say: the features by the names NVIDIA gives them,
+/// and the licences ("Super Resolution, Ray Reconstruction, Reflex; DLSS-LICENSE.txt").
 pub fn dlss_summary(copied: &[PathBuf]) -> String {
-    let names: Vec<String> = copied
+    let installed = copied
+        .first()
+        .and_then(|file| file.parent())
+        .map(ackee_upscale::dlss::files::Installed::at)
+        .unwrap_or_default();
+    let texts: Vec<String> = copied
         .iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "txt"))
         .filter_map(|path| path.file_name())
-        .map(|name| {
-            let name = name.to_string_lossy();
-            match name.as_ref() {
-                "nvngx_dlssd.dll" => format!("{name} (Ray Reconstruction)"),
-                "nvngx_dlssg.dll" => format!("{name} (Frame Generation)"),
-                _ => name.into_owned(),
-            }
-        })
+        .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    names.join(", ")
+    let features = installed.names().join(", ");
+    match texts.is_empty() {
+        true => features,
+        false => format!("{features}; {}", texts.join(", ")),
+    }
 }
 
 /// Copies the Steam shim and Valve's library into the package of a game with `[platform]

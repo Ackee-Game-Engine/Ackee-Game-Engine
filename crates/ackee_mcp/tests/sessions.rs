@@ -79,7 +79,7 @@ fn settings_are_written_back_with_the_files_comments_kept() {
         "the rest of the window is kept"
     );
     let project = ackee_project::Project::load(&dir).expect("the manifest still parses");
-    assert!(project.manifest.window.frame_generation);
+    assert!(!project.manifest.window.frame_generation.is_off());
 
     // The low latency mode (NVIDIA Reflex) likewise: off and absent from the file until asked
     // for, one of three names, and anything else refused with the file left as it was.

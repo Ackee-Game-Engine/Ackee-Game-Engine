@@ -3,14 +3,14 @@
 //!
 //! Skips (passes with a message) when no GPU adapter is available, unless
 //! `ACKEE_REQUIRE_GPU=1` is set. The DLSS tests skip where the renderer cannot run DLSS (no
-//! NVIDIA GPU, or no `ackee_ngx.dll` built with the SDK beside the test binary), unless
+//! NVIDIA GPU, or no NVIDIA Streamline beside the test binary), unless
 //! `ACKEE_REQUIRE_DLSS=1` is set.
 
 use std::path::PathBuf;
 
 use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::{Quat, Vec3};
-use ackee_core::profile;
+use ackee_core::{cvar, profile};
 use ackee_ecs::{Entity, World};
 use ackee_render::{
     AntiAliasing, Camera, DebugView, MaterialDesc, MaterialTemplate, MeshRenderer, PostSettings,
@@ -424,7 +424,7 @@ fn upscaled_frames_are_deterministic() {
 
 // ----- DLSS through the renderer ----------------------------------------------------------------
 
-/// The output the DLSS tests draw at: NGX is not asked about the small sizes above.
+/// The output the DLSS tests draw at: DLSS is not asked about the small sizes above.
 const DLSS_OUTPUT: (u32, u32) = (640, 360);
 
 /// Asks for DLSS for the renderers a test makes while it holds this ([`ackee_render::allow_dlss`]),
@@ -478,7 +478,7 @@ fn dlss_renderer(
     Some((instance, renderer))
 }
 
-/// DLSS drawing the renderer's frames: at the render size NGX recommends for Quality, to the
+/// DLSS drawing the renderer's frames: at the render size DLSS recommends for Quality, to the
 /// output's size, close to native TAA; then DLAA at Native. The GPU timer is on for part of it,
 /// since DLSS swaps the frame's encoder in the middle of the graph and the timer's closing
 /// timestamp for the pass goes into the new one.
@@ -500,13 +500,13 @@ fn dlss_draws_the_frames(backends: ackee_render::wgpu::Backends, backend_name: &
     assert!(renderer.upscaler_available(AntiAliasing::Dlss));
     let world = edge_scene(&mut renderer);
 
-    // NGX's own answer, from a context of the test's.
-    let ngx = ackee_upscale::dlss::Dlss::new(renderer.device(), renderer.queue()).unwrap();
+    // DLSS's own answer, from a feature of the test's.
+    let asked = ackee_upscale::dlss::Dlss::new(renderer.device()).unwrap();
     let output = [DLSS_OUTPUT.0, DLSS_OUTPUT.1];
-    let recommended = ngx
+    let recommended = asked
         .optimal_render_size(output, UpscalerQuality::Quality)
-        .expect("NGX recommends a size for Quality");
-    drop(ngx);
+        .expect("DLSS recommends a size for Quality");
+    drop(asked);
 
     set(&mut renderer, |s| {
         s.anti_aliasing = AntiAliasing::Dlss;
@@ -610,94 +610,98 @@ fn dlss_draws_the_frames_on_d3d12() {
     dlss_draws_the_frames(ackee_render::wgpu::Backends::DX12, "Dx12");
 }
 
-/// 28e: DLSS spliced into the frame graph (NGX's evaluation in an encoder of its own between
-/// the frame's command buffers, nothing submitted early) draws the frames byte for byte as the
-/// older path does that submits the frame up to the upscaler first (`ACKEE_DLSS_SPLICE=off`).
-/// Two runs of the older path are compared first, so a difference is the path's alone.
-fn dlss_splices_and_draws_what_submitting_draws(
-    backends: ackee_render::wgpu::Backends,
-    backend_name: &str,
-) {
+/// A renderer made after another is gone draws the same frames with DLSS, byte for byte: NVIDIA
+/// Streamline serves one device at a time and starts again for the next.
+fn dlss_repeats_its_frames(backends: ackee_render::wgpu::Backends, backend_name: &str) {
     let _gpu = one_at_a_time();
     let _dlss = DlssAllowed::new();
-    // The frames of one renderer drawing with splicing on or off, and whether each frame went
-    // to the GPU in more than one submission.
-    let draw = |splice: bool| -> Option<(Vec<ImageData>, Vec<bool>)> {
-        ackee_upscale::dlss::set_splicing(Some(splice));
-        let made = dlss_renderer(backends);
-        let drawn = made.map(|(_instance, mut renderer)| {
-            let world = edge_scene(&mut renderer);
-            set(&mut renderer, |s| {
-                s.anti_aliasing = AntiAliasing::Dlss;
-                s.upscaler_quality = UpscalerQuality::Quality;
-            });
-            let mut early = Vec::new();
-            let frames = (0..12)
-                .map(|_| {
-                    let frame = render(&mut renderer, &world);
-                    early.push(renderer.frame_submitted_early());
-                    frame
-                })
-                .collect();
-            assert_eq!(renderer.active_upscaler(), Some("dlss"));
-            (frames, early)
+    let draw = || -> Option<Vec<ImageData>> {
+        let (_instance, mut renderer) = dlss_renderer(backends)?;
+        let world = edge_scene(&mut renderer);
+        set(&mut renderer, |s| {
+            s.anti_aliasing = AntiAliasing::Dlss;
+            s.upscaler_quality = UpscalerQuality::Quality;
         });
-        ackee_upscale::dlss::set_splicing(None);
-        drawn
+        let frames = (0..12).map(|_| render(&mut renderer, &world)).collect();
+        assert_eq!(renderer.active_upscaler(), Some("dlss"));
+        Some(frames)
     };
-    let Some((submitting, submitting_early)) = draw(false) else {
-        return;
-    };
-    assert!(
-        submitting_early.iter().all(|early| *early),
-        "{backend_name}: ACKEE_DLSS_SPLICE=off submits the frame up to DLSS early"
-    );
-    let (again, _) = draw(false).expect("the renderer is still there");
-    let deterministic = again == submitting;
-    let (spliced, spliced_early) = draw(true).expect("the renderer is still there");
-    let old_shim = spliced_early.iter().any(|early| *early);
-    if old_shim {
-        assert_ne!(
-            backends,
-            ackee_render::wgpu::Backends::VULKAN,
-            "Vulkan always splices"
-        );
-        eprintln!(
-            "{backend_name}: this ackee_ngx.dll is older than interface 6, so D3D12 keeps the \
-             submitting path"
-        );
-    }
-    let differing = spliced
-        .iter()
-        .zip(&submitting)
-        .filter(|(a, b)| a != b)
-        .count();
-    eprintln!(
-        "{backend_name}: two submitting runs {}; spliced against submitting: {differing} of {} \
-         frames differ",
-        if deterministic {
-            "are byte-identical"
-        } else {
-            "DIFFER"
-        },
-        spliced.len()
-    );
-    if deterministic {
-        assert_eq!(differing, 0, "{backend_name}: splicing changes no frame");
-    }
+    let Some(first) = draw() else { return };
+    let again = draw().expect("Streamline starts again");
+    let differing = first.iter().zip(&again).filter(|(a, b)| a != b).count();
+    assert_eq!(differing, 0, "{backend_name}: of {} frames", first.len());
 }
 
 #[test]
-fn dlss_splices_and_draws_what_submitting_draws_on_vulkan() {
-    dlss_splices_and_draws_what_submitting_draws(ackee_render::wgpu::Backends::VULKAN, "Vulkan");
+fn dlss_repeats_its_frames_on_vulkan() {
+    dlss_repeats_its_frames(ackee_render::wgpu::Backends::VULKAN, "Vulkan");
 }
 
 #[test]
-fn dlss_splices_and_draws_what_submitting_draws_on_d3d12() {
+fn dlss_repeats_its_frames_on_d3d12() {
     if !cfg!(windows) {
         return;
     }
-    dlss_splices_and_draws_what_submitting_draws(ackee_render::wgpu::Backends::DX12, "Dx12");
+    dlss_repeats_its_frames(ackee_render::wgpu::Backends::DX12, "Dx12");
+}
+
+/// Where NVIDIA Streamline cannot be used the renderer is made all the same, draws DLSS's frames
+/// with FSR, and says why: no files, or files that are not NVIDIA's.
+#[test]
+fn without_streamline_fsr_draws_and_the_reason_is_told() {
+    let _gpu = one_at_a_time();
+    let _dlss = DlssAllowed::new();
+    let folder = std::env::temp_dir().join(format!("ackee-no-streamline-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let draw = || {
+        let instance = Renderer::create_instance();
+        let made = Renderer::offscreen(&instance, None, DLSS_OUTPUT.0, DLSS_OUTPUT.1);
+        let Ok(mut renderer) = pollster::block_on(made) else {
+            eprintln!("skipping: no adapter");
+            return None;
+        };
+        let (adapter, device) = (renderer.adapter(), renderer.device());
+        let why = RenderCaps::why_no_dlss(adapter, device, renderer.caps().tier);
+        let world = edge_scene(&mut renderer);
+        set(&mut renderer, |s| s.anti_aliasing = AntiAliasing::Dlss);
+        for _ in 0..3 {
+            render(&mut renderer, &world);
+        }
+        let nvidia = renderer.adapter().get_info().vendor == ackee_upscale::dlss::NVIDIA_VENDOR;
+        let upscaler = renderer.active_upscaler();
+        Some((
+            why,
+            upscaler,
+            nvidia && renderer.caps().tier == ackee_render::Tier::Full,
+        ))
+    };
+    // In place of whatever is beside the test: the interposer without the rest, then all of
+    // Super Resolution's files, none of which NVIDIA signed.
+    let there = folder.to_str().expect("a UTF-8 path");
+    cvar::set("r.dlss_dir", there, cvar::Source::Console).unwrap();
+    std::fs::write(folder.join("sl.interposer.dll"), b"not NVIDIA's").unwrap();
+    let alone = draw();
+    for name in ["sl.common.dll", "sl.dlss.dll", "nvngx_dlss.dll"] {
+        std::fs::write(folder.join(name), b"not NVIDIA's").unwrap();
+    }
+    let unsigned = draw();
+    cvar::reset("r.dlss_dir", cvar::Source::Console).unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    for (drawn, reason) in [(alone, "sl.common.dll"), (unsigned, "signature")] {
+        let Some((why, upscaler, nvidia)) = drawn else {
+            return;
+        };
+        let why = why.expect("DLSS does not run from files NVIDIA never signed");
+        eprintln!("as expected: {why}");
+        assert_ne!(upscaler, Some("dlss"));
+        if nvidia && cfg!(windows) {
+            assert!(why.contains(reason), "{why}");
+            assert!(
+                upscaler.is_some_and(|name| name.contains("fsr")),
+                "{upscaler:?}"
+            );
+        }
+    }
 }
 
 /// With DLSS turned off -- `ACKEE_DLSS=off` for the process, `set_dlss(false)` for one
@@ -965,16 +969,13 @@ fn upscale_cost_at_1080p() {
 }
 
 /// The DLSS model switched while DLSS draws: the model asked for is kept, the feature is made
-/// again in the next frame, and what runs follows -- the Transformer model for Auto and
-/// Transformer, and for CNN the CNN model where NGX takes it (a driver-side override such as
-/// the NVIDIA app's model presets can refuse it, which reads as the Transformer model). Every
-/// frame after a switch is still close to native TAA.
+/// again in the next frame, and what runs is reported by name: the model asked for, or the
+/// mode's default where NVIDIA's library did not take it. Every frame after a switch is still
+/// close to native TAA.
 ///
-/// Whether NGX takes CNN is the driver's setting, not the engine's, and NGX has no query that
-/// says an override is on (only its log does: "Using DRS Overridden Preset K"). So
-/// `ACKEE_REQUIRE_DLSS` holds DLSS to running and the asked-for model to be kept, and only
-/// `ACKEE_DLSS_EXPECT_CNN=1`, set on a machine whose driver overrides no DLSS model, holds NGX
-/// to running CNN when asked.
+/// Whether the library takes a model is the player's setting, not the engine's (the NVIDIA app can
+/// choose one for every game), so only `ACKEE_DLSS_EXPECT_MODELS=1`, set on a machine where
+/// nothing overrides it, holds the library to what was asked for.
 fn the_dlss_model_switches_while_drawing(backends: ackee_render::wgpu::Backends) {
     use ackee_render::DlssModel;
     let _gpu = one_at_a_time();
@@ -1004,7 +1005,7 @@ fn the_dlss_model_switches_while_drawing(backends: ackee_render::wgpu::Backends)
     assert_eq!(
         renderer.dlss_model(),
         DlssModel::Auto,
-        "NGX's default until one is chosen"
+        "NVIDIA's choice until one is made"
     );
     assert_eq!(
         renderer.dlss_model_active(),
@@ -1013,9 +1014,9 @@ fn the_dlss_model_switches_while_drawing(backends: ackee_render::wgpu::Backends)
     );
     for model in [
         DlssModel::Auto,
+        DlssModel::Transformer2,
         DlssModel::Cnn,
         DlssModel::Transformer,
-        DlssModel::Cnn,
         DlssModel::Auto,
     ] {
         renderer.set_dlss_model(model);
@@ -1040,22 +1041,12 @@ fn the_dlss_model_switches_while_drawing(backends: ackee_render::wgpu::Backends)
             switched.as_secs_f64() * 1e3,
             steady.as_secs_f64() * 1e3
         );
-        match model {
-            DlssModel::Cnn => {
-                if active != DlssModel::Cnn {
-                    assert!(
-                        std::env::var_os("ACKEE_DLSS_EXPECT_CNN").is_none(),
-                        "NGX did not take the CNN preset, and ACKEE_DLSS_EXPECT_CNN says this \
-                         machine's driver overrides no DLSS model"
-                    );
-                    eprintln!(
-                        "{backends:?}: NGX ran {active:?} for CNN: a driver-side override (the \
-                         NVIDIA app's DLSS model preset) is the usual reason"
-                    );
-                }
-            }
-            _ => assert_eq!(active, DlssModel::Transformer),
-        }
+        // The first Transformer model is Quality's default.
+        let expected = std::env::var_os("ACKEE_DLSS_EXPECT_MODELS").is_some();
+        assert!(
+            active == model || (active == DlssModel::Transformer && !expected),
+            "{backends:?}: {active:?} runs for {model:?}"
+        );
         assert!(similarity > 0.9, "SSIM against native TAA: {similarity}");
     }
     // TAA again: no DLSS draws, so no model runs, and the choice is kept for next time.
@@ -1078,49 +1069,52 @@ fn the_dlss_model_switches_while_drawing_on_d3d12() {
     the_dlss_model_switches_while_drawing(ackee_render::wgpu::Backends::DX12);
 }
 
-/// The DLSS pass's GPU time for each model, at 1600 x 900 Quality and 3840 x 2160 Performance,
-/// from the profiler's `GPU upscale` scope (NVIDIA's evaluation and the extra submission around
-/// it). A measurement rather than a check: run with
-/// `cargo test -p ackee_render --test upscaling -- --ignored --nocapture dlss_model_cost`.
-/// Each row says which model ran, since a driver-side override can replace the one asked for.
-/// Vulkan only, like the rest of `docs/perf.md`: without DXC beside the binary, wgpu's D3D12
-/// backend compiles the Full tier's shaders with FXC, which takes longer than the measurement.
+/// The DLSS pass's GPU time for each model at 2560 x 1440 and 3840 x 2160, in Quality, Performance
+/// and Ultra Performance, from the profiler's `GPU upscale` scope. A measurement rather than a
+/// check: run with
+/// `cargo test --release -p ackee_render --test upscaling dlss_model_cost -- --ignored --nocapture`.
+/// Each row says which model ran, since the NVIDIA app can replace the one asked for.
 #[test]
 #[ignore = "a measurement; run it on a quiet GPU with --ignored --nocapture"]
 fn dlss_model_cost() {
     use ackee_render::DlssModel;
     let _gpu = one_at_a_time();
     let _dlss = DlssAllowed::new();
-    {
-        let backends = ackee_render::wgpu::Backends::VULKAN;
-        for (output, quality) in [
-            ((1600, 900), UpscalerQuality::Quality),
-            ((3840, 2160), UpscalerQuality::Performance),
+    let backends = ackee_render::wgpu::Backends::VULKAN;
+    for output in [(2560, 1440), (3840, 2160)] {
+        let instance = Renderer::create_instance_on(backends);
+        let Ok(mut renderer) =
+            pollster::block_on(Renderer::offscreen(&instance, None, output.0, output.1))
+        else {
+            eprintln!("no {backends:?} adapter");
+            return;
+        };
+        if !renderer.gpu_timing_supported() || !renderer.caps().dlss {
+            eprintln!("{backends:?}: no timestamp queries or no DLSS");
+            return;
+        }
+        let world = edge_scene(&mut renderer);
+        for quality in [
+            UpscalerQuality::Quality,
+            UpscalerQuality::Performance,
+            UpscalerQuality::UltraPerformance,
         ] {
-            let instance = Renderer::create_instance_on(backends);
-            let Ok(mut renderer) =
-                pollster::block_on(Renderer::offscreen(&instance, None, output.0, output.1))
-            else {
-                eprintln!("no {backends:?} adapter");
-                continue;
-            };
-            if !renderer.gpu_timing_supported() || !renderer.caps().dlss {
-                eprintln!("{backends:?}: no timestamp queries or no DLSS");
-                continue;
-            }
-            let world = edge_scene(&mut renderer);
             set(&mut renderer, |s| {
                 s.anti_aliasing = AntiAliasing::Dlss;
                 s.upscaler_quality = quality;
             });
-            for model in [DlssModel::Transformer, DlssModel::Cnn] {
+            for model in [
+                DlssModel::Transformer,
+                DlssModel::Transformer2,
+                DlssModel::Cnn,
+            ] {
                 renderer.set_dlss_model(model);
-                for _ in 0..20 {
+                for _ in 0..10 {
                     render(&mut renderer, &world);
                 }
                 profile::set_enabled(true);
                 profile::clear();
-                for frame in 0..120 {
+                for frame in 0..60 {
                     profile::begin_frame(frame);
                     render(&mut renderer, &world);
                     profile::end_frame();
@@ -1135,13 +1129,15 @@ fn dlss_model_cost() {
                     .collect();
                 times.sort_by(f64::total_cmp);
                 let median = times.get(times.len() / 2).copied().unwrap_or(f64::NAN);
-                let mean = times.iter().sum::<f64>() / times.len().max(1) as f64;
                 eprintln!(
-                    "{backends:?} {output:?} {} from {:?}, {model:?} asked, {:?} ran: DLSS pass \
-                     median {median:.3} ms, mean {mean:.3} ms over {} frames",
+                    "{output:?} {} from {:?}: {} asked for, {} ran, median {median:.3} ms over {} \
+                     frames",
                     quality.label(),
                     renderer.render_size(),
-                    renderer.dlss_model_active(),
+                    model.label(),
+                    renderer
+                        .dlss_model_active()
+                        .map_or("none", DlssModel::label),
                     times.len()
                 );
             }

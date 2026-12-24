@@ -33,6 +33,9 @@ use crate::low_latency::{
     SleepSettings,
 };
 
+/// Why the last renderer that wanted Streamline was made without it.
+static WHY_NOT: Mutex<Option<String>> = Mutex::new(None);
+
 /// Whether renderers made now may run on Streamline.
 fn wanted() -> bool {
     (crate::dlss_device::dlss_asked_for() || crate::low_latency::asked_for())
@@ -64,17 +67,26 @@ pub(crate) fn create_instance(descriptor: &wgpu::InstanceDescriptor) -> Option<w
     if !wanted() {
         return None;
     }
+    let because = |why: String| {
+        *WHY_NOT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(why);
+        None
+    };
     if Streamline::current().is_some() {
         tracing::debug!("Streamline serves another renderer; this one is made without it");
-        return None;
+        return because("NVIDIA Streamline serves another renderer".to_owned());
     }
     let without = |why: &dyn std::fmt::Display| {
         tracing::info!(reason = %why, "NVIDIA Streamline is not used");
-        None
+        because(why.to_string())
     };
     if dlss::directory().is_none() {
         tracing::debug!("no NVIDIA Streamline beside the executable");
-        return None;
+        return because(format!(
+            "there is no NVIDIA Streamline ({}) beside the executable",
+            ackee_streamline::INTERPOSER
+        ));
     }
     if !has_nvidia_gpu() {
         return without(&"there is no NVIDIA GPU");
@@ -118,9 +130,22 @@ pub(crate) fn awaits_device() -> bool {
     Streamline::current().is_some() && !dlss::serves_any()
 }
 
-/// Whether Streamline answers for `adapter`: it runs, for a device made or about to be.
-pub(crate) fn answers() -> bool {
-    Streamline::current().is_some()
+/// Whether `feature` runs on `adapter`, as Streamline says while it runs for a device made or
+/// about to be; else why it does not run.
+pub(crate) fn probe(
+    adapter: &wgpu::Adapter,
+    feature: Feature,
+) -> Result<(), ackee_upscale::UpscaleError> {
+    if Streamline::current().is_some() {
+        return dlss::supported(adapter, feature);
+    }
+    let why = WHY_NOT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    Err(ackee_upscale::UpscaleError::Unavailable(
+        why.unwrap_or_else(|| "NVIDIA Streamline was not asked for (r.streamline)".to_owned()),
+    ))
 }
 
 static SESSION: Mutex<Option<dlss::Session>> = Mutex::new(None);

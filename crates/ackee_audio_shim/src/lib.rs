@@ -1,6 +1,6 @@
 //! A C shim over audio middleware (FMOD Studio and Audiokinetic Wwise), built as
 //! `ackee_audio_shim.dll` and loaded at run time by `ackee_audio_middleware` (Phase 83d), the
-//! way `ackee_ngx` is loaded for DLSS.
+//! way `ackee_steam` is loaded for Steam.
 //!
 //! The backends are C++ (`src/fmod_shim.cpp`, `src/wwise_shim.cpp`), compiled by `build.rs`
 //! only where `FMOD_SDK` or `WWISE_SDK` names the SDK; each defines `ackee_fmod_*` or

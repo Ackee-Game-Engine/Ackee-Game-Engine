@@ -9,8 +9,8 @@
 //!   the Full tier runs on, and it is our shader and our history, so a frame drawn twice is the
 //!   same frame twice.
 //! - [`fsr1`]: FSR 1's EASU and RCAS as two fragment passes, for the Downlevel tier.
-//! - [`dlss`]: NVIDIA DLSS through `ackee_ngx`, a shim loaded at run time from beside the
-//!   executable. The engine builds and runs without it.
+//! - [`dlss`]: NVIDIA DLSS through NVIDIA Streamline, loaded at run time from beside
+//!   the executable. The engine builds and runs without it.
 //! - [`bilinear`]: a plain stretch, the reference the others are measured against.
 //! - [`frame_generation`]: frames generated between rendered ones, behind an interface of their
 //!   own ([`frame_generation::FrameGenerator`]): AMD's FidelityFX FSR 3 frame interpolation and
@@ -230,7 +230,7 @@ impl<T> MaybeSend for T {}
 /// this point.
 ///
 /// wgpu 30 takes an encoder's commands from wgpu or from raw backend calls, never both, so work
-/// only a raw command list can hold -- an NGX evaluation -- is recorded into an encoder of its
+/// only a raw command list can hold -- a DLSS evaluation -- is recorded into an encoder of its
 /// own and spliced into the frame between what came before it and what comes after, rather than
 /// submitted on its own ahead of the frame. A render graph implements this for its passes; a
 /// caller without one can use [`CommandSequence`].
@@ -351,9 +351,9 @@ pub trait Upscaler: MaybeSend {
     ) -> Result<(), UpscaleError>;
 
     /// Records one frame's upscale into `frame`, splicing in what wgpu's encoder cannot hold
-    /// rather than submitting anything (28e). Unless [`Upscaler::submits`] says otherwise,
-    /// nothing reaches the GPU before the caller submits `frame`'s command buffers. By default
-    /// it is [`Upscaler::record`] into the frame's encoder.
+    /// rather than submitting anything (28e). Nothing reaches the GPU
+    /// before the caller submits `frame`'s command buffers. By default it is
+    /// [`Upscaler::record`] into the frame's encoder.
     fn record_into(
         &mut self,
         device: &wgpu::Device,
@@ -362,14 +362,6 @@ pub trait Upscaler: MaybeSend {
         inputs: &UpscaleInputs<'_>,
     ) -> Result<(), UpscaleError> {
         self.record(device, queue, frame.encoder(), inputs)
-    }
-
-    /// Whether [`Upscaler::record_into`] still submits the frame's encoder and replaces it, as
-    /// [`Upscaler::record`] does: DLSS on D3D12 with an `ackee_ngx.dll` older than interface 6,
-    /// or with `ACKEE_DLSS_SPLICE=off`. A caller that records parts of a frame out of order
-    /// submits everything before such an upscaler first. `false` by default.
-    fn submits(&self) -> bool {
-        false
     }
 }
 

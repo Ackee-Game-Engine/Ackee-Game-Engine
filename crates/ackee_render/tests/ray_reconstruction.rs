@@ -1,8 +1,7 @@
 //! Phase 22f: DLSS Ray Reconstruction denoising the traced reflections in the renderer.
 //!
 //! Skips (passes with a message) where Ray Reconstruction cannot run -- no NVIDIA GPU, no
-//! `ackee_ngx.dll` of interface 2 built with the SDK and `nvngx_dlssd.dll` beside the test
-//! binary, or no ray queries on the backend -- unless `ACKEE_REQUIRE_DLSS=1` is set. D3D12 traces
+//! NVIDIA Streamline with Ray Reconstruction's files beside the test binary, or no ray queries on the backend -- unless `ACKEE_REQUIRE_DLSS=1` is set. D3D12 traces
 //! only with DXC beside the binary (`scripts/fetch-dxc.ps1`); without it the D3D12 half says so
 //! and skips.
 #![expect(
@@ -24,7 +23,7 @@ use ackee_render::{
 };
 use ackee_scene::Transform;
 
-/// The output the tests draw at: NGX is not asked about small sizes.
+/// The output the tests draw at: DLSS is not asked about small sizes.
 const OUTPUT: (u32, u32) = (640, 360);
 
 /// The floor's base colour and metalness.
@@ -426,7 +425,7 @@ fn converges_with_less_noise(backends: Backends, name: &str) {
         (0.1..10.0).contains(&hit(sx, sy)),
         "the mirror's ray hits the floor"
     );
-    // The specular motion NGX is handed: every pixel's, and with nothing in the scene moving
+    // The specular motion DLSS is handed: every pixel's, and with nothing in the scene moving
     // and the camera held still for seventy frames, none of it moves.
     assert_eq!(
         guides.specular_motion.len(),
@@ -464,77 +463,6 @@ fn ray_reconstruction_converges_with_less_noise_on_d3d12() {
 
 /// Where the camera is `frame` frames into a slow move: a quarter turn of a degree and two
 /// centimetres sideways a frame, about a metre a second at 60 Hz.
-/// 28e: Ray Reconstruction spliced into the frame graph draws byte for byte what its older
-/// submitting path draws (`ACKEE_DLSS_SPLICE=off`), and submits nothing of the frame early.
-/// Two runs of the older path are compared first, so a difference is the path's alone.
-fn splices_and_draws_what_submitting_draws(backends: Backends, name: &str) {
-    let _gpu = gpu();
-    let draw = |splice: bool| -> Option<(Vec<ImageData>, Vec<bool>)> {
-        ackee_upscale::dlss::set_splicing(Some(splice));
-        let drawn = rr_renderer(backends, name).map(|(_instance, mut renderer)| {
-            let (world, _) = mirror_and_rough_floor(&mut renderer);
-            renderer.set_post_settings(settings(true));
-            let mut early = Vec::new();
-            let frames: Vec<ImageData> = (0..16)
-                .map(|_| {
-                    let frame = render(&mut renderer, &world);
-                    early.push(renderer.frame_submitted_early());
-                    frame
-                })
-                .collect();
-            assert!(renderer.ray_reconstruction_active(), "{name}: RR draws");
-            (frames, early)
-        });
-        ackee_upscale::dlss::set_splicing(None);
-        drawn
-    };
-    let Some((submitting, submitting_early)) = draw(false) else {
-        return;
-    };
-    assert!(
-        submitting_early.iter().all(|early| *early),
-        "{name}: ACKEE_DLSS_SPLICE=off submits the frame up to Ray Reconstruction early"
-    );
-    let (again, _) = draw(false).expect("the renderer is still there");
-    let deterministic = again == submitting;
-    let (spliced, spliced_early) = draw(true).expect("the renderer is still there");
-    if spliced_early.iter().any(|early| *early) {
-        assert_ne!(backends, Backends::VULKAN, "Vulkan always splices");
-        eprintln!("{name}: this ackee_ngx.dll is older than interface 6; D3D12 still submits");
-    }
-    let differing = spliced
-        .iter()
-        .zip(&submitting)
-        .filter(|(a, b)| a != b)
-        .count();
-    eprintln!(
-        "{name}: two submitting runs {}; spliced against submitting: {differing} of {} \
-         frames differ",
-        if deterministic {
-            "are byte-identical"
-        } else {
-            "DIFFER"
-        },
-        spliced.len()
-    );
-    if deterministic {
-        assert_eq!(differing, 0, "{name}: splicing changes no frame");
-    }
-}
-
-#[test]
-fn ray_reconstruction_splices_and_draws_what_submitting_draws_on_vulkan() {
-    splices_and_draws_what_submitting_draws(Backends::VULKAN, "Vulkan");
-}
-
-#[test]
-fn ray_reconstruction_splices_and_draws_what_submitting_draws_on_d3d12() {
-    if !cfg!(windows) {
-        return;
-    }
-    splices_and_draws_what_submitting_draws(Backends::DX12, "D3D12");
-}
-
 fn moving_eye(frame: u32) -> Transform {
     let angle = 0.004 * frame as f32;
     let offset = Vec3::new(0.02 * frame as f32, 0.0, 0.0);
@@ -548,12 +476,12 @@ fn moving_eye(frame: u32) -> Transform {
 fn follows_a_moving_camera(backends: Backends, name: &str) {
     ackee_core::log::init();
     let _gpu = gpu();
-    let Some((instance, mut renderer)) = rr_renderer(backends, name) else {
+    let Some((_instance, mut renderer)) = rr_renderer(backends, name) else {
         return;
     };
     let (mut world, camera) = mirror_and_rough_floor(&mut renderer);
     const FRAMES: u32 = 40;
-    let mut run = |ray_reconstruction: bool| -> (ImageData, ImageData, f64) {
+    let mut run = |ray_reconstruction: bool| {
         renderer.set_post_settings(settings(ray_reconstruction));
         // Settled at the start, then moving.
         *world.get_mut::<Transform>(camera).unwrap() = moving_eye(0);
@@ -567,31 +495,22 @@ fn follows_a_moving_camera(backends: Backends, name: &str) {
         }
         assert_eq!(renderer.ray_reconstruction_active(), ray_reconstruction);
         let moved = moved.unwrap();
-        // The reference: a renderer of its own, still at the end of the move for long enough to
-        // converge.
-        let mut still =
-            pollster::block_on(Renderer::offscreen(&instance, None, OUTPUT.0, OUTPUT.1)).unwrap();
-        let (mut reference_world, reference_camera) = mirror_and_rough_floor(&mut still);
-        *reference_world
-            .get_mut::<Transform>(reference_camera)
-            .unwrap() = moving_eye(FRAMES);
-        still.set_post_settings(settings(ray_reconstruction));
+        // What the last frame of the move handed DLSS, while it is the last frame.
+        let guides = renderer.read_ray_reconstruction_guides().unwrap();
+        // The reference: still at the end of the move for long enough to converge.
         let reference = (0..64)
-            .map(|_| render(&mut still, &reference_world))
+            .map(|_| render(&mut renderer, &world))
             .last()
             .unwrap();
         let similarity = ssim(&moved, &reference);
-        (moved, reference, similarity)
+        (moved, reference, similarity, guides)
     };
-    let (sr_moved, _, sr_similarity) = run(false);
-    let (rr_moved, rr_reference, rr_similarity) = run(true);
-    // The last frame of the move handed NGX the reflections' own motion. The camera moved
+    let (sr_moved, _, sr_similarity, _) = run(false);
+    let (rr_moved, rr_reference, rr_similarity, guides) = run(true);
+    // The last frame of the move handed DLSS the reflections' own motion. The camera moved
     // that frame, so everything but the sky did; the sky's is zero, as NVIDIA's guide asks;
     // and it is the pre-pass's NDC motion, a fraction of the screen a frame, not pixels.
-    let guides = renderer
-        .read_ray_reconstruction_guides()
-        .unwrap()
-        .expect("a frame drew with Ray Reconstruction");
+    let guides = guides.expect("a frame drew with Ray Reconstruction");
     let (width, height) = renderer.render_size();
     let motion = |x: u32, y: u32| guides.specular_motion[(y * width + x) as usize];
     assert_eq!(motion(width / 2, 0), [0.0, 0.0], "{name}: the sky's");

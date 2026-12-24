@@ -26,7 +26,7 @@ pub enum AntiAliasing {
     /// and takes the tonemapped frame to the output's size with FSR 1's EASU and RCAS.
     Fsr,
     /// NVIDIA DLSS where the GPU and the library are there, and FSR where they are not
-    /// ([`crate::Renderer::upscaler_available`] says which). DLSS draws at the render size NGX
+    /// ([`crate::Renderer::upscaler_available`] says which). DLSS draws at the render size NVIDIA
     /// recommends for the quality mode, and at [`crate::UpscalerQuality::Native`] is DLAA.
     Dlss,
 }

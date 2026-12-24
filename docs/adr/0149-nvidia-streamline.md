@@ -47,10 +47,12 @@ and the log says why:
 Streamline is process-wide and serves one device. A second renderer made meanwhile is made without
 it, and it is shut down before the device it serves is, after which another may start.
 
-**It never updates itself.** Streamline can download newer versions of its plugins and of DLSS
+**Its own updates are off.** Streamline can ask for newer versions of its plugins and of DLSS
 while a game runs. A game made with Ackee contacts nobody its author did not choose to contact, so
-that is off. The NVIDIA app can still replace the models on the player's machine, as it can for any
-game, and what it replaced is what runs.
+the engine never asks. Two things of the player's own machine remain, and are the same for every
+game with DLSS: NVIDIA's display driver starts its updater (`nvngx_update.exe`) when any program
+starts DLSS, which it did with the old shim too and which no setting of Streamline's covers; and the
+NVIDIA app can replace the plugins and the models, and what it put there is what runs.
 
 ### Where it stands
 

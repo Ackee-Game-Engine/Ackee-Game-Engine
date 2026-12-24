@@ -47,7 +47,7 @@ pub(super) fn failed(error: ackee_streamline::CallFailed) -> UpscaleError {
 
 /// Where Streamline's files are, if they are where the engine looks for NVIDIA's.
 pub fn directory() -> Option<PathBuf> {
-    ackee_streamline::find(&super::shim::search_directories())
+    ackee_streamline::find(&super::files::search_directories())
 }
 
 fn start(api: Api, features: &[Feature]) -> Result<&'static Streamline, UpscaleError> {
@@ -116,6 +116,10 @@ pub fn create_instance(
 ///
 /// `device` is a live `ID3D12Device`.
 unsafe fn device_opened(device: *mut c_void) {
+    // A second device beside the one it serves is made without it.
+    if serves_any() {
+        return;
+    }
     if let Some(streamline) = Streamline::current() {
         // SAFETY: the caller's promise.
         if let Err(error) = unsafe { streamline.set_d3d12_device(device) } {
@@ -327,7 +331,7 @@ fn constants(
     use sys::Structure as _;
     let aspect = view.output_size[0] as f32 / view.output_size[1].max(1) as f32;
     let camera =
-        super::dlssg::camera_constants(camera, view.near, view.far, view.vertical_fov, aspect)?;
+        super::camera::camera_constants(camera, view.near, view.far, view.vertical_fov, aspect)?;
     Ok(sys::Constants {
         header: sys::Constants::header(),
         view_to_clip: rows(camera.view_to_clip),
@@ -422,7 +426,7 @@ pub(super) fn resource(
         const UNORDERED_ACCESS: u32 = 0x8;
         /// Read by any shader, as wgpu-hal maps a sampled texture.
         const SHADER_RESOURCE: u32 = 0x40 | 0x80;
-        resource.native = super::native::d3d12_resource(texture)?;
+        resource.native = super::record::d3d12_resource(texture)?;
         resource.state = if written {
             UNORDERED_ACCESS
         } else {
@@ -430,7 +434,7 @@ pub(super) fn resource(
         };
         return Ok(resource);
     }
-    let image = super::native::vk_image(texture, view, written)?;
+    let image = super::record::vk_image(texture, view)?;
     resource.native = image.image as usize as *mut c_void;
     resource.view = image.image_view as usize as *mut c_void;
     resource.native_format = image.format;

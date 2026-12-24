@@ -2412,7 +2412,7 @@ pub struct AckeeApi {
     /// it back to the scene.
     ///
     /// `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
-    /// port, and DLSS runs where it can -- an NVIDIA GPU, the `ackee_ngx` shim beside the
+    /// port, and DLSS runs where it can -- an NVIDIA RTX GPU, NVIDIA Streamline beside the
     /// executable, and only in the windowed player, the one host that offers it -- and falls back
     /// to FSR 3 elsewhere. Below the Full tier (or on a device that cannot run a temporal
     /// upscaler) both draw the scene at the quality mode's scale with TAA and upscale the
@@ -2420,29 +2420,37 @@ pub struct AckeeApi {
     ///
     /// `upscaler_quality` is how far below the output the scene is drawn: 0 Native (DLAA, or FSR's
     /// native anti-aliasing), 1 Quality (1.5x per axis), 2 Balanced (1.7x), 3 Performance (2x),
-    /// 4 Ultra Performance (3x); DLSS draws at NGX's recommended size for the mode instead.
+    /// 4 Ultra Performance (3x); DLSS draws at NVIDIA's recommended size for the mode instead.
     /// `sharpness` is FSR's RCAS sharpening, 0 (off) to 1, 0.8 by default; DLSS ignores it.
     /// `render_scale` is the scene's size over the window's, 0.25 to 2, while the UI keeps the
     /// window's; while FSR or DLSS is chosen it reads the scale the upscaler draws at, and setting
-    /// it overrides the quality mode's (and NGX's), up to 1.
+    /// it overrides the quality mode's (and NVIDIA's), up to 1.
     ///
     /// `ray_reconstruction` (0 or 1, on by default) lets DLSS denoise traced reflections with Ray
     /// Reconstruction where it can: DLSS drawing, ray-traced reflections on, and NVIDIA's library
     /// there. Everywhere else the engine's own denoiser runs and the switch changes nothing.
     ///
-    /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's default
-    /// for each quality mode, the default, which a new DLSS library may change), 1 Transformer
-    /// (sharper and more stable), 2 CNN (NVIDIA's older, deprecated model: lighter, most of all on
-    /// RTX 20 and 30 series cards). It is kept on every machine and acted on while DLSS draws,
-    /// from the next frame, recreating NVIDIA's feature (one frame, its history reset). The
-    /// read-only `dlss_model_active` says what runs: 1 Transformer, 2 CNN, 0 while DLSS does not
-    /// draw; a CNN request that reads 1 was not taken (a DLSS library without the CNN model, or
-    /// the NVIDIA app's model override). Ray Reconstruction has no CNN model:
-    /// `ray_reconstruction_model_active` reads 1 (Transformer) while it draws, 0 otherwise, and
-    /// while it draws `dlss_model` waits for Super Resolution.
+    /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's choice for the
+    /// quality mode and the card, the default), 1 Transformer (DLSS 4's), 2 CNN (deprecated by
+    /// NVIDIA; lighter), 3 Transformer 2 (DLSS 4.5's: sharper and steadier, and dearer, by the most
+    /// on RTX 20 and 30 series cards). It is kept on every machine and acted on while DLSS draws,
+    /// from the next frame, making the feature again (its history reset). The read-only
+    /// `dlss_model_active` says what runs, 0 while DLSS does not draw; another than was asked for
+    /// means that NVIDIA's library did not take it (one without the model, or the NVIDIA app's
+    /// override). Ray Reconstruction has models of its own: `ray_reconstruction_model_active` reads
+    /// 1 (Transformer) while it draws, 0 otherwise, and while it draws `dlss_model` waits for Super
+    /// Resolution.
     ///
-    /// `frame_generation` (0 or 1, off by default) presents a generated frame between every two
-    /// rendered ones: DLSS Frame Generation where DLSS draws and NGX offers it, FSR 3's otherwise.
+    /// `frame_generation` shows generated frames between the rendered ones: DLSS Frame Generation
+    /// where DLSS draws and the card has it, FSR 3's otherwise. 0 off (the default), 1 one between
+    /// every two (2 is taken as the same), and with DLSS on a card that can, 3 to 6 for that many
+    /// frames shown for each rendered and 7 for as many as hold `frame_generation_target` frames a
+    /// second (24 to 1000; 0, the default, is the display's rate). The read-only
+    /// `frame_generation_max` is the most this machine shows for each rendered frame, 0 where it
+    /// generates none: more than that is given as that. The read-only
+    /// `frame_generation_multiplier` is what the last frame got. `frame_generation_paused` (0 or 1)
+    /// stops it for a menu over the whole screen, which NVIDIA asks for; the engine does so itself
+    /// while the game is paused or loading.
     /// It is stored and read back on every host, but only the windowed player generates; headless
     /// runs, screenshots, the editor and parity keep it and never show a generated frame.
     ///

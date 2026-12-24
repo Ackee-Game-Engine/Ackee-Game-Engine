@@ -1,13 +1,13 @@
-//! [`super::Dlss`] on NVIDIA Streamline: the options, the frame's tags and the evaluation.
-//! Resource states, the prepare pass and splicing are as in the NGX path (the module
-//! documentation of [`super`]); Streamline makes and remakes the feature itself.
+//! [`super::Dlss`]'s side of NVIDIA Streamline: the options, the frame's tags and the
+//! evaluation. How it reaches the GPU is in the module documentation of [`super`]; Streamline
+//! makes and remakes the feature itself.
 
 use std::collections::HashMap;
 
 use ackee_streamline::{Feature, Streamline, Tag, sys};
 
-use super::model::{self, DlssModel, preset};
-use super::native::{Api, Prepare, raw_commands};
+use super::model::{self, DlssModel, Generation, preset};
+use super::record::{Api, Prepare, raw_commands};
 use super::streamline::{self, Viewport, failed};
 use crate::{FrameCommands, Quality, UpscaleError, UpscaleInputs};
 
@@ -19,13 +19,16 @@ struct Key {
     preset: u32,
 }
 
-/// How far the check that a CNN request was honoured has got (see [`model::cnn_honoured`]).
+/// How far the check that a model was honoured has got (see [`model::honoured`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CnnCheck {
+enum Check {
     /// A frame ran with the default preset; its memory is this.
     Default(Option<u64>),
     Known(bool),
 }
+
+/// A preset at an output size and mode, which is what a check is of.
+type Checked = ([u32; 2], Quality, u32);
 
 pub(super) struct Inner {
     streamline: &'static Streamline,
@@ -35,7 +38,9 @@ pub(super) struct Inner {
     options: Option<Key>,
     pub(super) quality: Quality,
     pub(super) model: DlssModel,
-    cnn: HashMap<([u32; 2], Quality), CnnCheck>,
+    /// The card's generation, which [`DlssModel::Auto`] goes by.
+    generation: Option<Generation>,
+    checks: HashMap<Checked, Check>,
     prepare: Prepare,
     exposure: wgpu::Texture,
     settings: HashMap<([u32; 2], Quality), Option<sys::OptimalSettings>>,
@@ -136,7 +141,8 @@ impl Inner {
             options: None,
             quality: Quality::default(),
             model: DlssModel::default(),
-            cnn: HashMap::new(),
+            generation: Generation::of(&device.adapter_info()),
+            checks: HashMap::new(),
             prepare: Prepare::with_sampled(device, 4),
             exposure: exposure_texture(device),
             settings: HashMap::new(),
@@ -152,26 +158,39 @@ impl Inner {
         Ok(inner)
     }
 
+    /// The model that runs and the preset it was asked for with.
     pub(super) fn active(&self) -> Option<(DlssModel, u32)> {
         let key = self.options?;
-        let cnn = matches!(key.preset, preset::E | preset::F)
-            && self.cnn_taken(&(key.output, key.quality));
-        let model = if cnn {
-            DlssModel::Cnn
-        } else {
-            DlssModel::Transformer
-        };
-        Some((model, key.preset))
+        let taken = self.taken(&(key.output, key.quality, key.preset));
+        let runs = if taken { key.preset } else { preset::DEFAULT };
+        Some((DlssModel::of_preset(runs, key.quality), key.preset))
     }
 
-    /// Whether the CNN preset in force was honoured, by the memory it takes. Nothing to measure
-    /// by is taken as honoured, as the NGX path does.
-    fn cnn_taken(&self, key: &([u32; 2], Quality)) -> bool {
-        match self.cnn.get(key) {
-            Some(CnnCheck::Known(honoured)) => *honoured,
-            Some(CnnCheck::Default(Some(default))) if *default > 0 => self
-                .vram_bytes()
-                .is_none_or(|cnn| model::cnn_honoured(cnn, *default)),
+    /// Whether a preset is another than its mode's default, so that whether it runs is to be
+    /// checked.
+    fn unusual(preset: u32, quality: Quality) -> bool {
+        preset != preset::DEFAULT && preset != preset::default_for(quality)
+    }
+
+    /// Whether the preset in force was honoured, by the memory it takes. Nothing to measure by is
+    /// taken as honoured.
+    fn taken(&self, checked: &Checked) -> bool {
+        let (_, quality, preset) = *checked;
+        if !Self::unusual(preset, quality) {
+            return true;
+        }
+        match self.checks.get(checked) {
+            Some(Check::Known(honoured)) => *honoured,
+            Some(Check::Default(Some(default))) if *default > 0 => {
+                self.vram_bytes().is_none_or(|bytes| {
+                    model::honoured(
+                        DlssModel::of_preset(preset, quality),
+                        DlssModel::of_preset(preset::DEFAULT, quality),
+                        bytes,
+                        *default,
+                    )
+                })
+            }
             _ => true,
         }
     }
@@ -262,39 +281,46 @@ impl Inner {
         chosen
     }
 
-    /// The preset to run this frame. A CNN request is checked the first time at a size and mode,
-    /// as the preset in force cannot be asked for: one frame runs NVIDIA's default, the next the
-    /// CNN, and their memory is compared.
+    /// The preset to run this frame. One that is not its mode's default is checked the first
+    /// time at a size and mode, as the preset in force cannot be asked for: one frame runs
+    /// NVIDIA's default, the next the preset, and their memory is compared.
     fn preset_for(&mut self, output: [u32; 2], quality: Quality) -> u32 {
-        let wanted = self.model.super_resolution_preset(quality);
-        if !matches!(wanted, preset::E | preset::F) {
+        let wanted = self.model.super_resolution_preset(quality, self.generation);
+        if !Self::unusual(wanted, quality) {
             return wanted;
         }
-        match self.cnn.get(&(output, quality)).copied() {
+        let checked = (output, quality, wanted);
+        match self.checks.get(&checked).copied() {
             None => preset::DEFAULT,
-            Some(CnnCheck::Default(None)) => {
+            Some(Check::Default(None)) => {
                 let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                let bytes = self.vram_bytes();
-                self.cnn.insert(
-                    (output, quality),
-                    CnnCheck::Default(Some(bytes.unwrap_or(0))),
-                );
+                let bytes = self.vram_bytes().unwrap_or(0);
+                self.checks.insert(checked, Check::Default(Some(bytes)));
                 wanted
             }
-            Some(CnnCheck::Default(Some(_))) => {
-                let honoured = self.cnn_taken(&(output, quality));
-                tracing::info!(?quality, ?output, honoured, "DLSS CNN model check");
-                if !honoured {
+            Some(Check::Default(Some(_))) => {
+                let honoured = self.taken(&checked);
+                let asked = DlssModel::of_preset(wanted, quality).label();
+                if honoured {
+                    tracing::info!(
+                        model = asked,
+                        ?quality,
+                        ?output,
+                        "DLSS runs the model asked for"
+                    );
+                } else {
                     tracing::warn!(
-                        "NVIDIA's library did not take the DLSS CNN preset; DLSS runs the \
-                         Transformer model"
+                        asked,
+                        runs = DlssModel::of_preset(preset::DEFAULT, quality).label(),
+                        ?quality,
+                        "NVIDIA's library did not take the DLSS model asked for: this version is \
+                         without it, or the NVIDIA app chooses another for every game"
                     );
                 }
-                self.cnn
-                    .insert((output, quality), CnnCheck::Known(honoured));
+                self.checks.insert(checked, Check::Known(honoured));
                 wanted
             }
-            Some(CnnCheck::Known(_)) => wanted,
+            Some(Check::Known(_)) => wanted,
         }
     }
 
@@ -306,7 +332,7 @@ impl Inner {
         inputs: &UpscaleInputs<'_>,
     ) -> Result<(), UpscaleError> {
         let (render, output) = (inputs.render_size, inputs.output_size);
-        super::native::check_inputs(inputs)?;
+        super::record::check_inputs(inputs)?;
 
         let quality = self.mode_for(render, output);
         let key = Key {
@@ -337,13 +363,13 @@ impl Inner {
             inputs.reset || changed,
         )?;
 
-        super::native::write_exposure(queue, &self.exposure, inputs.exposure);
+        super::record::write_exposure(queue, &self.exposure, inputs.exposure);
         let views = [
-            super::native::mip_0(inputs.colour),
-            super::native::mip_0(inputs.depth),
-            super::native::mip_0(inputs.motion),
-            super::native::mip_0(&self.exposure),
-            super::native::mip_0(inputs.output),
+            super::record::mip_0(inputs.colour),
+            super::record::mip_0(inputs.depth),
+            super::record::mip_0(inputs.motion),
+            super::record::mip_0(&self.exposure),
+            super::record::mip_0(inputs.output),
         ];
         let bind_group = self.prepare.bind_group(device, &views);
         self.prepare.record(frame.encoder(), &bind_group);
@@ -404,13 +430,11 @@ impl Inner {
         .map(|commands| frame.splice(commands));
         self.prepare.record(frame.encoder(), &bind_group);
 
-        if matches!(
-            self.model.super_resolution_preset(quality),
-            preset::E | preset::F
-        ) {
-            self.cnn
-                .entry((output, quality))
-                .or_insert(CnnCheck::Default(None));
+        let wanted = self.model.super_resolution_preset(quality, self.generation);
+        if Self::unusual(wanted, quality) {
+            self.checks
+                .entry((output, quality, wanted))
+                .or_insert(Check::Default(None));
         }
         result
     }

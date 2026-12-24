@@ -255,7 +255,10 @@ refused — the frame draws with FSR — so a menu reads `upscaler_available_dls
 is always 1.
 
 `frame_generation` is written to the renderer rather than blended, and read back as written on
-any machine; only a window on the Full tier acts on it, which `frame_generation_available` says.
+any machine; only a window on the Full tier acts on it, which `frame_generation_available` says. It
+is 0 off, 1 one generated frame between every two, 3 to 6 for as many frames shown for each rendered
+and 7 for the dynamic mode; `frame_generation_max` is the most this machine does. Set
+`frame_generation_paused` while a menu of the game's covers the screen.
 `dynamic_resolution` is written the same way and acted on only by a window outside a replay: it
 moves the render scale between `dynamic_resolution_min` and `dynamic_resolution_max` (0.25 to 2,
 0.5 and 1 by default; a bound set past the other moves it) to hold `dynamic_resolution_budget`

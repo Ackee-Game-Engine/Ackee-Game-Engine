@@ -46,10 +46,10 @@ const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// render targets (the only kind that upscales).
 const DRAWN_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The hit distance guide: `R32Float`, since `R16Float` is not a storage format WebGPU
-/// guarantees. NGX takes either.
+/// guarantees. DLSS takes either.
 const HIT_DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The specular motion guide: `Rg32Float`, since `Rg16Float` is not a storage format WebGPU
-/// guarantees either. NGX takes either for motion vectors.
+/// guarantees either. DLSS takes either for motion vectors.
 const SPECULAR_MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 /// The three colour targets the pre-pass's `RR_GUIDES` permutation writes after its usual
@@ -300,7 +300,7 @@ impl RayReconstructionGuides {
         self.targets.as_ref().map(|t| &t.specular_motion_view)
     }
 
-    /// The finished guides as textures, for NGX.
+    /// The finished guides as textures, for DLSS.
     pub fn textures(&self) -> Option<GuideTextures<'_>> {
         self.targets.as_ref().map(|t| GuideTextures {
             diffuse_albedo: &t.diffuse,

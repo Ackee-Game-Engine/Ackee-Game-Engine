@@ -2,6 +2,8 @@
 
 - **Status:** Accepted; the extra submission a DLSS frame made superseded by
   [ADR 0076](0076-the-engines-own-changes-to-wgpu-hal.md)
+- **Superseded in part by [ADR 0149](0149-nvidia-streamline.md):** DLSS and Ray Reconstruction go
+  through NVIDIA Streamline, and the `ackee_ngx` shim described here is gone
 - **Date:** 2026-09-23
 
 ## Context

@@ -49,12 +49,11 @@
 //!
 //! # The generators
 //!
-//! DLSS Frame Generation draws where DLSS Super Resolution is the active upscaler and NGX's
-//! Frame Generation can start (an RTX 40 series GPU or later, hardware-accelerated GPU
-//! scheduling, `nvngx_dlssg.dll` beside the shim); it is handed the camera, this frame's and the
-//! last, without the jitter. Everywhere else, and wherever DLSS Frame Generation could not start
-//! or failed a frame, FSR 3's portable generator draws. If that cannot be made or fails too,
-//! frame generation turns off for good on the renderer and says so once.
+//! DLSS Frame Generation draws in a window whose upscaler is DLSS and whose Reflex runs through
+//! Streamline (an RTX 40 series GPU or later, hardware-accelerated GPU scheduling,
+//! `sl.dlss_g.dll` and `nvngx_dlssg.dll` beside the executable). Everywhere else, and wherever it
+//! could not start or gave up, FSR 3's portable generator draws. If that cannot be made or fails
+//! too, frame generation turns off for good on the renderer and says so once.
 //!
 //! The generator starts its history over (its frame is then a copy of this one, which is not
 //! presented) on the first frame it draws, after a frame that did not generate, when the
@@ -69,9 +68,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ackee_core::math::Mat4;
+use ackee_upscale::dlss::FrameGenerationCamera;
 #[cfg(windows)]
 use ackee_upscale::dlss::sl_generation::StreamlineGeneration;
-use ackee_upscale::dlss::{DlssFrameGeneration, FrameGenerationCamera};
 use ackee_upscale::frame_generation::{
     FrameGenerator, Fsr3FrameGeneration, InterpolationInputs, TransferFunction,
 };
@@ -237,7 +236,6 @@ impl PresentLog {
 
 /// The generator drawing the in-between frames. DLSS's is kept as itself for its camera.
 pub(crate) enum Generator {
-    Dlss(Box<DlssFrameGeneration>),
     Fsr3(Box<Fsr3FrameGeneration>),
     /// Streamline's, behind the window's swapchain: it is handed the frame and draws nothing
     /// the renderer sees.
@@ -248,15 +246,10 @@ pub(crate) enum Generator {
 impl Generator {
     pub(crate) fn name(&self) -> &'static str {
         match self {
-            Self::Dlss(dlss) => dlss.name(),
             Self::Fsr3(fsr3) => fsr3.name(),
             #[cfg(windows)]
             Self::Streamline(_) => "dlss frame generation",
         }
-    }
-
-    fn is_dlss(&self) -> bool {
-        matches!(self, Self::Dlss(_))
     }
 
     fn is_streamline(&self) -> bool {
@@ -266,16 +259,6 @@ impl Generator {
         }
         #[cfg(not(windows))]
         false
-    }
-
-    /// Whether recording submits the encoder it is handed (DLSS's older path, 28e).
-    fn submits(&self) -> bool {
-        match self {
-            Self::Dlss(dlss) => dlss.submits(),
-            Self::Fsr3(fsr3) => fsr3.submits(),
-            #[cfg(windows)]
-            Self::Streamline(_) => false,
-        }
     }
 }
 
@@ -390,11 +373,6 @@ pub(crate) struct FrameGeneration {
     /// Made on the first frame that generates. Behind a lock because the frame graph holds the
     /// renderer by shared reference, as the upscaler is.
     generator: Mutex<Option<Generator>>,
-    /// DLSS Frame Generation could not start here, or failed a frame: FSR 3's generator draws
-    /// from then on.
-    dlss_refused: bool,
-    /// Whether DLSS Frame Generation's shim can run on the adapter, asked once.
-    dlss_probe: Option<bool>,
     /// No generator could be made, or FSR 3's failed a frame: frame generation is off for
     /// good on this renderer.
     failed: bool,
@@ -444,8 +422,6 @@ impl FrameGeneration {
             tracked_camera: None,
             frame_number: 0,
             generator: Mutex::new(None),
-            dlss_refused: false,
-            dlss_probe: None,
             failed: false,
             targets: None,
             composite: None,
@@ -625,18 +601,6 @@ impl FrameGeneration {
         GENERATOR_FORMATS.contains(&format)
     }
 
-    /// Whether the generator submits the encoder it records into and carries on in a fresh
-    /// one, which the frame graph has to know before it records (Phase 23): DLSS's did until
-    /// 28e and still does on its older path ([`ackee_upscale::frame_generation::FrameGenerator::submits`]);
-    /// otherwise it splices its work into the frame.
-    pub(crate) fn submits(&self) -> bool {
-        self.generator
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .is_some_and(Generator::submits)
-    }
-
     /// The name of the generator drawing, if one is made.
     pub(crate) fn generator_name(&self) -> Option<&'static str> {
         self.generator
@@ -738,36 +702,30 @@ impl FrameGeneration {
         self.composite = None;
     }
 
-    /// Readies a generating frame: the generator for the upscaler drawing (`dlss_upscales`:
-    /// DLSS Super Resolution is), the targets at `size` in `format`, and the composite.
+    /// Readies a generating frame: the generator (Streamline's where it is `behind_swapchain`, else
+    /// FSR 3's), the targets at `size` in `format`, and the composite.
     /// Returns `(generates, targets_made)`: whether this frame generates, and whether the
     /// targets were made (again) for it, which starts the generator over.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        adapter: &wgpu::AdapterInfo,
         format: wgpu::TextureFormat,
         size: (u32, u32),
-        dlss_upscales: bool,
         behind_swapchain: bool,
         composite_source: impl FnOnce() -> Option<String>,
     ) -> (bool, bool) {
         if self.failed {
             return (false, false);
         }
-        let wants_dlss = !behind_swapchain
-            && dlss_upscales
-            && !self.dlss_refused
-            && self.dlss_available(adapter);
         let slot = self
             .generator
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if slot.as_ref().is_none_or(|generator| {
-            generator.is_dlss() != wants_dlss || generator.is_streamline() != behind_swapchain
-        }) {
+        if slot
+            .as_ref()
+            .is_none_or(|generator| generator.is_streamline() != behind_swapchain)
+        {
             *slot = None;
             let mut made = None;
             #[cfg(windows)]
@@ -777,19 +735,6 @@ impl FrameGeneration {
                     Err(error) => {
                         self.refuse_streamline(&crate::caps::why(&error));
                         return (false, false);
-                    }
-                }
-            }
-            if wants_dlss {
-                match DlssFrameGeneration::new(device, queue) {
-                    Ok(dlss) => made = Some(Generator::Dlss(Box::new(dlss))),
-                    Err(error) => {
-                        tracing::warn!(
-                            reason = crate::caps::why(&error),
-                            "DLSS Frame Generation could not start; FSR 3's generator draws the \
-                             in-between frames"
-                        );
-                        self.dlss_refused = true;
                     }
                 }
             }
@@ -836,22 +781,6 @@ impl FrameGeneration {
             made = true;
         }
         (true, made)
-    }
-
-    fn dlss_available(&mut self, adapter: &wgpu::AdapterInfo) -> bool {
-        *self
-            .dlss_probe
-            .get_or_insert_with(|| match DlssFrameGeneration::available(adapter) {
-                Ok(()) => true,
-                Err(error) => {
-                    tracing::info!(
-                        reason = crate::caps::why(&error),
-                        "DLSS Frame Generation is not available; FSR 3's generator draws the \
-                         in-between frames"
-                    );
-                    false
-                }
-            })
     }
 
     /// This frame's numbers for the generator, and whether it starts over: see the module
@@ -912,9 +841,6 @@ impl FrameGeneration {
             self.record_failed.store(true, Ordering::Relaxed);
             return;
         };
-        if let Generator::Dlss(dlss) = generator {
-            dlss.set_camera(Some(frame.camera));
-        }
         let inputs = InterpolationInputs {
             current: &targets.hudless,
             depth,
@@ -933,7 +859,6 @@ impl FrameGeneration {
         };
         let name = generator.name();
         let recorded = match generator {
-            Generator::Dlss(dlss) => dlss.record_into(device, queue, commands, &inputs),
             Generator::Fsr3(fsr3) => fsr3.record_into(device, queue, commands, &inputs),
             #[cfg(windows)]
             Generator::Streamline(streamline) => {
@@ -947,7 +872,7 @@ impl FrameGeneration {
     }
 
     /// After a generating frame's commands are recorded: whether the generator drew its frame.
-    /// A DLSS generator that failed gives way to FSR 3's from the next frame; FSR 3's failing
+    /// Streamline's failing gives way to FSR 3's from the next frame; FSR 3's failing
     /// turns frame generation off for good.
     pub(crate) fn finish_frame(&mut self) -> bool {
         let ok = !self.record_failed.swap(false, Ordering::Relaxed);
@@ -957,13 +882,6 @@ impl FrameGeneration {
                 .get_mut()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             match slot.take() {
-                Some(Generator::Dlss(_)) => {
-                    tracing::warn!(
-                        "DLSS Frame Generation failed a frame; FSR 3's generator draws from the \
-                         next frame on"
-                    );
-                    self.dlss_refused = true;
-                }
                 #[cfg(windows)]
                 Some(Generator::Streamline(_)) => {
                     self.refuse_streamline(&"it refused a frame");

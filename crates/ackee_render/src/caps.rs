@@ -23,9 +23,8 @@
 //! DLSS is one more (Phase 22). [`RenderCaps::dlss`] says NVIDIA's upscaler can be driven on
 //! this device: DLSS asked for when the renderer was made ([`crate::allow_dlss`], which the
 //! windowed player calls, or `ACKEE_DLSS=on`), the Full tier, an NVIDIA GPU on the Vulkan or
-//! D3D12 backend, the `ackee_ngx` shim built with the DLSS SDK beside the executable, and on
-//! Vulkan a device created with the extensions NGX needs. Asking for DLSS without it draws with
-//! the portable FSR, and `ACKEE_DLSS=off` forces that on a machine that has it.
+//! D3D12 backend, and NVIDIA Streamline beside the executable, serving the device
+//! ([`crate::streamline`]). Asking for DLSS without it draws with the portable FSR, and `ACKEE_DLSS=off` forces that on a machine that has it.
 //!
 //! DLSS Ray Reconstruction sits on top of both DLSS and ray queries (Phase 22f):
 //! [`RenderCaps::ray_reconstruction`] says NVIDIA's denoiser can take the traced reflections'
@@ -107,15 +106,13 @@ pub struct RenderCaps {
     pub wide_atomics: bool,
     /// NVIDIA DLSS can run here: asked for when the renderer was made ([`crate::allow_dlss`]
     /// or `ACKEE_DLSS=on`; off otherwise), the Full tier, an NVIDIA adapter on the Vulkan or D3D12
-    /// backend, a loadable `ackee_ngx` shim of interface 1 or later, and on Vulkan a device
-    /// created with NGX's extensions. [`RenderCaps::detect`] answers the adapter's part and the
+    /// backend, and NVIDIA Streamline serving the device. [`RenderCaps::detect`] answers the adapter's part and the
     /// renderer narrows it to its device; see [`RenderCaps::why_no_dlss`] for the reason when
     /// it is off. `ACKEE_DLSS=off` clears it.
     pub dlss: bool,
     /// DLSS Ray Reconstruction can denoise and upscale the traced reflections in one pass:
-    /// [`RenderCaps::dlss`], [`RenderCaps::ray_query`], and an `ackee_ngx` shim of interface 2
-    /// (whether the driver and `nvngx_dlssd.dll` agree is only known once the feature is made
-    /// on the device, and a renderer that finds they do not clears this). See
+    /// [`RenderCaps::dlss`], [`RenderCaps::ray_query`], and Streamline running the feature on
+    /// this GPU (a renderer that finds it does not start after all clears this). See
     /// [`RenderCaps::why_no_ray_reconstruction`] for the reason when it is off.
     /// `ACKEE_RAY_RECONSTRUCTION=off` clears it.
     pub ray_reconstruction: bool,
@@ -322,7 +319,7 @@ impl RenderCaps {
 
     /// Why DLSS cannot run on a renderer's adapter and device, or `None` when it can (which is
     /// what [`RenderCaps::dlss`] is). `tier` is the tier the renderer draws on. Where DLSS was
-    /// not asked for ([`crate::allow_dlss`]), the shim is not loaded to answer.
+    /// not asked for ([`crate::allow_dlss`]), nothing of NVIDIA's is loaded to answer.
     pub fn why_no_dlss(
         adapter: &wgpu::Adapter,
         device: &wgpu::Device,
@@ -333,22 +330,20 @@ impl RenderCaps {
             Self::dlss_forced_off(),
             crate::dlss_device::dlss_asked_for(),
             || crate::dlss_device::probe(adapter).map_err(|error| why(&error)),
-            || crate::dlss_device::ngx_extensions_enabled(adapter, device),
+            || crate::dlss_device::served(device),
         )
     }
 
     /// [`Self::why_no_dlss`] over its parts, so it can be tested without a GPU: the tier, the
     /// override, whether DLSS was asked for when the renderer was made, what
-    /// [`ackee_upscale::dlss::probe`] says of the adapter (its vendor, backend and the shim) and
-    /// -- asked last, since it reads the device -- whether the device has the Vulkan extensions
-    /// NGX needs (always fine on D3D12). The last two are only asked when everything before
-    /// them is fine.
+    /// NVIDIA Streamline says of the adapter, and whether it serves the device. The last two are
+    /// only asked when everything before them is fine.
     pub fn why_no_dlss_from_parts(
         tier: Tier,
         forced_off: bool,
         asked_for: bool,
         probe: impl FnOnce() -> Result<(), String>,
-        extensions: impl FnOnce() -> Result<(), String>,
+        served: impl FnOnce() -> Result<(), String>,
     ) -> Option<String> {
         if forced_off {
             return Some("ACKEE_DLSS asks for the fallback".to_owned());
@@ -363,7 +358,7 @@ impl RenderCaps {
         if tier != Tier::Full {
             return Some("DLSS needs the Full tier".to_owned());
         }
-        probe().and_then(|()| extensions()).err()
+        probe().and_then(|()| served()).err()
     }
     /// Whether some limits reach what a mesh pipeline needs: wgpu's recommended minimums,
     /// which are the lowest values any desktop implementation offers. A GPU with the feature
@@ -994,7 +989,7 @@ mod tests {
     }
 
     /// Ray Reconstruction is an axis on top of DLSS and ray queries: the override first, then
-    /// the two axes it needs, and the shim is only asked when both are there.
+    /// the two axes it needs, and Streamline is only asked when both are there.
     #[test]
     fn ray_reconstruction_is_an_axis_on_top_of_dlss_and_ray_queries() {
         fn why(
@@ -1014,25 +1009,20 @@ mod tests {
         assert!(no_dlss.contains("DLSS"), "{no_dlss}");
         let no_rays = why(false, true, false, Ok(())).expect("the device says why");
         assert!(no_rays.contains("ray queries"), "{no_rays}");
-        let old_shim = why(
-            false,
-            true,
-            true,
-            Err("the ackee_ngx shim speaks interface 1"),
-        )
-        .expect("the shim says why");
-        assert!(old_shim.contains("interface 1"), "{old_shim}");
-        // The shim is not loaded to ask where DLSS or ray queries already said no.
+        let no_plugin =
+            why(false, true, true, Err("sl.dlss_d.dll is not there")).expect("Streamline says why");
+        assert!(no_plugin.contains("sl.dlss_d.dll"), "{no_plugin}");
+        // Streamline is not asked where DLSS or ray queries already said no.
         for (dlss, rays) in [(false, true), (true, false)] {
             let answer =
                 RenderCaps::why_no_ray_reconstruction_from_parts(false, dlss, rays, || {
-                    panic!("the shim is not asked")
+                    panic!("Streamline is not asked")
                 });
             assert!(answer.is_some());
         }
         // The override wins over everything.
         assert!(
-            why(true, false, false, Err("no shim"))
+            why(true, false, false, Err("no Streamline"))
                 .unwrap()
                 .contains("ACKEE_RAY_RECONSTRUCTION")
         );

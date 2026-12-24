@@ -10,7 +10,7 @@
 use ackee_streamline::{Feature, Streamline, Tag, sys};
 
 use super::FrameGenerationCamera;
-use super::native::{Api, Prepare, mip_0, raw_commands};
+use super::record::{Api, Prepare, mip_0, raw_commands};
 use super::streamline::{self, FrameView, MAIN_VIEWPORT, failed};
 use crate::frame_generation::InterpolationInputs;
 use crate::{FrameCommands, UpscaleError};

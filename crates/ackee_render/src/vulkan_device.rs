@@ -1,15 +1,13 @@
 //! The renderer's Vulkan device where it needs extensions wgpu does not enable: RTX Mega
 //! Geometry's cluster and partitioned acceleration structures ([`crate::mega_geometry`]) and
-//! opacity micromaps ([`crate::opacity_micromap`]), with NGX's extensions beside them where
-//! DLSS was asked for too.
+//! opacity micromaps ([`crate::opacity_micromap`]), and NVIDIA Reflex's low latency mode.
 //!
 //! One place makes it, from the union of what was asked for and what the adapter offers, so a
 //! renderer that asked for both gets one device with both rather than whichever path ran first.
 //! Each extension is asked for, never assumed: a renderer that asked for none of them is made
-//! by `request_device` (or the DLSS path) exactly as before.
+//! by `request_device` exactly as before.
 
 use std::ffi::{CStr, c_void};
-use std::sync::{Mutex, OnceLock};
 
 use ash::vk;
 
@@ -93,23 +91,7 @@ pub(crate) fn has_micromaps(device: &wgpu::Device) -> bool {
     })
 }
 
-/// wgpu-hal takes extension names as `&'static CStr`; NGX's arrive as `CString`s.
-fn intern(name: &CStr) -> &'static CStr {
-    static NAMES: OnceLock<Mutex<Vec<&'static CStr>>> = OnceLock::new();
-    let mut names = NAMES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(interned) = names.iter().find(|interned| **interned == name) {
-        return interned;
-    }
-    let interned: &'static CStr = Box::leak(name.to_owned().into_boxed_c_str());
-    names.push(interned);
-    interned
-}
-
-/// The device made with what `wanted` names (and NGX's extensions where DLSS was asked for),
-/// or `None` where nothing is wanted or the device cannot be made, which asks for it the usual
+/// The device made with what `wanted` names, or `None` where nothing is wanted or the device cannot be made, which asks for it the usual
 /// way.
 pub(crate) fn request_device(
     adapter: &wgpu::Adapter,
@@ -119,12 +101,6 @@ pub(crate) fn request_device(
     if !wanted.any() {
         return None;
     }
-    // Where DLSS was asked for too, NGX's device extensions come along, or the device made
-    // here would leave DLSS without them.
-    let ngx: Vec<&'static CStr> = crate::dlss_device::ngx_device_extensions(adapter)
-        .iter()
-        .map(|name| intern(name))
-        .collect();
     // The feature structures are chained into the device's create info by the callback and
     // read by `vkCreateDevice` after it returns, so they live here, outside it.
     let mut cluster_features = ClusterFeatures {
@@ -143,28 +119,10 @@ pub(crate) fn request_device(
     let partitioned_pointer: *mut PartitionedFeatures = &raw mut partitioned_features;
     let micromap_pointer: *mut vk::PhysicalDeviceOpacityMicromapFeaturesEXT<'static> =
         (&raw mut micromap_features).cast();
-    let features = desc.required_features;
     let open = {
         // SAFETY: the adapter opens a device that is handed straight back to wgpu (below), as
         // `create_device_from_hal` expects.
         let hal = unsafe { adapter.as_hal::<Vulkan>() }?;
-        // Only the NGX extensions the device offers, as the DLSS path does.
-        // SAFETY: the physical device belongs to the instance.
-        let available = unsafe {
-            hal.shared_instance()
-                .raw_instance()
-                .enumerate_device_extension_properties(hal.raw_physical_device())
-        }
-        .unwrap_or_default();
-        let ngx: Vec<&'static CStr> = ngx
-            .into_iter()
-            .filter(|name| {
-                available
-                    .iter()
-                    .any(|extension| extension.extension_name_as_c_str() == Ok(*name))
-            })
-            .collect();
-        let adapter_hal = &*hal;
         let callback = move |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs<'_, '_, '_>| {
             let mut names = Vec::new();
             if wanted.clusters {
@@ -179,18 +137,10 @@ pub(crate) fn request_device(
             if wanted.low_latency {
                 names.push(crate::low_latency::vulkan::EXTENSION);
             }
-            let ngx_added = !ngx.is_empty();
-            names.extend(ngx);
             for name in names {
                 if !args.extensions.contains(&name) {
                     args.extensions.push(name);
                 }
-            }
-            if ngx_added {
-                // As the DLSS path does: wgpu chose the features from its own extensions, and
-                // NGX's bring buffer device address's.
-                *args.device_features =
-                    adapter_hal.physical_device_features(args.extensions, features);
             }
             // SAFETY: every structure outlives `vkCreateDevice` (they are the caller's locals)
             // and is the feature structure of an extension just enabled; each is chained in

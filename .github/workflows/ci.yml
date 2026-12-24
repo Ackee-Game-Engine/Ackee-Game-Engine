@@ -23,7 +23,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # The engine crates whose tests need no graphics adapter, sound device or window: the ones the
   # `test` job runs. A crate that renders is tested by `scripts/ci-local.sh` (see `test` below).
-  LIGHT_PACKAGES: "-p ackee -p ackee_macros -p ackee_2d -p ackee_abi_core -p ackee_assetdb -p ackee_audio_middleware -p ackee_audio_shim -p ackee_core -p ackee_crowd -p ackee_curve -p ackee_destruction -p ackee_ecs -p ackee_editor_api -p ackee_gameplay -p ackee_geometry -p ackee_graph -p ackee_launcher_core -p ackee_net -p ackee_ngx -p ackee_platform_services -p ackee_project -p ackee_reflect -p ackee_reflect_derive -p ackee_report -p ackee_scene -p ackee_script_api -p ackee_steam -p ackee_terrain -p ackee_vfs -p ackee_voice -p ackee_water"
+  LIGHT_PACKAGES: "-p ackee -p ackee_macros -p ackee_2d -p ackee_abi_core -p ackee_assetdb -p ackee_audio_middleware -p ackee_audio_shim -p ackee_core -p ackee_crowd -p ackee_curve -p ackee_destruction -p ackee_ecs -p ackee_editor_api -p ackee_gameplay -p ackee_geometry -p ackee_graph -p ackee_launcher_core -p ackee_net -p ackee_platform_services -p ackee_project -p ackee_reflect -p ackee_reflect_derive -p ackee_report -p ackee_scene -p ackee_script_api -p ackee_steam -p ackee_streamline -p ackee_terrain -p ackee_vfs -p ackee_voice -p ackee_water"
 
 jobs:
   # What a hosted runner can do, and what it cannot. The whole suite is 4,786 tests, most of

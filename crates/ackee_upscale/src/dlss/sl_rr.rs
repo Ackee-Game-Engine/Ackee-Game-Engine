@@ -1,4 +1,4 @@
-//! [`super::DlssRayReconstruction`] on NVIDIA Streamline: the options, the frame's tags and the
+//! [`super::DlssRayReconstruction`]'s side of NVIDIA Streamline: the options, the frame's tags and the
 //! evaluation, as [`super::sl_native`] does for Super Resolution.
 
 use std::collections::HashMap;
@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use ackee_streamline::{Feature, Streamline, Tag, sys};
 
 use super::FrameGenerationCamera;
-use super::native::{Api, Prepare, mip_0, raw_commands};
+use super::decode::{Decode, validate};
 use super::ray_reconstruction::{NormalRoughness, RayReconstructionGuides};
-use super::rr_native::{Decode, validate};
+use super::record::{Api, Prepare, mip_0, raw_commands};
 use super::streamline::{self, Viewport, failed};
 use crate::{FrameCommands, Quality, UpscaleError, UpscaleInputs};
 
@@ -57,7 +57,7 @@ fn options(
     world_to_view: [f32; 16],
 ) -> Result<sys::RayReconstructionOptions, UpscaleError> {
     use sys::Structure as _;
-    let view_to_world = super::dlssg::inverse(&world_to_view).ok_or_else(|| {
+    let view_to_world = super::camera::inverse(&world_to_view).ok_or_else(|| {
         UpscaleError::Failed("the camera's world-to-view matrix has no inverse".into())
     })?;
     Ok(sys::RayReconstructionOptions {

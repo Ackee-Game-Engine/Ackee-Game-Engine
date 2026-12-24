@@ -126,38 +126,25 @@ pub fn agility_runtime() -> Option<PathBuf> {
     runtime.is_file().then_some(runtime)
 }
 
-/// The libraries a packaged game needs for DLSS, if this installation has them, from
-/// `ACKEE_DLSS_DIR` or beside this executable: `ackee_ngx.dll` and `nvngx_dlss.dll` first, then
-/// whichever of `nvngx_dlssd.dll` (Ray Reconstruction) and `nvngx_dlssg.dll` (Frame
-/// Generation) are there too.
+/// NVIDIA's libraries a packaged game needs for DLSS and Reflex, from `ACKEE_DLSS_DIR` or beside
+/// this executable: Streamline, and each feature whose files are all there, Super Resolution's
+/// first. None where Streamline or Super Resolution is missing.
 ///
-/// DLSS is optional at run time: `ackee_upscale` loads the shim when it finds one, and a game
-/// without it upscales with FSR instead. The shim is built from `crates/ackee_ngx` when the
-/// DLSS SDK is present, and `scripts/fetch-dlss.ps1` copies NVIDIA's libraries out of the SDK.
-///
-/// Both or neither: the shim alone has no model to run, and NVIDIA's library alone has nothing
-/// in the engine that calls it. The two extras are only worth carrying beside that pair.
-pub fn dlss_libraries() -> Option<Vec<PathBuf>> {
+/// DLSS is optional at run time: the engine starts Streamline when it finds it, and a game
+/// without it upscales with FSR instead. `scripts/fetch-dlss.ps1` copies the files out of
+/// NVIDIA's Streamline SDK.
+pub fn dlss_libraries() -> Vec<PathBuf> {
+    use ackee_upscale::dlss::files::Installed;
     if !cfg!(windows) {
-        return None;
+        return Vec::new();
     }
-    let dir = match std::env::var_os("ACKEE_DLSS_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => std::env::current_exe().ok()?.parent()?.to_path_buf(),
+    let directory = match std::env::var_os("ACKEE_DLSS_DIR") {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.to_path_buf())),
     };
-    let shim = dir.join("ackee_ngx.dll");
-    let super_resolution = dir.join("nvngx_dlss.dll");
-    if !(shim.is_file() && super_resolution.is_file()) {
-        return None;
-    }
-    let mut libraries = vec![shim, super_resolution];
-    libraries.extend(
-        ["nvngx_dlssd.dll", "nvngx_dlssg.dll"]
-            .into_iter()
-            .map(|name| dir.join(name))
-            .filter(|path| path.is_file()),
-    );
-    Some(libraries)
+    directory.map_or_else(Vec::new, |directory| Installed::at(&directory).files())
 }
 
 /// The two libraries a packaged game needs for Steam (Phase 44b), from this installation: the

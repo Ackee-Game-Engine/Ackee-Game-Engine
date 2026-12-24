@@ -1015,7 +1015,7 @@ pub fn launcher_lines(name: &str, description: &str) -> String {
     )
 }
 
-/// Whether `text` is an NGX project id as NVIDIA's driver checks it: 8-4-4-4-12 hexadecimal
+/// Whether `text` is a DLSS project id as NVIDIA's driver checks it: 8-4-4-4-12 hexadecimal
 /// digits, like `a0f57b54-1daf-4934-90ae-c4035c19df04`.
 pub fn is_dlss_project_id(text: &str) -> bool {
     text.len() == 36

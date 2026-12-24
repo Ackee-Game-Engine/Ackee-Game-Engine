@@ -65,7 +65,7 @@ fn settings_are_written_back_with_the_files_comments_kept() {
         !manifest.contains("frame_generation"),
         "a project that never asked for frame generation is not given the key: {manifest}"
     );
-    assert_eq!(info["window"]["frameGeneration"], false);
+    assert_eq!(info["window"]["frameGeneration"], "off");
 
     // Frame generation is the player's, and a window setting like the rest.
     let result = harness.call(
@@ -73,7 +73,7 @@ fn settings_are_written_back_with_the_files_comments_kept() {
         json!({ "window": { "frame_generation": true } }),
     );
     let info = ok(&result);
-    assert_eq!(info["window"]["frameGeneration"], true);
+    assert_eq!(info["window"]["frameGeneration"], "2x");
     assert_eq!(
         info["window"]["width"], 800,
         "the rest of the window is kept"
@@ -92,7 +92,7 @@ fn settings_are_written_back_with_the_files_comments_kept() {
     );
     let info = ok(&result);
     assert_eq!(info["window"]["lowLatency"], "boost");
-    assert_eq!(info["window"]["frameGeneration"], true, "the rest is kept");
+    assert_eq!(info["window"]["frameGeneration"], "2x", "the rest is kept");
     let project = ackee_project::Project::load(&dir).expect("the manifest still parses");
     assert_eq!(
         project.manifest.window.low_latency,

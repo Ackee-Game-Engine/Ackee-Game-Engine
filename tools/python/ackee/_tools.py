@@ -1465,6 +1465,13 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": False,
         "params": {"slot": False},
     },
+    "game.device": {
+        "permission": "live",
+        "requires": ["live"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"on": False},
+    },
     "graph.breakpoint": {
         "permission": "live",
         "requires": ["live"],
@@ -6657,6 +6664,25 @@ class GameTools:
         instead (`null` otherwise).
         """
         return self._client.call("game.load", pack(("slot", slot)))
+
+    def device(self, *, on: bool = UNSET) -> Any:
+        """Points the live `game.*` tools at a game running on a phone or tablet.
+
+        Start the game with `ackee run --device --live`. While this is on, `game.state`,
+        `game.get_property`, `game.set_property`, `game.call_function`, `game.events`,
+        `game.pause` and `game.step` are about the game on the device rather than one
+        playing here; a saved asset or graph reaches it by itself. Properties are the
+        gameplay components' own.
+
+        Calls ``game.device``. Needs ``live``.
+
+        Args:
+            on: Whether the tools are about the device's game; true by default
+
+        Returns: the device's name and the entities in its game, each with its scene id,
+        name and gameplay components; or, turned off, nothing.
+        """
+        return self._client.call("game.device", pack(("on", on)))
 
 class InputTools:
     """The ``input.*`` tools."""

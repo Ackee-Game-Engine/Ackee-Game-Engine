@@ -1189,7 +1189,9 @@ mod tests {
                 continue;
             }
             let expected = std::fs::read_to_string(&file)
-                .unwrap_or_else(|e| panic!("{}: {e}; run with ACKEE_BLESS=1", file.display()));
+                .unwrap_or_else(|e| panic!("{}: {e}; run with ACKEE_BLESS=1", file.display()))
+                // A checkout on Windows may have given the recorded files its line endings.
+                .replace('\r', "");
             assert!(
                 expected == text,
                 "{path} differs from the recorded file; run `ACKEE_BLESS=1 cargo test -p ackee_cli \

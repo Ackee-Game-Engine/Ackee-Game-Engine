@@ -95,6 +95,10 @@ what every other GPU gets.
   swapchain.
 - **Only the window in front.** NVIDIA's plugin generates nothing for a window without the
   keyboard focus. The engine neither works round that nor reports it as a fault.
+- **A short pause after each new swapchain.** The plugin (2.14.16) generates for some 40 frames,
+  stops for about 0.12 s and goes on, on Vulkan and D3D12 alike, after a start, a resize or a
+  switch from off to on. The options stay the same, it reports no fault, and the drawn frames keep
+  coming. The windowed test counts once that is over.
 
 **What NVIDIA asks of a game, the engine does.** Nothing is generated while the game is paused or
 loading, or while the game says it shows a full-screen menu (`frame_generation_paused`); motion

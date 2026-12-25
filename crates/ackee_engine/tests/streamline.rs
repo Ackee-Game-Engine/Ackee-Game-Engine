@@ -117,8 +117,20 @@ mod windowed {
         fn frames(self) -> usize {
             match self {
                 Self::Start => 150,
-                Self::NewUi => 120,
+                Self::NewUi | Self::Resized | Self::On => 120,
                 _ => 60,
+            }
+        }
+
+        /// Frames at its start in which what it changed settles.
+        ///
+        /// Behind a new swapchain NVIDIA's plugin generates for some 40 frames, stops for about
+        /// 0.12 s and goes on, with the same options throughout and no fault reported
+        /// (Streamline 2.14.16, Vulkan and D3D12). It was steady from the 57th frame on.
+        fn settling(self) -> usize {
+            match self {
+                Self::Start | Self::Resized | Self::On => 90,
+                _ => 30,
             }
         }
 
@@ -126,9 +138,6 @@ mod windowed {
             !matches!(self, Self::Paused | Self::Loading | Self::Menu | Self::Off)
         }
     }
-
-    /// Frames at the start of a step in which what it changed settles.
-    const SETTLING: usize = 30;
 
     #[derive(Debug, Default, Clone)]
     struct Seen {
@@ -317,11 +326,11 @@ mod windowed {
                 }
 
                 let counts = (renderer.presented_frames(), renderer.generated_frames());
-                if into == SETTLING {
+                if into == step.settling() {
                     before = counts;
                     shared.seen.push((step, Seen::default()));
                 }
-                if into > SETTLING {
+                if into > step.settling() {
                     let generator = renderer.frame_generator();
                     let window = foreground();
                     let seen = &mut shared.seen.last_mut().unwrap().1;

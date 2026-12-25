@@ -764,234 +764,6 @@ fn wait(pending: Pending<Result<Vec<u32>, String>>) -> Result<Vec<u32>, String> 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ackee_geometry::{Mesh, Part, Vertex};
-
-    /// A DAG of enough pages to stream, written into a directory the VFS reads from disk.
-    fn asset(dir: &std::path::Path, name: &str) -> GeometryHeader {
-        let mut mesh = Mesh::default();
-        let n = 96;
-        for z in 0..=n {
-            for x in 0..=n {
-                mesh.vertices.push(Vertex {
-                    position: [x as f32, ((x * z) % 7) as f32 * 0.1, z as f32],
-                    normal: [0.0, 1.0, 0.0],
-                    uv: [0.0, 0.0],
-                    tangent: [1.0, 0.0, 0.0, 1.0],
-                    uv1: [0.0, 0.0],
-                });
-            }
-        }
-        let row = (n + 1) as u32;
-        for z in 0..n as u32 {
-            for x in 0..n as u32 {
-                let a = z * row + x;
-                mesh.indices
-                    .extend_from_slice(&[a, a + row, a + row + 1, a, a + row + 1, a + 1]);
-            }
-        }
-        let dag = ackee_geometry::build(&[Part { mesh, material: 0 }]).expect("a DAG");
-        let header = dag.pages.iter().map(|p| p.words.len()).sum::<usize>();
-        assert!(
-            dag.pages.len() > 4,
-            "{} pages, {header} words",
-            dag.pages.len()
-        );
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join(name), ackee_geometry::encode(&dag)).unwrap();
-        for (index, page) in dag.pages.iter().enumerate() {
-            std::fs::write(
-                dir.join(ackee_geometry::page_name(name, index as u32)),
-                ackee_geometry::encode_page(page),
-            )
-            .unwrap();
-        }
-        ackee_geometry::decode(&ackee_geometry::encode(&dag)).expect("a header")
-    }
-
-    /// A fresh directory under `target/ackee-test-scratch`, which the VFS reads from disk.
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/ackee-test-scratch/virtual_geometry")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
-    /// A streamer that has read every page it was asked for, with the pages on disk.
-    fn streamer(
-        dir: &std::path::Path,
-        header: &GeometryHeader,
-        settings: StreamingSettings,
-    ) -> PageStreamer {
-        let mut streamer = PageStreamer::new(settings);
-        let name = dir.join("statue.ackgeo");
-        let asset = streamer.add(&name.to_string_lossy(), header);
-        assert_eq!(asset, 0);
-        streamer.set_slots(streamer.slot_target(header.pages.len() as u32, 4096));
-        streamer
-    }
-
-    /// Root pages come in with the asset and stay: they are what a cluster whose page has not
-    /// arrived is drawn as, so a frame is never short of something to draw.
-    #[test]
-    fn root_pages_load_at_once_and_are_never_evicted() {
-        let dir = scratch("roots");
-        let header = asset(&dir, "statue.ackgeo");
-        let mut streamer = streamer(
-            &dir,
-            &header,
-            StreamingSettings {
-                page_budget: 3,
-                max_pending_reads: 4,
-            },
-        );
-        let roots: Vec<PageId> = streamer.root_pages(0).collect();
-        assert!(!roots.is_empty());
-        let changed = streamer.update(&[], &roots);
-        assert_eq!(changed.loaded.len(), roots.len(), "the roots did not load");
-        for page in &roots {
-            assert!(streamer.slot_of(*page).is_some());
-        }
-        // Ask for far more than the budget, again and again; the roots stay.
-        let everything: Vec<PageId> = (0..header.pages.len() as u32).map(|p| (0, p)).collect();
-        for _ in 0..20 {
-            streamer.update(&everything, &[]);
-            streamer.finish_pending();
-        }
-        for page in &roots {
-            assert!(
-                streamer.slot_of(*page).is_some(),
-                "root page {page:?} was evicted"
-            );
-        }
-        assert!(streamer.resident_count() <= 3, "the budget was exceeded");
-    }
-
-    /// The budget is a hard ceiling, and what goes when it is full is the page nothing has
-    /// wanted for longest.
-    #[test]
-    fn the_budget_holds_and_eviction_is_least_recently_needed() {
-        let dir = scratch("budget");
-        let header = asset(&dir, "statue.ackgeo");
-        let pages = header.pages.len() as u32;
-        let mut streamer = streamer(
-            &dir,
-            &header,
-            StreamingSettings {
-                page_budget: 4,
-                max_pending_reads: 8,
-            },
-        );
-        // Fill up on the last pages, which are the finest and the ones a root never is.
-        let late: Vec<PageId> = (pages - 3..pages).map(|p| (0, p)).collect();
-        for _ in 0..4 {
-            streamer.update(&late, &late);
-        }
-        for page in &late {
-            assert!(
-                streamer.slot_of(*page).is_some(),
-                "{page:?} is not resident"
-            );
-        }
-        assert!(streamer.resident_count() <= 4);
-
-        // Now want different ones. The pages nobody asked for this time are the ones that go.
-        let other: Vec<PageId> = (pages / 2..pages / 2 + 3).map(|p| (0, p)).collect();
-        for _ in 0..6 {
-            streamer.update(&other, &other);
-        }
-        assert!(streamer.resident_count() <= 4, "the budget was exceeded");
-        for page in &other {
-            assert!(streamer.slot_of(*page).is_some(), "{page:?} did not arrive");
-        }
-        assert!(
-            late.iter().any(|page| streamer.slot_of(*page).is_none()),
-            "nothing was evicted to make room"
-        );
-        // Every resident page has a slot of its own, which is the one thing a slot reuse bug
-        // would break and the hardest to see on screen.
-        let mut slots: Vec<u32> = (0..pages)
-            .filter_map(|page| streamer.slot_of((0, page)))
-            .collect();
-        let used = slots.len();
-        slots.sort_unstable();
-        slots.dedup();
-        assert_eq!(slots.len(), used, "two pages share a slot");
-        assert!(slots.iter().all(|&slot| slot < streamer.slots()));
-    }
-
-    /// A page that is not there is warned about once, not asked for every frame.
-    #[test]
-    fn a_missing_page_is_not_retried() {
-        let dir = scratch("missing");
-        let header = asset(&dir, "statue.ackgeo");
-        let pages = header.pages.len() as u32;
-        std::fs::remove_file(dir.join(ackee_geometry::page_name(
-            &dir.join("statue.ackgeo").to_string_lossy(),
-            pages - 1,
-        )))
-        .unwrap();
-        let mut streamer = streamer(&dir, &header, StreamingSettings::default());
-        let missing = vec![(0u32, pages - 1)];
-        streamer.update(&missing, &missing);
-        let after_first = streamer.reads_started();
-        for _ in 0..5 {
-            streamer.update(&missing, &missing);
-        }
-        assert_eq!(
-            streamer.reads_started(),
-            after_first,
-            "the missing page was read again"
-        );
-        assert!(streamer.slot_of((0, pages - 1)).is_none());
-    }
-
-    /// A request for an asset or a page that does not exist starts no read at all: the requests
-    /// come from a GPU buffer, and a buffer is not a promise.
-    #[test]
-    fn nonsense_requests_are_ignored() {
-        let dir = scratch("nonsense");
-        let header = asset(&dir, "statue.ackgeo");
-        let mut streamer = streamer(&dir, &header, StreamingSettings::default());
-        let nonsense = [(0, header.pages.len() as u32), (7, 0), (u32::MAX, u32::MAX)];
-        streamer.update(&nonsense, &nonsense);
-        assert_eq!(streamer.reads_started(), 0);
-        assert_eq!(streamer.resident_count(), 0);
-    }
-
-    /// The budget cannot promise more than the device will bind as one storage buffer, and the
-    /// renderer has to be able to say so.
-    #[test]
-    fn the_budget_is_capped_by_what_the_device_binds() {
-        let mut streamer = PageStreamer::new(StreamingSettings {
-            page_budget: 4096,
-            max_pending_reads: 4,
-        });
-        assert_eq!(streamer.budget(), 4096);
-        streamer.cap_budget(1024);
-        assert_eq!(streamer.budget(), 1024);
-        streamer.cap_budget(4096);
-        assert_eq!(streamer.budget(), 1024, "a cap never raises the budget");
-        // A device that would bind almost nothing still gets the floor, so a scene with
-        // virtual geometry draws something rather than nothing.
-        streamer.cap_budget(0);
-        assert_eq!(streamer.budget(), MIN_SLOTS);
-        assert_eq!(streamer.slot_target(1, 4096), MIN_SLOTS);
-        assert_eq!(streamer.slot_target(10_000, 4096), MIN_SLOTS);
-    }
-
-    #[test]
-    fn the_gpu_structs_are_the_size_the_shaders_read() {
-        assert_eq!(size_of::<ClusterGpu>(), 96);
-        assert_eq!(size_of::<GroupGpu>(), 16);
-        assert_eq!(size_of::<ClusterGpu>() % 16, 0, "a storage array's stride");
-        assert_eq!(PAGE_BYTES, 128 * 1024);
-    }
-}
-
 /// The resident side of virtual geometry: the buffers a traversal reads, and the streamer that
 /// keeps them filled.
 ///
@@ -1455,5 +1227,233 @@ fn write<T: Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer, offset: u32, values
             u64::from(offset) * size_of::<T>() as u64,
             bytemuck::cast_slice(values),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ackee_geometry::{Mesh, Part, Vertex};
+
+    /// A DAG of enough pages to stream, written into a directory the VFS reads from disk.
+    fn asset(dir: &std::path::Path, name: &str) -> GeometryHeader {
+        let mut mesh = Mesh::default();
+        let n = 96;
+        for z in 0..=n {
+            for x in 0..=n {
+                mesh.vertices.push(Vertex {
+                    position: [x as f32, ((x * z) % 7) as f32 * 0.1, z as f32],
+                    normal: [0.0, 1.0, 0.0],
+                    uv: [0.0, 0.0],
+                    tangent: [1.0, 0.0, 0.0, 1.0],
+                    uv1: [0.0, 0.0],
+                });
+            }
+        }
+        let row = (n + 1) as u32;
+        for z in 0..n as u32 {
+            for x in 0..n as u32 {
+                let a = z * row + x;
+                mesh.indices
+                    .extend_from_slice(&[a, a + row, a + row + 1, a, a + row + 1, a + 1]);
+            }
+        }
+        let dag = ackee_geometry::build(&[Part { mesh, material: 0 }]).expect("a DAG");
+        let header = dag.pages.iter().map(|p| p.words.len()).sum::<usize>();
+        assert!(
+            dag.pages.len() > 4,
+            "{} pages, {header} words",
+            dag.pages.len()
+        );
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(name), ackee_geometry::encode(&dag)).unwrap();
+        for (index, page) in dag.pages.iter().enumerate() {
+            std::fs::write(
+                dir.join(ackee_geometry::page_name(name, index as u32)),
+                ackee_geometry::encode_page(page),
+            )
+            .unwrap();
+        }
+        ackee_geometry::decode(&ackee_geometry::encode(&dag)).expect("a header")
+    }
+
+    /// A fresh directory under `target/ackee-test-scratch`, which the VFS reads from disk.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ackee-test-scratch/virtual_geometry")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A streamer that has read every page it was asked for, with the pages on disk.
+    fn streamer(
+        dir: &std::path::Path,
+        header: &GeometryHeader,
+        settings: StreamingSettings,
+    ) -> PageStreamer {
+        let mut streamer = PageStreamer::new(settings);
+        let name = dir.join("statue.ackgeo");
+        let asset = streamer.add(&name.to_string_lossy(), header);
+        assert_eq!(asset, 0);
+        streamer.set_slots(streamer.slot_target(header.pages.len() as u32, 4096));
+        streamer
+    }
+
+    /// Root pages come in with the asset and stay: they are what a cluster whose page has not
+    /// arrived is drawn as, so a frame is never short of something to draw.
+    #[test]
+    fn root_pages_load_at_once_and_are_never_evicted() {
+        let dir = scratch("roots");
+        let header = asset(&dir, "statue.ackgeo");
+        let mut streamer = streamer(
+            &dir,
+            &header,
+            StreamingSettings {
+                page_budget: 3,
+                max_pending_reads: 4,
+            },
+        );
+        let roots: Vec<PageId> = streamer.root_pages(0).collect();
+        assert!(!roots.is_empty());
+        let changed = streamer.update(&[], &roots);
+        assert_eq!(changed.loaded.len(), roots.len(), "the roots did not load");
+        for page in &roots {
+            assert!(streamer.slot_of(*page).is_some());
+        }
+        // Ask for far more than the budget, again and again; the roots stay.
+        let everything: Vec<PageId> = (0..header.pages.len() as u32).map(|p| (0, p)).collect();
+        for _ in 0..20 {
+            streamer.update(&everything, &[]);
+            streamer.finish_pending();
+        }
+        for page in &roots {
+            assert!(
+                streamer.slot_of(*page).is_some(),
+                "root page {page:?} was evicted"
+            );
+        }
+        assert!(streamer.resident_count() <= 3, "the budget was exceeded");
+    }
+
+    /// The budget is a hard ceiling, and what goes when it is full is the page nothing has
+    /// wanted for longest.
+    #[test]
+    fn the_budget_holds_and_eviction_is_least_recently_needed() {
+        let dir = scratch("budget");
+        let header = asset(&dir, "statue.ackgeo");
+        let pages = header.pages.len() as u32;
+        let mut streamer = streamer(
+            &dir,
+            &header,
+            StreamingSettings {
+                page_budget: 4,
+                max_pending_reads: 8,
+            },
+        );
+        // Fill up on the last pages, which are the finest and the ones a root never is.
+        let late: Vec<PageId> = (pages - 3..pages).map(|p| (0, p)).collect();
+        for _ in 0..4 {
+            streamer.update(&late, &late);
+        }
+        for page in &late {
+            assert!(
+                streamer.slot_of(*page).is_some(),
+                "{page:?} is not resident"
+            );
+        }
+        assert!(streamer.resident_count() <= 4);
+
+        // Now want different ones. The pages nobody asked for this time are the ones that go.
+        let other: Vec<PageId> = (pages / 2..pages / 2 + 3).map(|p| (0, p)).collect();
+        for _ in 0..6 {
+            streamer.update(&other, &other);
+        }
+        assert!(streamer.resident_count() <= 4, "the budget was exceeded");
+        for page in &other {
+            assert!(streamer.slot_of(*page).is_some(), "{page:?} did not arrive");
+        }
+        assert!(
+            late.iter().any(|page| streamer.slot_of(*page).is_none()),
+            "nothing was evicted to make room"
+        );
+        // Every resident page has a slot of its own, which is the one thing a slot reuse bug
+        // would break and the hardest to see on screen.
+        let mut slots: Vec<u32> = (0..pages)
+            .filter_map(|page| streamer.slot_of((0, page)))
+            .collect();
+        let used = slots.len();
+        slots.sort_unstable();
+        slots.dedup();
+        assert_eq!(slots.len(), used, "two pages share a slot");
+        assert!(slots.iter().all(|&slot| slot < streamer.slots()));
+    }
+
+    /// A page that is not there is warned about once, not asked for every frame.
+    #[test]
+    fn a_missing_page_is_not_retried() {
+        let dir = scratch("missing");
+        let header = asset(&dir, "statue.ackgeo");
+        let pages = header.pages.len() as u32;
+        std::fs::remove_file(dir.join(ackee_geometry::page_name(
+            &dir.join("statue.ackgeo").to_string_lossy(),
+            pages - 1,
+        )))
+        .unwrap();
+        let mut streamer = streamer(&dir, &header, StreamingSettings::default());
+        let missing = vec![(0u32, pages - 1)];
+        streamer.update(&missing, &missing);
+        let after_first = streamer.reads_started();
+        for _ in 0..5 {
+            streamer.update(&missing, &missing);
+        }
+        assert_eq!(
+            streamer.reads_started(),
+            after_first,
+            "the missing page was read again"
+        );
+        assert!(streamer.slot_of((0, pages - 1)).is_none());
+    }
+
+    /// A request for an asset or a page that does not exist starts no read at all: the requests
+    /// come from a GPU buffer, and a buffer is not a promise.
+    #[test]
+    fn nonsense_requests_are_ignored() {
+        let dir = scratch("nonsense");
+        let header = asset(&dir, "statue.ackgeo");
+        let mut streamer = streamer(&dir, &header, StreamingSettings::default());
+        let nonsense = [(0, header.pages.len() as u32), (7, 0), (u32::MAX, u32::MAX)];
+        streamer.update(&nonsense, &nonsense);
+        assert_eq!(streamer.reads_started(), 0);
+        assert_eq!(streamer.resident_count(), 0);
+    }
+
+    /// The budget cannot promise more than the device will bind as one storage buffer, and the
+    /// renderer has to be able to say so.
+    #[test]
+    fn the_budget_is_capped_by_what_the_device_binds() {
+        let mut streamer = PageStreamer::new(StreamingSettings {
+            page_budget: 4096,
+            max_pending_reads: 4,
+        });
+        assert_eq!(streamer.budget(), 4096);
+        streamer.cap_budget(1024);
+        assert_eq!(streamer.budget(), 1024);
+        streamer.cap_budget(4096);
+        assert_eq!(streamer.budget(), 1024, "a cap never raises the budget");
+        // A device that would bind almost nothing still gets the floor, so a scene with
+        // virtual geometry draws something rather than nothing.
+        streamer.cap_budget(0);
+        assert_eq!(streamer.budget(), MIN_SLOTS);
+        assert_eq!(streamer.slot_target(1, 4096), MIN_SLOTS);
+        assert_eq!(streamer.slot_target(10_000, 4096), MIN_SLOTS);
+    }
+
+    #[test]
+    fn the_gpu_structs_are_the_size_the_shaders_read() {
+        assert_eq!(size_of::<ClusterGpu>(), 96);
+        assert_eq!(size_of::<GroupGpu>(), 16);
+        assert_eq!(size_of::<ClusterGpu>() % 16, 0, "a storage array's stride");
+        assert_eq!(PAGE_BYTES, 128 * 1024);
     }
 }

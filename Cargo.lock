@@ -640,13 +640,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ackee_ngx"
-version = "0.1.0"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "ackee_pcg"
 version = "0.1.0"
 dependencies = [
@@ -782,6 +775,7 @@ dependencies = [
  "ackee_material",
  "ackee_report",
  "ackee_scene",
+ "ackee_streamline",
  "ackee_terrain",
  "ackee_upscale",
  "ackee_vfs",
@@ -907,6 +901,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_streamline"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "ackee_synth"
 version = "0.1.0"
 dependencies = [
@@ -971,9 +974,9 @@ name = "ackee_upscale"
 version = "0.1.0"
 dependencies = [
  "ackee_core",
+ "ackee_streamline",
  "ash",
  "bytemuck",
- "libloading",
  "naga",
  "objc2 0.6.4",
  "objc2-metal 0.3.2",

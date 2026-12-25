@@ -1,8 +1,7 @@
 //! Phase 22f: DLSS Ray Reconstruction denoising the traced reflections in the renderer.
 //!
 //! Skips (passes with a message) where Ray Reconstruction cannot run -- no NVIDIA GPU, no
-//! `ackee_ngx.dll` of interface 2 built with the SDK and `nvngx_dlssd.dll` beside the test
-//! binary, or no ray queries on the backend -- unless `ACKEE_REQUIRE_DLSS=1` is set. D3D12 traces
+//! NVIDIA Streamline with Ray Reconstruction's files beside the test binary, or no ray queries on the backend -- unless `ACKEE_REQUIRE_DLSS=1` is set. D3D12 traces
 //! only with DXC beside the binary (`scripts/fetch-dxc.ps1`); without it the D3D12 half says so
 //! and skips.
 #![expect(
@@ -24,7 +23,7 @@ use ackee_render::{
 };
 use ackee_scene::Transform;
 
-/// The output the tests draw at: NGX is not asked about small sizes.
+/// The output the tests draw at: DLSS is not asked about small sizes.
 const OUTPUT: (u32, u32) = (640, 360);
 
 /// The floor's base colour and metalness.
@@ -426,7 +425,7 @@ fn converges_with_less_noise(backends: Backends, name: &str) {
         (0.1..10.0).contains(&hit(sx, sy)),
         "the mirror's ray hits the floor"
     );
-    // The specular motion NGX is handed: every pixel's, and with nothing in the scene moving
+    // The specular motion DLSS is handed: every pixel's, and with nothing in the scene moving
     // and the camera held still for seventy frames, none of it moves.
     assert_eq!(
         guides.specular_motion.len(),
@@ -464,77 +463,6 @@ fn ray_reconstruction_converges_with_less_noise_on_d3d12() {
 
 /// Where the camera is `frame` frames into a slow move: a quarter turn of a degree and two
 /// centimetres sideways a frame, about a metre a second at 60 Hz.
-/// 28e: Ray Reconstruction spliced into the frame graph draws byte for byte what its older
-/// submitting path draws (`ACKEE_DLSS_SPLICE=off`), and submits nothing of the frame early.
-/// Two runs of the older path are compared first, so a difference is the path's alone.
-fn splices_and_draws_what_submitting_draws(backends: Backends, name: &str) {
-    let _gpu = gpu();
-    let draw = |splice: bool| -> Option<(Vec<ImageData>, Vec<bool>)> {
-        ackee_upscale::dlss::set_splicing(Some(splice));
-        let drawn = rr_renderer(backends, name).map(|(_instance, mut renderer)| {
-            let (world, _) = mirror_and_rough_floor(&mut renderer);
-            renderer.set_post_settings(settings(true));
-            let mut early = Vec::new();
-            let frames: Vec<ImageData> = (0..16)
-                .map(|_| {
-                    let frame = render(&mut renderer, &world);
-                    early.push(renderer.frame_submitted_early());
-                    frame
-                })
-                .collect();
-            assert!(renderer.ray_reconstruction_active(), "{name}: RR draws");
-            (frames, early)
-        });
-        ackee_upscale::dlss::set_splicing(None);
-        drawn
-    };
-    let Some((submitting, submitting_early)) = draw(false) else {
-        return;
-    };
-    assert!(
-        submitting_early.iter().all(|early| *early),
-        "{name}: ACKEE_DLSS_SPLICE=off submits the frame up to Ray Reconstruction early"
-    );
-    let (again, _) = draw(false).expect("the renderer is still there");
-    let deterministic = again == submitting;
-    let (spliced, spliced_early) = draw(true).expect("the renderer is still there");
-    if spliced_early.iter().any(|early| *early) {
-        assert_ne!(backends, Backends::VULKAN, "Vulkan always splices");
-        eprintln!("{name}: this ackee_ngx.dll is older than interface 6; D3D12 still submits");
-    }
-    let differing = spliced
-        .iter()
-        .zip(&submitting)
-        .filter(|(a, b)| a != b)
-        .count();
-    eprintln!(
-        "{name}: two submitting runs {}; spliced against submitting: {differing} of {} \
-         frames differ",
-        if deterministic {
-            "are byte-identical"
-        } else {
-            "DIFFER"
-        },
-        spliced.len()
-    );
-    if deterministic {
-        assert_eq!(differing, 0, "{name}: splicing changes no frame");
-    }
-}
-
-#[test]
-fn ray_reconstruction_splices_and_draws_what_submitting_draws_on_vulkan() {
-    splices_and_draws_what_submitting_draws(Backends::VULKAN, "Vulkan");
-}
-
-#[test]
-fn ray_reconstruction_splices_and_draws_what_submitting_draws_on_d3d12() {
-    if !cfg!(windows) {
-        return;
-    }
-    splices_and_draws_what_submitting_draws(Backends::DX12, "D3D12");
-}
-
 fn moving_eye(frame: u32) -> Transform {
     let angle = 0.004 * frame as f32;
     let offset = Vec3::new(0.02 * frame as f32, 0.0, 0.0);
@@ -548,12 +476,12 @@ fn moving_eye(frame: u32) -> Transform {
 fn follows_a_moving_camera(backends: Backends, name: &str) {
     ackee_core::log::init();
     let _gpu = gpu();
-    let Some((instance, mut renderer)) = rr_renderer(backends, name) else {
+    let Some((_instance, mut renderer)) = rr_renderer(backends, name) else {
         return;
     };
     let (mut world, camera) = mirror_and_rough_floor(&mut renderer);
     const FRAMES: u32 = 40;
-    let mut run = |ray_reconstruction: bool| -> (ImageData, ImageData, f64) {
+    let mut run = |ray_reconstruction: bool| {
         renderer.set_post_settings(settings(ray_reconstruction));
         // Settled at the start, then moving.
         *world.get_mut::<Transform>(camera).unwrap() = moving_eye(0);
@@ -567,31 +495,22 @@ fn follows_a_moving_camera(backends: Backends, name: &str) {
         }
         assert_eq!(renderer.ray_reconstruction_active(), ray_reconstruction);
         let moved = moved.unwrap();
-        // The reference: a renderer of its own, still at the end of the move for long enough to
-        // converge.
-        let mut still =
-            pollster::block_on(Renderer::offscreen(&instance, None, OUTPUT.0, OUTPUT.1)).unwrap();
-        let (mut reference_world, reference_camera) = mirror_and_rough_floor(&mut still);
-        *reference_world
-            .get_mut::<Transform>(reference_camera)
-            .unwrap() = moving_eye(FRAMES);
-        still.set_post_settings(settings(ray_reconstruction));
+        // What the last frame of the move handed DLSS, while it is the last frame.
+        let guides = renderer.read_ray_reconstruction_guides().unwrap();
+        // The reference: still at the end of the move for long enough to converge.
         let reference = (0..64)
-            .map(|_| render(&mut still, &reference_world))
+            .map(|_| render(&mut renderer, &world))
             .last()
             .unwrap();
         let similarity = ssim(&moved, &reference);
-        (moved, reference, similarity)
+        (moved, reference, similarity, guides)
     };
-    let (sr_moved, _, sr_similarity) = run(false);
-    let (rr_moved, rr_reference, rr_similarity) = run(true);
-    // The last frame of the move handed NGX the reflections' own motion. The camera moved
+    let (sr_moved, _, sr_similarity, _) = run(false);
+    let (rr_moved, rr_reference, rr_similarity, guides) = run(true);
+    // The last frame of the move handed DLSS the reflections' own motion. The camera moved
     // that frame, so everything but the sky did; the sky's is zero, as NVIDIA's guide asks;
     // and it is the pre-pass's NDC motion, a fraction of the screen a frame, not pixels.
-    let guides = renderer
-        .read_ray_reconstruction_guides()
-        .unwrap()
-        .expect("a frame drew with Ray Reconstruction");
+    let guides = guides.expect("a frame drew with Ray Reconstruction");
     let (width, height) = renderer.render_size();
     let motion = |x: u32, y: u32| guides.specular_motion[(y * width + x) as usize];
     assert_eq!(motion(width / 2, 0), [0.0, 0.0], "{name}: the sky's");
@@ -647,83 +566,99 @@ fn ray_reconstruction_follows_a_moving_camera_on_d3d12() {
 /// with traced reflections under TAA, not with the setting off. When it is on, what it made
 /// stays, and turning it off goes back to Super Resolution with the engine's denoiser. What the
 /// machine can do is what `upscaler_available_ray_reconstruction` reads.
-#[test]
-fn nothing_is_made_until_a_frame_uses_it() {
+fn makes_nothing_until_a_frame_uses_it(backends: Backends, name: &str) {
     let _gpu = gpu();
-    // Both backends, as every renderer test that takes one (Phase 28a).
-    for (backends, name) in [(Backends::VULKAN, "Vulkan"), (Backends::DX12, "Dx12")] {
-        let Some((_instance, mut renderer)) = rr_renderer(backends, name) else {
-            continue;
-        };
-        assert!(
-            renderer.caps().ray_reconstruction && renderer.caps().dlss,
-            "{name}"
-        );
-        let (world, _) = mirror_and_rough_floor(&mut renderer);
-        let frames = |renderer: &mut Renderer, settings: PostSettings| {
-            renderer.set_post_settings(settings);
-            for _ in 0..3 {
-                render(renderer, &world);
-            }
-        };
-        frames(
-            &mut renderer,
-            PostSettings {
-                anti_aliasing: AntiAliasing::Taa,
-                ..settings(true)
-            },
-        );
-        frames(
-            &mut renderer,
-            PostSettings {
-                reflections: None,
-                ..settings(true)
-            },
-        );
-        frames(&mut renderer, settings(false));
-        assert!(!renderer.ray_reconstruction_active());
-        assert!(
-            !renderer.ray_reconstruction_resources(),
-            "a renderer that never drew with Ray Reconstruction made some of it"
-        );
-        assert!(renderer.read_ray_reconstruction_guides().unwrap().is_none());
+    let Some((_instance, mut renderer)) = rr_renderer(backends, name) else {
+        return;
+    };
+    assert!(
+        renderer.caps().ray_reconstruction && renderer.caps().dlss,
+        "{name}"
+    );
+    let (world, _) = mirror_and_rough_floor(&mut renderer);
+    let frames = |renderer: &mut Renderer, settings: PostSettings| {
+        renderer.set_post_settings(settings);
+        for _ in 0..3 {
+            render(renderer, &world);
+        }
+    };
+    frames(
+        &mut renderer,
+        PostSettings {
+            anti_aliasing: AntiAliasing::Taa,
+            ..settings(true)
+        },
+    );
+    frames(
+        &mut renderer,
+        PostSettings {
+            reflections: None,
+            ..settings(true)
+        },
+    );
+    frames(&mut renderer, settings(false));
+    assert!(!renderer.ray_reconstruction_active());
+    assert!(
+        !renderer.ray_reconstruction_resources(),
+        "a renderer that never drew with Ray Reconstruction made some of it"
+    );
+    assert!(renderer.read_ray_reconstruction_guides().unwrap().is_none());
 
-        frames(&mut renderer, settings(true));
-        assert!(renderer.ray_reconstruction_active());
-        assert!(renderer.ray_reconstruction_resources());
-        frames(&mut renderer, settings(false));
-        assert!(!renderer.ray_reconstruction_active());
-        assert_eq!(renderer.active_upscaler(), Some("dlss"));
+    frames(&mut renderer, settings(true));
+    assert!(renderer.ray_reconstruction_active());
+    assert!(renderer.ray_reconstruction_resources());
+    frames(&mut renderer, settings(false));
+    assert!(!renderer.ray_reconstruction_active());
+    assert_eq!(renderer.active_upscaler(), Some("dlss"));
 
-        // Ray tracing switched off takes it away, as the name reads.
-        renderer.set_ray_tracing(false).unwrap();
-        assert!(!renderer.ray_reconstruction_available());
-        frames(&mut renderer, settings(true));
-        assert!(!renderer.ray_reconstruction_active());
-        renderer.set_ray_tracing(true).unwrap();
-        // As does DLSS switched off.
-        renderer.set_dlss(false).unwrap();
-        assert!(!renderer.ray_reconstruction_available());
-        frames(&mut renderer, settings(true));
-        assert!(!renderer.ray_reconstruction_active());
-        renderer.set_dlss(true).unwrap();
-        assert!(renderer.ray_reconstruction_available());
+    // Ray tracing switched off takes it away, as the name reads.
+    renderer.set_ray_tracing(false).unwrap();
+    assert!(!renderer.ray_reconstruction_available());
+    frames(&mut renderer, settings(true));
+    assert!(!renderer.ray_reconstruction_active());
+    renderer.set_ray_tracing(true).unwrap();
+    // As does DLSS switched off.
+    renderer.set_dlss(false).unwrap();
+    assert!(!renderer.ray_reconstruction_available());
+    frames(&mut renderer, settings(true));
+    assert!(!renderer.ray_reconstruction_active());
+    renderer.set_dlss(true).unwrap();
+    assert!(renderer.ray_reconstruction_available());
+}
+
+// A test for each API: Streamline serves one a process.
+#[test]
+fn nothing_is_made_until_a_frame_uses_it_on_vulkan() {
+    makes_nothing_until_a_frame_uses_it(Backends::VULKAN, "Vulkan");
+}
+
+#[test]
+fn nothing_is_made_until_a_frame_uses_it_on_d3d12() {
+    if !cfg!(windows) {
+        return;
     }
+    makes_nothing_until_a_frame_uses_it(Backends::DX12, "Dx12");
 }
 
 // ----- Cost --------------------------------------------------------------------------------------
 
-/// The GPU time of the passes Ray Reconstruction changes, at 1920 x 1080 output, Quality: the
+/// The GPU time of the passes Ray Reconstruction changes, at three outputs, Quality: the
 /// trace, the engine's denoiser (inside the trace's pass), the pre-pass, the guides and the
 /// upscale, for Super Resolution and for Ray Reconstruction. A measurement rather than a check:
-/// `cargo test -p ackee_render --test ray_reconstruction -- --ignored --nocapture cost`.
+/// `cargo test --release -p ackee_render --test ray_reconstruction -- --ignored --nocapture cost`,
+/// with `WGPU_BACKEND=dx12` for D3D12 (NVIDIA Streamline runs for one of them in a process).
 #[test]
 #[ignore = "a measurement; run it on a quiet GPU with --ignored --nocapture"]
-fn ray_reconstruction_cost_at_1080p() {
+fn ray_reconstruction_cost() {
     let _gpu = gpu();
-    for (backends, name) in [(Backends::VULKAN, "Vulkan"), (Backends::DX12, "Dx12")] {
+    let (backends, name) = match std::env::var("WGPU_BACKEND").as_deref() {
+        Ok("dx12") => (Backends::DX12, "Dx12"),
+        _ => (Backends::VULKAN, "Vulkan"),
+    };
+    for (width, height) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
         let instance = Renderer::create_instance_on(backends);
-        let Ok(mut renderer) = pollster::block_on(Renderer::offscreen(&instance, None, 1920, 1080))
+        let Ok(mut renderer) =
+            pollster::block_on(Renderer::offscreen(&instance, None, width, height))
         else {
             eprintln!("no {name} adapter");
             continue;
@@ -771,7 +706,7 @@ fn ray_reconstruction_cost_at_1080p() {
                 "SR + denoiser"
             };
             eprintln!(
-                "{name} {label} at {:?} -> 1920x1080: {} = {:.3} ms",
+                "{name} {label} at {:?} -> {width}x{height}: {} = {:.3} ms",
                 renderer.render_size(),
                 passes
                     .iter()
@@ -789,54 +724,64 @@ fn ray_reconstruction_cost_at_1080p() {
 /// The guide buffers' debug view shows what Ray Reconstruction is handed, in quadrants: the
 /// diffuse albedo top left, the specular albedo top right, the reflection rays' hit distance
 /// bottom left, and black bottom right.
-#[test]
-fn the_guide_buffers_view_shows_the_guides_in_quadrants() {
+fn shows_the_guides_in_quadrants(backends: Backends, name: &str) {
     let _gpu = gpu();
-    // Both backends, as every renderer test that takes one (Phase 28a).
-    for (backends, name) in [(Backends::VULKAN, "Vulkan"), (Backends::DX12, "Dx12")] {
-        let Some((_instance, mut renderer)) = rr_renderer(backends, name) else {
-            continue;
-        };
-        let (world, _) = mirror_and_rough_floor(&mut renderer);
-        renderer.set_post_settings(settings(true));
-        renderer.set_debug_view(ackee_render::DebugView::GuideBuffers);
-        let image = (0..16)
-            .map(|_| render(&mut renderer, &world))
-            .last()
-            .unwrap();
-        assert!(renderer.ray_reconstruction_active());
-        save(&image, &format!("rr_guide_buffers_view_{name}.png"));
-        let (half_width, half_height) = (image.width / 2, image.height / 2);
-        // The mean and the brightest luma of a quadrant, a few pixels in from its edges.
-        let measure = |x0: u32, y0: u32| {
-            let (mut total, mut brightest) = (0.0, 0.0f64);
-            for y in y0 + 4..y0 + half_height - 4 {
-                for x in x0 + 4..x0 + half_width - 4 {
-                    let value = luma(&image, x, y);
-                    total += value;
-                    brightest = brightest.max(value);
-                }
+    let Some((_instance, mut renderer)) = rr_renderer(backends, name) else {
+        return;
+    };
+    let (world, _) = mirror_and_rough_floor(&mut renderer);
+    renderer.set_post_settings(settings(true));
+    renderer.set_debug_view(ackee_render::DebugView::GuideBuffers);
+    let image = (0..16)
+        .map(|_| render(&mut renderer, &world))
+        .last()
+        .unwrap();
+    assert!(renderer.ray_reconstruction_active());
+    save(&image, &format!("rr_guide_buffers_view_{name}.png"));
+    let (half_width, half_height) = (image.width / 2, image.height / 2);
+    // The mean and the brightest luma of a quadrant, a few pixels in from its edges.
+    let measure = |x0: u32, y0: u32| {
+        let (mut total, mut brightest) = (0.0, 0.0f64);
+        for y in y0 + 4..y0 + half_height - 4 {
+            for x in x0 + 4..x0 + half_width - 4 {
+                let value = luma(&image, x, y);
+                total += value;
+                brightest = brightest.max(value);
             }
-            (
-                total / f64::from((half_width - 8) * (half_height - 8)),
-                brightest,
-            )
-        };
-        let [diffuse, specular, hit, empty] = [
-            measure(0, 0),
-            measure(half_width, 0),
-            measure(0, half_height),
-            measure(half_width, half_height),
-        ];
-        eprintln!(
-            "quadrants (mean, brightest luma): diffuse {diffuse:.1?}, specular {specular:.1?}, \
-         hit distance {hit:.1?}, empty {empty:.1?}"
-        );
-        assert!(diffuse.0 > 3.0, "no diffuse albedo: {diffuse:?}");
-        assert!(specular.0 > 3.0, "no specular albedo: {specular:?}");
-        // Most of the floor reflects the sky, which is a miss and black; the sphere and the
-        // blocks in it are hits.
-        assert!(hit.1 > 20.0, "no hit distances: {hit:?}");
-        assert!(empty.1 < 3.0, "the empty quadrant is not black: {empty:?}");
+        }
+        (
+            total / f64::from((half_width - 8) * (half_height - 8)),
+            brightest,
+        )
+    };
+    let [diffuse, specular, hit, empty] = [
+        measure(0, 0),
+        measure(half_width, 0),
+        measure(0, half_height),
+        measure(half_width, half_height),
+    ];
+    eprintln!(
+        "quadrants (mean, brightest luma): diffuse {diffuse:.1?}, specular {specular:.1?}, \
+     hit distance {hit:.1?}, empty {empty:.1?}"
+    );
+    assert!(diffuse.0 > 3.0, "no diffuse albedo: {diffuse:?}");
+    assert!(specular.0 > 3.0, "no specular albedo: {specular:?}");
+    // Most of the floor reflects the sky, which is a miss and black; the sphere and the
+    // blocks in it are hits.
+    assert!(hit.1 > 20.0, "no hit distances: {hit:?}");
+    assert!(empty.1 < 3.0, "the empty quadrant is not black: {empty:?}");
+}
+
+// A test for each API: Streamline serves one a process.
+#[test]
+fn the_guide_buffers_view_shows_the_guides_in_quadrants_on_vulkan() {
+    shows_the_guides_in_quadrants(Backends::VULKAN, "Vulkan");
+}
+
+#[test]
+fn the_guide_buffers_view_shows_the_guides_in_quadrants_on_d3d12() {
+    if !cfg!(windows) {
+        return;
     }
+    shows_the_guides_in_quadrants(Backends::DX12, "Dx12");
 }

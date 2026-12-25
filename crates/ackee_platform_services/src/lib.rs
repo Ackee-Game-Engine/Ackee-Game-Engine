@@ -11,7 +11,7 @@
 //! - [`RecordingServices`]: keeps everything in memory and writes down every call, in order. Tests
 //!   and replays run on it, so what a run unlocked can be checked without a store.
 //! - [`steam::SteamServices`]: Valve's Steamworks, through `ackee_steam`, a shim loaded at run
-//!   time as `ackee_ngx` is for DLSS (ADR 0082). No part of Valve's SDK is in this repository or
+//!   time as NVIDIA Streamline is for DLSS (ADR 0082). No part of Valve's SDK is in this repository or
 //!   linked into the engine: the shim is built only where `STEAMWORKS_SDK` names the SDK, and a
 //!   game without the shim, without `steam_api64.dll`/`libsteam_api.so` beside it, or started
 //!   without Steam running, falls back to the null backend with the reason.

@@ -5,7 +5,7 @@
 //! method is composing (Japanese kana before they are converted, a Chinese pinyin syllable)
 //! never reached a game. The Xcode project's `main.m` (`ackee package --target ios`) writes a
 //! text view that adopts `UITextInput` and registers it here before the game starts
-//! ([`platform::ackee_ios_register_text_input`]). While a text field has the keyboard, the
+//! (`platform::ackee_ios_register_text_input`). While a text field has the keyboard, the
 //! view hands over committed text, the composition with its caret, and Backspace and Return,
 //! which [`IosText::drain`] gives [`Input`] as a desktop IME's arrive: committed text as
 //! typed text, the composition as [`Composition`], the two keys as key presses.

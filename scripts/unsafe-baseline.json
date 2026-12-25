@@ -11,7 +11,6 @@
     "crates/ackee_editor_core": 15,
     "crates/ackee_engine": 8,
     "crates/ackee_import": 6,
-    "crates/ackee_ngx": 3,
     "crates/ackee_platform_services": 136,
     "crates/ackee_reflect": 28,
     "crates/ackee_render": 194,
@@ -48,7 +47,7 @@
     "crates/ackee_script_host/test_modules/probe_abi_1_48": 2,
     "crates/ackee_script_host/test_modules/probe_abi_1_49": 2,
     "crates/ackee_steam": 3,
-    "crates/ackee_upscale": 93,
+    "crates/ackee_upscale": 25,
     "sdk/rust/ackee": 477,
     "sdk/rust/ackee_macros": 1
   }

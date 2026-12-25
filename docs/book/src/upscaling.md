@@ -82,8 +82,10 @@ for an options menu:
 | `upscaler_quality` | 0 Native, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance |
 | `sharpness` | 0 to 1 |
 | `ray_reconstruction` | 0 or 1, on by default ([below](#ray-reconstruction)) |
-| `dlss_model` | 0 Auto (NVIDIA's default for each mode, the default), 1 Transformer, 2 CNN ([below](#the-dlss-model-transformer-or-cnn)) |
-| `frame_generation` | 0 or 1 ([below](#frame-generation)) |
+| `dlss_model` | 0 Auto (NVIDIA's choice for the mode and the card, the default), 1 Transformer, 2 CNN, 3 Transformer 2 ([below](#the-dlss-model)) |
+| `frame_generation` | 0 off, 1 one generated frame between every two (2X); with DLSS on a card that can, 3 to 6 for 3X to 6X and 7 for dynamic ([below](#frame-generation)) |
+| `frame_generation_target` | The rate the dynamic mode aims at, 24 to 1000 frames a second; 0, the default, is the display's |
+| `frame_generation_paused` | 1 while the game shows a menu over the whole screen; the engine does the same itself while the game is paused or loading |
 | `dynamic_resolution` | 0 or 1, off by default ([below](#dynamic-resolution)) |
 | `dynamic_resolution_budget` | The GPU time a frame may take, in milliseconds: 1 to 1000, 16.6 by default |
 | `dynamic_resolution_min` | The lowest render scale it goes to, 0.25 to 2, 0.5 by default; set above the maximum, it moves the maximum up with it |
@@ -92,11 +94,13 @@ for an options menu:
 | `upscaler_available_fsr` | Read-only: always 1 |
 | `upscaler_available_dlss` | Read-only: 1 where DLSS runs as itself here, 0 where asking for it gives FSR |
 | `upscaler_available_ray_reconstruction` | Read-only: 1 where Ray Reconstruction can run |
-| `dlss_model_active` | Read-only: the model DLSS Super Resolution runs, 1 Transformer or 2 CNN; 0 while DLSS does not draw. A CNN request that reads 1 was not taken |
+| `dlss_model_active` | Read-only: the model DLSS Super Resolution runs, by the same numbers; 0 while DLSS does not draw. Another than was asked for means that NVIDIA's library did not take it |
 | `ray_reconstruction_model_active` | Read-only: 1 (Transformer) while Ray Reconstruction draws, 0 otherwise |
 | `frame_generation_available` | Read-only: 1 in a window on the Full tier |
+| `frame_generation_max` | Read-only: the most frames this machine shows for each rendered one, 2 to 6; 0 where it generates none. More than that is given as that |
+| `frame_generation_multiplier` | Read-only: how many it showed for the last one, 1 while none are generated |
 | `dynamic_resolution_scale` | Read-only: the render scale in use, which is the fixed one wherever dynamic resolution does not run |
-| `frame_rate_limit` | Rendered frames a second (0 for none). With frame generation on, twice as many are presented; see [V-Sync and the frame rate limit](gameplay-api.md#v-sync-and-the-frame-rate-limit) |
+| `frame_rate_limit` | Rendered frames a second (0 for none). With frame generation on, two to six times as many are presented; see [V-Sync and the frame rate limit](gameplay-api.md#v-sync-and-the-frame-rate-limit) |
 
 Asking for DLSS where it cannot run is not an error: `set_graphics("anti_aliasing", 4.0)`
 returns `true` and the frame draws with FSR. The `upscaler_available_*` names are there so a
@@ -194,51 +198,46 @@ Three debug views in the viewport's shading menu show what an upscaler is given:
 DLSS is optional, and nothing in Ackee needs it: without it, `Dlss` draws with FSR. It runs on
 **NVIDIA RTX GPUs under D3D12 or Vulkan, on 64-bit Windows**, and only in the windowed player.
 
-NVIDIA's libraries are not in the repository and are not downloaded by the build. You need
-[NVIDIA's DLSS SDK](https://github.com/NVIDIA/DLSS) on disk (with its Git LFS files pulled),
-and three steps.
+Ackee uses it through [NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline), which carries
+DLSS and [Reflex](low-latency.md) together. Its files are not in the repository and are not
+downloaded by the build. You need a release of the Streamline SDK on disk
+(`streamline-sdk-v*.zip`, from [its releases](https://github.com/NVIDIA-RTX/Streamline/releases),
+unpacked; a git checkout has no libraries in it) and two steps. Ackee is built against
+**2.14.16**, which brings DLSS 310.9.16, the DLSS 4.5 models among them.
 
 **`ackee doctor` finds what you already have.** It says whether DLSS is set up, and when it is not
-it looks for the SDK on your computer, whether or not `DLSS_SDK` is set, and prints steps 1 and 2
-below as one command with your folders filled in:
+it looks for the SDK on your computer, whether or not `STREAMLINE_SDK` is set, and prints step 1
+with your folders filled in:
 
 ```
-warning  NVIDIA DLSS        NVIDIA's DLSS SDK is at D:\sdks\dlss, not set up for Ackee yet: games upscale with FSR, which every GPU runs
-                            fix: in PowerShell, in the engine's checkout: $env:DLSS_SDK = 'D:\sdks\dlss'; cargo build -p ackee_ngx; pwsh scripts/fetch-dlss.ps1 -Destination 'D:\ackee\target\debug'
+warning  NVIDIA DLSS        NVIDIA's Streamline SDK is at D:\sdks\streamline, not set up for Ackee yet: games upscale with FSR, which every GPU runs
+                            fix: in PowerShell, in the engine's checkout: pwsh scripts/fetch-dlss.ps1 -Sdk 'D:\sdks\streamline' -Destination 'D:\ackee\target\debug'
 ```
 
-It looks in folders with "dlss" in their name: beside and above the engine, in your Downloads,
-Documents, Desktop and home folders, in Program Files and at the top of each fixed drive, and one
-level inside folders there that are named for SDKs or code (`sdks`, `dev`, `repos` and the like).
-Anywhere else, set `DLSS_SDK`. The editor's Upscaling card says the same under *This machine*. Only
-these tools look: a game never searches a player's computer, and DLSS is still loaded only from
-beside the executable or `ACKEE_DLSS_DIR`, never from a folder the search found.
+It looks in folders with "streamline" or "dlss" in their name: beside and above the engine, in your
+Downloads, Documents, Desktop and home folders, in Program Files and at the top of each fixed
+drive, and one level inside folders there that are named for SDKs or code (`sdks`, `dev`, `repos`
+and the like). Anywhere else, set `STREAMLINE_SDK`. The editor's Upscaling card says the same under
+*This machine*. Only these tools look: a game never searches a player's computer, and DLSS is still
+loaded only from beside the executable or `ACKEE_DLSS_DIR`, never from a folder the search found.
 
-**1. Build the shim.** `ackee_ngx.dll` is Ackee's small C++ layer over NVIDIA's NGX. Point
-`DLSS_SDK` at the SDK and build it; without `DLSS_SDK` the crate builds a stub that reports no
-DLSS, which is what CI and every machine without the SDK get.
+**1. Copy NVIDIA's files beside the player.**
 
 ```powershell
-$env:DLSS_SDK = 'D:\sdks\DLSS'
-cargo build -p ackee_ngx --release
+pwsh scripts/fetch-dlss.ps1 -Sdk D:\sdks\streamline -Destination target/release
 ```
 
-**2. Copy NVIDIA's libraries beside it.**
-
-```powershell
-pwsh scripts/fetch-dlss.ps1 -Destination target/release
-```
-
-This copies the production libraries — never the SDK's `dev` builds, which draw a watermark —
-the SDK's licence as `DLSS-LICENSE.txt`, and the notices as `DLSS-NOTICES.txt`:
+This copies the production libraries — never the SDK's `development` builds, which draw a
+watermark — with their licences and notices:
 
 | File | What it is | |
 |---|---|---|
-| `ackee_ngx.dll` | Ackee's shim, from step 1 | Required |
-| `nvngx_dlss.dll` | Super Resolution and DLAA | Required |
-| `nvngx_dlssd.dll` | Ray Reconstruction | Copied when the SDK has it |
-| `nvngx_dlssg.dll` | Frame Generation | Copied when the SDK has it |
-| `DLSS-LICENSE.txt` | The SDK's licence | Always |
+| `sl.interposer.dll`, `sl.common.dll` | Streamline itself | Required |
+| `sl.dlss.dll`, `nvngx_dlss.dll` | Super Resolution and DLAA | Required |
+| `sl.dlss_d.dll`, `nvngx_dlssd.dll` | Ray Reconstruction | Both or neither |
+| `sl.dlss_g.dll`, `nvngx_dlssg.dll` | Frame Generation, which needs Reflex too | Both or neither |
+| `sl.reflex.dll`, `sl.pcl.dll`, `NvLowLatencyVk.dll` | Reflex and its latency markers | Together |
+| `STREAMLINE-LICENSE.txt`, `DLSS-LICENSE.txt`, `REFLEX-LICENSE.txt` | The licences of each | Always |
 | `DLSS-NOTICES.txt` | NVIDIA's notices and the licences of the third-party code inside `nvngx_dlss.dll` | Always |
 
 `nvngx_dlss.dll` has third-party code built into it (curl, stb, a bitmap font, parts of
@@ -248,8 +247,8 @@ game's public documentation. They exist only in the guide's PDF, so the script e
 9.5 and 9.6 from the SDK on your machine with poppler's `pdftotext`, which Git for Windows ships
 in `mingw64\bin` (pass `-Pdftotext <path>` to use another).
 
-**3. Give your game its own project id.** NVIDIA's driver keeps its per-application DLSS
-settings under an id the game gives it when NGX starts (the guide's section 5.2.1), so each game
+**2. Give your game its own project id.** NVIDIA's driver keeps its per-application DLSS
+settings under an id the game gives it when DLSS starts (the guide's section 5.2.1), so each game
 has its own, in `ackee.toml`:
 
 ```toml
@@ -261,121 +260,119 @@ dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"
 
 `ackee new` writes a fresh one; for an older project, `ackee package` prints one to paste in when
 it packages DLSS for a project without one. It must be 8-4-4-4-12 hexadecimal digits. Keep it for
-the game's life, and don't copy it between projects: a game without one uses the id Ackee was
-built with, which every such game shares, so to the driver they are all one application.
+the game's life, and don't copy it between projects: a game without one uses Ackee's own, which
+every such game shares, so to the driver they are all one application.
 
-The player looks for the shim in `ACKEE_DLSS_DIR`, then beside itself. Its first log line says
-whether it found DLSS (`dlss=true` beside the adapter and the tier), and when it did not, the
-next says why:
+**When it starts.** Streamline has to be there before the graphics device is, so the player decides
+once, as it starts: an NVIDIA GPU, the files in `ACKEE_DLSS_DIR` or beside the player, and NVIDIA's
+two signatures on them. So files added while a game runs are found at its next start, and
+`r.streamline` (`ACKEE_STREAMLINE=off`), which does without Streamline altogether, is read then
+too; an options screen that offers it should say that it takes a restart. Which upscaler, model and
+multiplier run can change at any time. The log says what was found:
 
 ```
-INFO ackee_render::renderer: DLSS is off; asking for it draws with the portable FSR
-  reason="..."
+INFO ackee_streamline::session: NVIDIA Streamline started api=Vulkan directory=... features=[SuperResolution, ...]
 ```
 
-`DLSS draws the frames` in the log is DLSS starting when a scene first asks for it; `DLSS
-could not start; drawing with the portable FSR` is the driver or NVIDIA's library turning it
-down, and the reason says which.
+or `NVIDIA Streamline is not used`, with the reason, and then `DLSS is off; asking for it draws with
+the portable FSR`. `DLSS draws the frames` is DLSS starting when a scene first asks for it.
 
-**How DLSS's work reaches the GPU.** NVIDIA's evaluations — Super Resolution, Ray
-Reconstruction and Frame Generation — are recorded into a command buffer of their own and put
-into the frame between the renderer's own, so a DLSS frame goes to the GPU in one submission
-like any other. On D3D12 that needs the shim built from this version of Ackee (interface 6,
-which records into the engine's D3D12 command list): an older `ackee_ngx.dll` still works, but
-submits the frame up to the upscaler first and DLSS's work after it, which is how every DLSS frame
-went before. `ACKEE_DLSS_SPLICE=off` takes that older path on both backends, as an escape hatch;
-the frames are the same either way, byte for byte.
+**What it costs to have it there.** Finding out what the GPU can do takes NVIDIA's libraries about
+three seconds as the game starts. After that a frame costs nothing more on Direct3D 12, and about
+0.4 ms more on Vulkan whether or not a feature runs
+([`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md),
+*NVIDIA Streamline*). A game that wants neither DLSS nor Reflex's part in it can leave it out with
+`r.streamline = "off"` under `[cvars]` in `ackee.toml`; Reflex then goes through the driver.
+
+**What it does on a player's machine.** The engine never asks Streamline to update itself. NVIDIA's
+display driver has an updater of its own (`nvngx_update.exe`) that it starts when any program starts
+DLSS, and the NVIDIA app can replace the DLSS version and model a game runs; neither is the game's
+to stop.
 
 `ACKEE_DLSS=off` runs a session as though the machine had no DLSS, and `ACKEE_DLSS=on` lets a
 process other than the windowed player ask for it (a test, say).
 
-**Packaging.** `ackee package` copies the shim, NVIDIA's libraries, `DLSS-LICENSE.txt` and
-`DLSS-NOTICES.txt` into a Windows game when the shim and `nvngx_dlss.dll` are both beside the
-`ackee` you package with, and names what it carried:
+**Packaging.** `ackee package` copies NVIDIA's files, their licences and `DLSS-NOTICES.txt` into a
+Windows game when Streamline and Super Resolution's files are beside the `ackee` you package with,
+and says which features it carried:
 
 ```
 run it:  dist/my_game/my_game.exe
-  with DLSS (ackee_ngx.dll, nvngx_dlss.dll, nvngx_dlssd.dll (Ray Reconstruction), nvngx_dlssg.dll (Frame Generation), DLSS-LICENSE.txt, DLSS-NOTICES.txt)
+  with DLSS (Super Resolution, Ray Reconstruction, Frame Generation, Reflex; STREAMLINE-LICENSE.txt, DLSS-LICENSE.txt, REFLEX-LICENSE.txt, DLSS-NOTICES.txt)
 ```
 
-It writes the project's `dlss_project_id` into the game's `game.toml`, and adds a note when the
-project has none or when `DLSS-NOTICES.txt` is missing (an older run of the script).
+It writes the project's `dlss_project_id` into the game's `game.toml`, adds a note when the project
+has none or when `DLSS-NOTICES.txt` is missing, and refuses one of NVIDIA's development builds.
 
-Without them the game is packaged without them and upscales with FSR. Two things to know before
+Without the files the game is packaged without them and upscales with FSR. Know this before
 shipping one that carries them:
 
-- **The Visual C++ Redistributable.** The shim needs Microsoft's C++ runtime (`msvcp140.dll`),
-  which a Rust game alone does not. On a machine without it DLSS does not load and the game
-  falls back to FSR. Ship the redistributable with your installer, or say it is needed.
-- **NVIDIA's licence.** The libraries are distributed under the "NVIDIA RTX SDKs LICENSE" in
-  the SDK, which lets them ship as part of an application of your own on terms at least as
+- **The Visual C++ Redistributable.** Streamline's libraries need Microsoft's C++ runtime
+  (`msvcp140.dll`), which a Rust game alone does not. On a machine without it DLSS does not load
+  and the game falls back to FSR. Ship the redistributable with your installer, or say it is needed.
+- **NVIDIA's licences.** Streamline is MIT-licensed. The DLSS libraries come under the "NVIDIA RTX
+  SDKs LICENSE", which lets them ship as part of an application of your own on terms at least as
   protective as NVIDIA's, and asks you to notify NVIDIA before an application that uses DLSS is
-  released commercially. Read `DLSS-LICENSE.txt` before you ship. `ackee_ngx.dll` contains
-  NVIDIA code as well as Ackee's (it is linked with the SDK's loader library), so it is covered
-  by the same terms.
+  released commercially. Read `DLSS-LICENSE.txt` and `REFLEX-LICENSE.txt` before you ship.
 - **The notices.** `DLSS-NOTICES.txt` travels in the game's folder; put its text in the game's
   public documentation too (its credits, manual or website), which is where the programming
   guide asks for it.
-- **NVIDIA's trademarks.** Name it "NVIDIA DLSS" where players choose it, as the editor and
-  Breachline do, and credit the trademarks somewhere they can read them ("NVIDIA, DLSS and RTX
-  are trademarks of NVIDIA Corporation"; Breachline's Game options tab has the line). Check
-  NVIDIA's own branding guidelines for the version you ship; they change.
+- **NVIDIA's trademarks.** Name the settings as NVIDIA does where players choose them: "DLSS Super
+  Resolution" (Quality, Balanced, Performance, Ultra Performance, DLAA), "DLSS Frame Generation"
+  (Off, 2X to 6X, Dynamic), "DLSS Ray Reconstruction" and "NVIDIA Reflex Low Latency" (Off, On, On +
+  Boost). Show them only where the machine runs them. Credit the trademarks where players can read
+  them ("NVIDIA, DLSS and RTX are trademarks of NVIDIA Corporation"; Breachline's Game options tab
+  has the line), and check NVIDIA's own guidelines for the version you ship: the SDK has them (`RTX
+  UI Developer Guidelines.pdf`), and the marks need NVIDIA's approval before a game ships them.
 
 FSR needs none of this: the FidelityFX code is MIT-licensed, ported into Ackee's shaders, and its
 notice travels in them and in every package's `THIRD-PARTY-NOTICES.txt`.
 
-## The DLSS model: Transformer or CNN
+## The DLSS model
 
-NVIDIA ships two generations of network for DLSS Super Resolution, and a game can offer the
-choice as **DLSS model: Transformer / CNN** (`dlss_model`). The **Transformer** model keeps
-fine detail sharper and holds still edges steadier in motion, with less ghosting; the **CNN**
-model is the one DLSS used before it, softer and more prone to shimmer, and cheaper to run —
-by the most on RTX 20 and 30 series cards, where NVIDIA's own timings put the Transformer
-model's K at about two and a half times the CNN's cost, and M and L at five to seven times.
-**Auto** (0, the default) is NVIDIA's own choice for each quality mode, which a newer DLSS
-library can change.
+NVIDIA ships three networks for DLSS Super Resolution, and a game can offer the choice as **DLSS
+model** (`dlss_model`):
 
-| `dlss_model` | DLAA | Quality | Balanced | Performance | Ultra Performance |
-|---|---|---|---|---|---|
-| 0 Auto | NGX's default (K today) | NGX's default (K) | NGX's default (K) | NGX's default (M) | NGX's default (L) |
-| 1 Transformer | K | K | K | M | L |
-| 2 CNN | F | E | E | E | F |
+- **Transformer 2** (3), DLSS 4.5's second generation: the sharpest and steadiest, and the dearest.
+- **Transformer** (1), DLSS 4's: sharper and with less ghosting than the CNN.
+- **CNN** (2), the one before it, which NVIDIA has deprecated: softer, and the cheapest.
 
-The letters are NGX's *render presets*, which is how an application picks a network. In the
-DLSS SDK Ackee builds against, K is the Transformer model and NGX's default for DLAA, Quality
-and Balanced; M and L are the second-generation Transformer, NGX's defaults for Performance and
-Ultra Performance; E and F are the CNN model, which NVIDIA has marked deprecated but still
-ships, F being the one meant for DLAA and Ultra Performance. So the Transformer choice runs
-exactly what Auto runs today, and holds it if NVIDIA changes its defaults.
+**Auto** (0, the default) follows NVIDIA's guidance by the quality mode and the card. The second
+generation runs at its best on RTX 40 series cards and newer; on the older ones NVIDIA's own
+timings have it at twice the first's cost or more, so there Auto keeps the first in every mode.
 
-Changing the model makes NVIDIA's DLSS feature again, as a new quality mode does: the next
-frame takes longer (30 to 45 ms in the renderer on the RTX 4070, and about 70 ms the first
-time CNN is chosen at a size and mode, for the check below) and starts DLSS's history over.
+| `dlss_model` | DLAA, Quality, Balanced | Performance | Ultra Performance |
+|---|---|---|---|
+| 0 Auto, RTX 40 and newer | Transformer (K) | Transformer 2 (M) | Transformer 2 (L) |
+| 0 Auto, RTX 20 and 30 | Transformer (K) | Transformer (K) | Transformer (K) |
+| 1 Transformer | K | K | K |
+| 2 CNN | E; F for DLAA | E | F |
+| 3 Transformer 2 | M | M | L |
 
-**Whether the CNN model runs.** NGX takes the preset as a hint, and has no way to be asked
-which it used. A DLSS library without the CNN model ignores E and F, and so does a driver-side
-override: the NVIDIA app's *DLSS Override — Model Presets* replaces whatever a game asks for
-(its log says `Using DRS Overridden Preset K`). Ackee tells them apart by the video memory NGX
-reports. A preset NGX ignores falls back to its default, the same network in the same memory,
-and the CNN network is about two thirds the size of the default one; so the first time the CNN
-model is asked for at a size and mode, a feature with NGX's default preset is made and measured
-first, then the CNN one. What came of it is `dlss_model_active` — 2 where the CNN model runs, 1
-where the Transformer model runs instead — so a menu can say "CNN isn't available with this
-driver" rather than pretend. `ACKEE_NGX_LOG=1` writes NGX's verbose logs to
-`%TEMP%\ackee-ngx`, which name the preset each mode ended up with.
+The letters are NVIDIA's *render presets*, which is how an application picks a network. On the
+newer cards Auto asks for NVIDIA's default, which a newer DLSS library can change; a model asked
+for by name is held.
 
-**Ray Reconstruction is always the Transformer model.** The SDK has no CNN model for it (its
-presets D and E are both Transformer networks), so while it draws the choice applies to
-nothing; `ray_reconstruction_model_active` reads 1 then, and the choice takes effect again when
-Super Resolution draws.
+Changing the model makes the DLSS feature again, as a new quality mode does: the next frame takes
+longer and starts DLSS's history over.
 
-**What it costs.** NVIDIA's programming guide times the pass on its own at 4K Performance:
-the CNN model at 1.02 ms on an RTX 4070 Ti against 1.97 ms for K and 2.74 ms for M, and on an
-RTX 3060 2.08 ms against 5.05 ms and 11.10 ms. In the renderer on an RTX 4070 the Transformer
-model's pass is 0.63 ms at 1600×900 Quality and 3.5 ms at 3840×2160 Performance
-([`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md),
-"The DLSS model"). The CNN model could not be timed there: that machine has the NVIDIA app's
-override on, and runs the Transformer model whatever is asked.
+**Whether the model asked for runs.** DLSS takes the preset as a hint and has no way to be asked
+which it used. A library without that model falls back to its default, and so does an override in
+the driver: the NVIDIA app's *DLSS Override — Model Presets* replaces whatever a game asks for. The
+networks take different amounts of video memory, so the first time a model other than the mode's
+default is asked for at a size and mode, a frame runs the default and is measured, then the model.
+What came of it is `dlss_model_active`, so a menu can say that a model isn't available rather than
+pretend, and the log says when it was not taken.
+
+**Ray Reconstruction has models of its own**, all Transformers. It runs NVIDIA's default, DLSS
+4.5's, on every RTX card, as NVIDIA recommends; while it draws, `dlss_model` applies to nothing and
+`ray_reconstruction_model_active` reads 1.
+
+**What it costs.** NVIDIA's programming guide times the pass on its own at 4K Performance: on an RTX
+4070 Ti the CNN at 1.02 ms, K at 1.97 ms and M at 2.74 ms; on an RTX 3060 2.08 ms, 5.05 ms and
+11.10 ms. What the renderer measures on an RTX 4070 is in
+[`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md),
+*The DLSS models*.
 
 ## Ray Reconstruction
 
@@ -391,37 +388,65 @@ stays sharp where the denoiser softened it, and a moving camera settles faster. 
 dearer: about 2.7 ms at 1080p Quality, where Super Resolution and the engine's denoiser
 together are about 1 ms.
 
-It needs `nvngx_dlssd.dll` beside the shim. `ACKEE_RAY_RECONSTRUCTION=off` keeps DLSS with the
+It needs `sl.dlss_d.dll` and `nvngx_dlssd.dll` beside the player. `ACKEE_RAY_RECONSTRUCTION=off` keeps DLSS with the
 engine's own denoiser. Virtual geometry, terrain, foliage and hair give it a neutral grey albedo
 rather than their own, which it tolerates; everything else gives it the real one.
 
 ## Frame generation
 
-Frame generation presents a generated frame between every two the renderer draws, so a window
-shows about twice as many. It is set per project, and it is off by default:
+Frame generation shows generated frames between the ones the renderer draws, so a window shows two
+or more times as many. It is set per project, and it is off by default:
 
 ```toml
 [window]
-frame_generation = true
+frame_generation = "2x"   # "off", "2x" to "6x", or "dynamic"; true is "2x"
 ```
 
-or for one run, `ackee_player --frame-generation` (and `--no-frame-generation`). The editor's
-**Project Settings** has the switch; `ackee package` carries it into `game.toml`. From gameplay,
-`frame_generation` by name turns it on and off, and `frame_generation_available` says whether
-this window can.
+or for one run, `ackee_player --frame-generation-mode 2x` (`--frame-generation` is the same, and
+`--no-frame-generation` is off). The editor's **Project Settings** has the choice; `ackee package`
+carries it into `game.toml`. From gameplay, `frame_generation` by name sets it, and
+`frame_generation_available` and `frame_generation_max` say what this window can do.
 
-**Which generator.** DLSS Frame Generation where DLSS is drawing the frame, on an RTX 40 series
-GPU or later, with `nvngx_dlssg.dll` beside the shim and **hardware-accelerated GPU scheduling**
-turned on in Windows' graphics settings, which
-NVIDIA requires; the log says so when it is off. FSR 3's generator everywhere else on the Full tier, whatever the upscaler — it is
-ported into Ackee's shaders like the upscaler is.
+**Which generator.** **DLSS Frame Generation** where DLSS is drawing the frame, on an RTX 40 series
+GPU or later, with Frame Generation's and Reflex's files beside the player and
+**hardware-accelerated GPU scheduling** turned on in Windows' graphics settings, which NVIDIA
+requires; the log says so when it is off. FSR 3's generator everywhere else on the Full tier,
+whatever the upscaler — it is ported into Ackee's shaders like the upscaler is — and always 2X.
+
+**More than one frame (DLSS Multi Frame Generation).** `3x` to `6x` and `dynamic` need an RTX 50
+series card. On another, and with FSR 3, the most the machine does is what it gets, and the log
+says so. With V-Sync on, a multiplier that would make more frames than the display can show is
+brought down to what NVIDIA's guide allows for its refresh rate, because the extra frames would only
+queue. `dynamic` picks the multiplier as the game runs, to reach the display's rate or
+`frame_generation_target`. On Direct3D 12 that is NVIDIA's DLSS Dynamic Multi Frame Generation
+(driver 595.41 or newer; an older one gets the highest fixed multiplier). On Vulkan, where NVIDIA has
+none, it is the engine's own, so a menu there should not call it by NVIDIA's name.
+
+> **Not yet seen on hardware.** `3x` to `6x` and both dynamic modes are built and tested up to where
+> an RTX 50 card is needed, and nobody has run them on one yet. 2X runs on the RTX 4070 the engine
+> is developed on.
+
+**What DLSS Frame Generation brings with it.** NVIDIA's plugin owns the window's swapchain while it
+generates, so:
+
+- **Reflex is on**, whatever `low_latency` says: it does not run without. The setting is kept and
+  comes back when generation is turned off.
+- **V-Sync on Vulkan is off** meanwhile; Direct3D 12 keeps it.
+- **Only the window in front generates.** NVIDIA stops for a window without the keyboard focus.
+- **An scRGB (16-bit float) window** gets FSR 3's generator; SDR and HDR10 windows get NVIDIA's.
+- **Turning it on or off** makes the swapchain again, which can show as a flicker, so do it from an
+  options menu and not from the middle of play.
+
+**When it stops by itself.** Nothing is generated while the game is paused or loading, which NVIDIA
+asks for and which would only blur a still picture. Set `frame_generation_paused` while a menu of
+your own covers the screen. Motion blur is halved while frames are generated, because each frame is
+on screen for half the time.
 
 **What it does.** The HUD-less frame goes to the generator and the UI is laid over the result
 afterwards, so text is never smeared along the scene's motion. Every rendered frame is shown
 after the generated one before it, which is **one frame of latency** — every interpolating
-generator works that way. [NVIDIA Reflex](low-latency.md), on an NVIDIA GPU, runs with either
-generator but wins none of it back: what it shortens is a queue in front of the GPU, which a
-generating frame does not have.
+generator works that way. The rest of what a generating game waits for can be taken out, with
+[NVIDIA Reflex](low-latency.md#with-frame-generation) on.
 
 **What it helps, and what it doesn't.** It helps a frame that is limited by the GPU: the villa
 in a 3840×2160 window with DLAA goes from 65 to 100 frames a second presented, and with DLSS
@@ -495,7 +520,7 @@ copied into textures sized for the upper bound, with the frame in their corner, 
 see the same textures every frame and keep their history across a change: the first frame after
 a step down scores SSIM 0.9998 against the frame before it, where a history started over scores
 0.9955. While an upscaler is chosen the upper bound is at most 1, and while DLSS draws both
-bounds stay inside the range of render sizes NGX evaluates the quality mode at, so its feature is
+bounds stay inside the range of render sizes DLSS takes in the quality mode, so its feature is
 not made again.
 
 **What still starts over.** Under DLSS a scale of exactly 1 is DLAA, which is another NVIDIA
@@ -522,6 +547,26 @@ A windowed run with `--frames` ends by printing where the scale was left, the re
 sizes, how many times it changed, the budget and the last measurement, and whether the GPU's
 timestamps or the CPU's interval took it.
 
+## Streamline and your tools
+
+Streamline is an *interposer*: a library between the engine and the graphics API. While it is in the
+process, tools that sit in the same place see it:
+
+- **GPU captures.** Capture with `ACKEE_STREAMLINE=off` in RenderDoc or PIX: the process is then as
+  it is on a machine without NVIDIA's files, and DLSS's frames are drawn with FSR. To look at DLSS's
+  own work use NVIDIA Nsight Graphics, which knows its markers.
+- **Overlays** (Steam, Discord, frame counters) hook the swapchain, which is Streamline's while DLSS
+  generates frames, with presents of its own on other queues. NVIDIA asks overlays not to assume
+  one queue and one present a frame; one that does may count the frames rendered, or not show.
+  The engine's own overlay (F10) shows the frames rendered and the frames shown.
+- **The Direct3D 12 debug layer** sees Streamline's calls beside the engine's. To tell whose a
+  message is, run again with `ACKEE_STREAMLINE=off`.
+- **Crash reports.** The GPU's breadcrumbs name the engine's passes; NVIDIA's work has no markers of
+  the engine's, so a hang in it is one in the pass it was recorded in (`upscale`). A crash in
+  Streamline's own code is written by NVIDIA to `C:\ProgramData\NVIDIA\Streamline\`, in a folder
+  named after the game's executable, and not by Ackee.
+- **The editor never loads it**, so its viewport, thumbnails and captures are as they were.
+
 ## What parity covers
 
 `ackee parity` compares the portable FSR like everything else, byte for byte between C++ and
@@ -537,10 +582,11 @@ in parity because parity never sees a generated frame.
 ## Further reading
 
 - [ADR 0047](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0047-temporal-upscalers.md)
-  — why FSR is a port rather than AMD's libraries, why DLSS goes through a shim, and why only
-  the windowed player asks for it.
+  — why FSR is a port rather than AMD's libraries, and why only the windowed player asks for DLSS.
+- [ADR 0149](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0149-nvidia-streamline.md)
+  — why DLSS and Reflex go through NVIDIA Streamline, and what it does in the process.
 - [ADR 0048](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0048-frame-generation-and-presentation.md)
-  — why frame generation writes a texture rather than replacing the swapchain, and how the
+  — why FSR 3's frame generation writes a texture rather than replacing the swapchain, and how its
   frames are paced.
 - [ADR 0126](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md)
   — NVIDIA Reflex through the driver's own interfaces, and how it sits with frame generation.

@@ -24,8 +24,8 @@ steam_app_id = 480
 [Phones and tablets](mobile.md#purchases). An Epic Online Services backend is in the engine but a
 game cannot choose it yet ([Networking](networking.md#anti-cheat-and-eos)).
 
-**Steam** goes through `ackee_steam`, a small C shim loaded at run time, as DLSS goes through
-`ackee_ngx` ([ADR 0082](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0082-platform-services.md)).
+**Steam** goes through `ackee_steam`, a small C shim loaded at run time
+([ADR 0082](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0082-platform-services.md)).
 Nothing of Valve's is in the engine or its repository: the shim is built where `STEAMWORKS_SDK`
 names the Steamworks SDK (1.65 or later; `cargo build --release -p ackee_steam`), and Valve's
 `steam_api64.dll` (`libsteam_api.so`) goes beside the game from the SDK, under Valve's terms. A

@@ -1,25 +1,24 @@
-//! DLSS through `ackee_ngx` (Phase 22, milestone 22e).
+//! DLSS Super Resolution and DLAA through NVIDIA Streamline (Phases 22 and 117).
 //!
-//! - Without the shim, or on the wrong GPU, DLSS says it is unavailable and why (always runs).
-//! - With the shim built against the DLSS SDK and `nvngx_dlss.dll` beside it, on an NVIDIA GPU:
-//!   a synthetic jittered scene -- a rotated checkerboard with a ringed disk moving across it --
-//!   upscaled from 1280×720 to 1920×1080 over 32 frames comes out finite, not black, and closer
-//!   to a 4×4-supersampled ground truth than a bilinear stretch by SSIM; the same holds for DLAA
-//!   at 1920×1080. This runs on D3D12, then on Vulkan with the instance and device made through
-//!   `ackee_upscale::dlss`.
+//! - On the wrong GPU, or on a device Streamline does not serve, DLSS says it is unavailable and
+//!   why (always runs).
+//! - With Streamline's files beside the test, on an NVIDIA RTX GPU: a synthetic jittered scene --
+//!   a rotated checkerboard with a ringed disk moving across it -- upscaled from 1280×720 to
+//!   1920×1080 over 32 frames comes out finite, not black, and closer to a 4×4-supersampled
+//!   ground truth than a bilinear stretch by SSIM; the same holds for DLAA at 1920×1080. This
+//!   runs on D3D12 and on Vulkan, each made through `ackee_upscale::dlss::streamline`.
 //!
-//! The GPU tests skip (pass with a message) when the machine cannot run DLSS -- not Windows, no
-//! NVIDIA adapter, or no shim built with the SDK -- unless `ACKEE_REQUIRE_DLSS=1`. When
-//! `DLSS_SDK` is set and `nvngx_dlss.dll` is missing beside the shim, it is copied there from
-//! the SDK's `lib/Windows_x86_64/rel` (inside `target/`, never the repository).
+//! The GPU tests skip (pass with a message) when the machine cannot run DLSS, unless
+//! `ACKEE_REQUIRE_DLSS=1`. `scripts/fetch-dlss.ps1` puts NVIDIA's files in `target/<profile>`,
+//! where they are found, and `ACKEE_DLSS_DIR` names another folder.
 //!
 //! The conventions are checked too: handing DLSS the jitter with either axis flipped, or the
 //! motion reversed, scores worse than the conversion `dlss.rs` documents.
-//!
-//! 28e: DLSS spliced into the caller's commands ([`Upscaler::record_into`], NGX's evaluation in
-//! an encoder of its own between the frame's) draws byte for byte what the older submitting
-//! path draws (`ACKEE_DLSS_SPLICE=off`), and submits nothing of the frame early.
 //! `ACKEE_DLSS_SIGN_SWEEP=1` adds both jitter axes flipped and no motion at all to the printout.
+//!
+//! DLSS spliced into the caller's commands ([`Upscaler::record_into`], its evaluation in an
+//! encoder of its own between the frame's) draws byte for byte what submitting it after the
+//! frame so far draws ([`Upscaler::record`]), and submits nothing of the frame early.
 
 use std::sync::Mutex;
 
@@ -29,7 +28,7 @@ use ackee_upscale::{
     CommandSequence, Quality, UpscaleError, UpscaleInputs, Upscaler, jitter_phases,
 };
 
-/// NGX is process-wide state; the GPU tests take turns.
+/// Streamline is process-wide state; the GPU tests take turns.
 static GPU: Mutex<()> = Mutex::new(());
 
 fn required() -> bool {
@@ -55,83 +54,99 @@ fn fake_adapter(vendor: u32, backend: wgpu::Backend) -> wgpu::AdapterInfo {
 
 #[test]
 fn dlss_says_why_it_is_unavailable() {
-    let amd = dlss::probe(&fake_adapter(0x1002, wgpu::Backend::Dx12));
+    let amd = dlss::probe_adapter(&fake_adapter(0x1002, wgpu::Backend::Dx12));
     match amd {
         Err(UpscaleError::Unavailable(why)) => assert!(why.contains("NVIDIA"), "{why}"),
         other => panic!("an AMD adapter should be unavailable, got {other:?}"),
     }
-    let gl = dlss::probe(&fake_adapter(dlss::NVIDIA_VENDOR, wgpu::Backend::Gl));
+    let gl = dlss::probe_adapter(&fake_adapter(dlss::NVIDIA_VENDOR, wgpu::Backend::Gl));
     match gl {
         Err(UpscaleError::Unavailable(why)) => assert!(why.contains("D3D12"), "{why}"),
         other => panic!("a GL adapter should be unavailable, got {other:?}"),
     }
 
-    // A device on whatever adapter there is, and a shim directory with nothing in it.
+    // A device wgpu made on its own, on whatever adapter there is.
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
         eprintln!("no adapter: only the probe was checked");
         return;
     };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
+    let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&Default::default()))
     else {
         eprintln!("no device: only the probe was checked");
         return;
     };
-    let empty = std::env::temp_dir().join(format!("ackee-dlss-empty-{}", std::process::id()));
-    std::fs::create_dir_all(&empty).unwrap();
-    let result = Dlss::new_with_shim_dir(&device, &queue, &empty);
-    let _ = std::fs::remove_dir_all(&empty);
-    match result {
+    match Dlss::new(&device) {
         Err(UpscaleError::Unavailable(why)) => {
             eprintln!("as expected: {why}");
             assert!(
-                why.contains("ackee_ngx.dll") || why.contains("Windows"),
-                "the reason should name the missing shim: {why}"
+                why.contains("Streamline") || why.contains("Windows"),
+                "the reason should name what is missing: {why}"
             );
         }
         Err(other) => panic!("expected Unavailable, got {other:?}"),
-        Ok(_) => panic!("DLSS loaded a shim from an empty directory"),
+        Ok(_) => panic!("DLSS runs on a device Streamline does not serve"),
     }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Devices.
 
+/// A device of `backends` that Streamline serves.
+#[cfg(windows)]
+fn served_gpu(backends: wgpu::Backends) -> Option<Gpu> {
+    use ackee_streamline::Feature;
+    use ackee_upscale::dlss::streamline;
+    let instance = match streamline::create_instance(
+        &wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        },
+        &[Feature::SuperResolution],
+    ) {
+        Ok(instance) => instance,
+        Err(why) => return skip(why),
+    };
+    let Some(adapter) = nvidia_adapter(&instance, backends) else {
+        return skip("no NVIDIA adapter through Streamline");
+    };
+    if let Err(why) = streamline::supported(&adapter, Feature::SuperResolution) {
+        return skip(why);
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor()))
+        .expect("a device through Streamline");
+    let session = streamline::adopt(&device);
+    assert!(session.is_some(), "Streamline takes the device");
+    Some(Gpu {
+        _streamline: session,
+        device,
+        queue,
+        info: adapter.get_info(),
+    })
+}
+
+#[cfg(not(windows))]
+fn served_gpu(_: wgpu::Backends) -> Option<Gpu> {
+    skip("Streamline is for Windows only")
+}
+
 struct Gpu {
+    /// Streamline stops before the device goes.
+    #[cfg(windows)]
+    _streamline: Option<dlss::streamline::Session>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     info: wgpu::AdapterInfo,
 }
 
-/// Makes sure the shim loads and `nvngx_dlss.dll` is beside it, copying it from `DLSS_SDK`.
-fn shim_ready() -> Result<(), String> {
-    if !cfg!(windows) {
-        return Err("DLSS is Windows-only".into());
-    }
-    let shim = dlss::library().map_err(|error| error.to_string())?;
-    let dir = shim.parent().expect("the shim is in a directory");
-    let dll = dir.join("nvngx_dlss.dll");
-    if !dll.is_file() {
-        let sdk = std::env::var_os("DLSS_SDK").ok_or_else(|| {
-            format!(
-                "no nvngx_dlss.dll in {} and DLSS_SDK is not set",
-                dir.display()
-            )
-        })?;
-        let source = std::path::Path::new(&sdk).join("lib/Windows_x86_64/rel/nvngx_dlss.dll");
-        std::fs::copy(&source, &dll)
-            .map_err(|error| format!("copying {} failed: {error}", source.display()))?;
-        eprintln!("copied {} -> {}", source.display(), dll.display());
-    }
-    Ok(())
-}
-
+#[cfg(windows)]
 fn nvidia_adapter(instance: &wgpu::Instance, backends: wgpu::Backends) -> Option<wgpu::Adapter> {
     pollster::block_on(instance.enumerate_adapters(backends))
         .into_iter()
         .find(|adapter| adapter.get_info().vendor == dlss::NVIDIA_VENDOR)
 }
 
+#[cfg(windows)]
 fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
     wgpu::DeviceDescriptor {
         label: Some("dlss test"),
@@ -140,51 +155,11 @@ fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
 }
 
 fn d3d12_gpu() -> Option<Gpu> {
-    if let Err(why) = shim_ready() {
-        return skip(why);
-    }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let Some(adapter) = nvidia_adapter(&instance, wgpu::Backends::DX12) else {
-        return skip("no NVIDIA adapter on D3D12");
-    };
-    let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor()))
-        .expect("a D3D12 device on the NVIDIA adapter");
-    Some(Gpu {
-        device,
-        queue,
-        info: adapter.get_info(),
-    })
+    served_gpu(wgpu::Backends::DX12)
 }
 
 fn vulkan_gpu() -> Option<Gpu> {
-    if let Err(why) = shim_ready() {
-        return skip(why);
-    }
-    let instance = match dlss::create_vulkan_instance(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    }) {
-        Ok(instance) => instance,
-        Err(why) => return skip(why),
-    };
-    let Some(adapter) = nvidia_adapter(&instance, wgpu::Backends::VULKAN) else {
-        return skip("no NVIDIA adapter on Vulkan");
-    };
-    eprintln!(
-        "NGX asks for instance extensions {:?} and device extensions {:?}",
-        dlss::vulkan_instance_extensions(),
-        dlss::vulkan_device_extensions(&adapter)
-    );
-    let (device, queue) = dlss::request_vulkan_device(&adapter, &device_descriptor())
-        .expect("a Vulkan device with NGX's extensions");
-    Some(Gpu {
-        device,
-        queue,
-        info: adapter.get_info(),
-    })
+    served_gpu(wgpu::Backends::VULKAN)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -726,7 +701,7 @@ fn compare(gpu: &Gpu, quality: Quality, render: [u32; 2]) {
     let scene = Scene::new(&gpu.device);
     let truth = luma(&truth(gpu, &scene));
 
-    let mut dlss = Dlss::new(&gpu.device, &gpu.queue).unwrap_or_else(|error| {
+    let mut dlss = Dlss::new(&gpu.device).unwrap_or_else(|error| {
         panic!(
             "DLSS on {} ({:?}): {error}",
             gpu.info.name, gpu.info.backend
@@ -735,13 +710,13 @@ fn compare(gpu: &Gpu, quality: Quality, render: [u32; 2]) {
     assert_eq!(
         dlss.backend(),
         gpu.info.backend,
-        "NGX runs on the device's own API"
+        "DLSS runs on the device's own API"
     );
     dlss.set_quality(quality);
     if quality != Quality::Native {
         let optimal = dlss.optimal_render_size(OUTPUT, quality);
         eprintln!(
-            "NGX's optimal render size for {} at {OUTPUT:?}: {optimal:?}",
+            "DLSS's optimal render size for {} at {OUTPUT:?}: {optimal:?}",
             quality.label()
         );
     }
@@ -802,7 +777,7 @@ fn compare(gpu: &Gpu, quality: Quality, render: [u32; 2]) {
             jitter_sign,
             motion_sign,
         };
-        let mut dlss = Dlss::new(&gpu.device, &gpu.queue).unwrap();
+        let mut dlss = Dlss::new(&gpu.device).unwrap();
         dlss.set_quality(quality);
         let colour = run(gpu, &scene, &mut dlss, render, variant, 0..FRAMES);
         let scores = score(&luma(&colour), &truth);
@@ -823,14 +798,14 @@ fn compare(gpu: &Gpu, quality: Quality, render: [u32; 2]) {
     }
 }
 
-/// One `Dlss` through every mode NGX offers at 1080p, at each mode's optimal render size, and
+/// One `Dlss` through every mode DLSS offers at 1080p, at each mode's optimal render size, and
 /// back: the feature is recreated at each change and every output is finite.
 fn every_mode(gpu: &Gpu) {
     let scene = Scene::new(&gpu.device);
-    let mut dlss = Dlss::new(&gpu.device, &gpu.queue).unwrap();
+    let mut dlss = Dlss::new(&gpu.device).unwrap();
     for quality in Quality::ALL.into_iter().chain([Quality::Quality]) {
         let Some(render) = dlss.optimal_render_size(OUTPUT, quality) else {
-            eprintln!("NGX does not offer {} at {OUTPUT:?}", quality.label());
+            eprintln!("DLSS does not offer {} at {OUTPUT:?}", quality.label());
             continue;
         };
         dlss.set_quality(quality);
@@ -860,124 +835,42 @@ fn dlss_and_dlaa_beat_bilinear_on_vulkan() {
     let Some(gpu) = vulkan_gpu() else { return };
     eprintln!("Vulkan on {}", gpu.info.name);
 
-    // A device wgpu made on its own lacks NGX's extensions, and DLSS says so.
-    let plain = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = nvidia_adapter(&plain, wgpu::Backends::VULKAN).expect("the same adapter");
-    let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor())).unwrap();
-    match Dlss::new(&device, &queue) {
-        Err(UpscaleError::Unavailable(why)) => {
-            eprintln!("a plain Vulkan device: {why}");
-            assert!(why.contains("request_vulkan_device"), "{why}");
-        }
-        Err(other) => panic!("a plain Vulkan device should be Unavailable, got {other:?}"),
-        Ok(_) => eprintln!("wgpu already enables every extension NGX asks for"),
-    }
-    drop((device, queue));
-
     compare(&gpu, Quality::Quality, [1280, 720]);
     compare(&gpu, Quality::Native, OUTPUT);
     every_mode(&gpu);
 }
 
-/// 28e: the spliced path (NGX's evaluation recorded into an encoder of its own and put between
-/// the frame's command buffers) against the older one that submits the frame first and NGX's
-/// work after it (`ACKEE_DLSS_SPLICE=off`): the same output byte for byte, at Quality and as
-/// DLAA, and the spliced one splices once a frame and submits nothing early. Two runs of the
-/// same path are compared first, so a difference is the path's and not DLSS's own.
-#[cfg_attr(
-    not(windows),
-    expect(
-        clippy::drop_non_drop,
-        reason = "off Windows DLSS is a stub with nothing to release; on Windows the drop ends its session"
-    )
-)]
+/// DLSS spliced into the frame (its evaluation recorded into an encoder of its own and put
+/// between the frame's command buffers) against a caller with only an encoder to give, which
+/// submits the frame first and DLSS's work after it: the same output byte for byte, at Quality
+/// and as DLAA, and the spliced one splices once a frame. Two runs of the same path are compared
+/// first, so a difference is the path's and not DLSS's own.
 fn splicing_matches_submitting(gpu: &Gpu) {
     let scene = Scene::new(&gpu.device);
     for (quality, render) in [(Quality::Quality, [1280, 720]), (Quality::Native, OUTPUT)] {
-        let make = |splice: bool| {
-            dlss::set_splicing(Some(splice));
-            let made = Dlss::new(&gpu.device, &gpu.queue);
-            dlss::set_splicing(None);
-            let mut dlss = made.expect("DLSS on this device");
+        let draw = |splice: bool| {
+            let mut dlss = Dlss::new(&gpu.device).expect("DLSS on this device");
             dlss.set_quality(quality);
-            dlss
+            run_with(gpu, &scene, &mut dlss, render, AS_DOCUMENTED, 0..12, splice)
         };
-        let frames = 0..12;
-        let mut submitting = make(false);
-        assert!(submitting.submits(), "ACKEE_DLSS_SPLICE=off submits");
-        let (before, _) = run_with(
-            gpu,
-            &scene,
-            &mut submitting,
-            render,
-            AS_DOCUMENTED,
-            frames.clone(),
-            true,
-        );
-        drop(submitting);
-        let mut again = make(false);
-        let (again_pixels, _) = run_with(
-            gpu,
-            &scene,
-            &mut again,
-            render,
-            AS_DOCUMENTED,
-            frames.clone(),
-            false,
-        );
-        drop(again);
-        let deterministic = before == again_pixels;
-        eprintln!(
-            "{} at {render:?}: two submitting runs are {}",
-            quality.label(),
-            if deterministic {
-                "byte-identical"
-            } else {
-                "NOT byte-identical"
-            }
-        );
-
-        let mut spliced = make(true);
-        if spliced.submits() {
-            // Only D3D12 with an interface-5 or older shim lands here.
-            eprintln!(
-                "{:?}: this ackee_ngx.dll records no D3D12 evaluation into a list; the spliced path is the submitting one",
-                gpu.info.backend
-            );
-            assert_ne!(gpu.info.backend, wgpu::Backend::Vulkan);
-            return;
-        }
-        let frame_count = frames.len();
-        let (after, splices) = run_with(
-            gpu,
-            &scene,
-            &mut spliced,
-            render,
-            AS_DOCUMENTED,
-            frames,
-            true,
-        );
-        assert_eq!(
-            splices, frame_count,
-            "one splice a frame, no early submission"
-        );
+        let (before, _) = draw(false);
+        let (again, _) = draw(false);
+        let deterministic = before == again;
+        let (after, splices) = draw(true);
+        assert_eq!(splices, 12, "one splice a frame, no early submission");
         assert!(after.iter().flatten().all(|v| v.is_finite()));
-        let same = after == before;
         let differing = after.iter().zip(&before).filter(|(a, b)| a != b).count();
         eprintln!(
-            "{} at {render:?}: spliced against submitting: {differing} of {} pixels differ",
+            "{} at {render:?}: two submitting runs are {}identical; spliced against submitting, \
+             {differing} of {} pixels differ",
             quality.label(),
+            if deterministic { "" } else { "NOT " },
             after.len()
         );
-        if deterministic {
-            assert!(
-                same,
-                "the spliced path draws what the submitting path draws"
-            );
-        }
+        assert!(
+            !deterministic || differing == 0,
+            "the spliced path draws what the submitting path draws"
+        );
     }
 }
 
@@ -995,16 +888,9 @@ fn spliced_dlss_draws_what_submitting_dlss_draws_on_vulkan() {
     splicing_matches_submitting(&gpu);
 }
 
-/// A game names its own NGX project id: a GUID-like one is taken (in any case), anything else
-/// is refused and changes nothing, and NGX initialises with the game's id on a new device.
+/// A game names its own project id: a GUID-like one is taken (in any case), anything else is
+/// refused and changes nothing, and Streamline starts with the game's id.
 #[test]
-#[cfg_attr(
-    not(windows),
-    expect(
-        clippy::drop_non_drop,
-        reason = "off Windows DLSS is a stub with nothing to release; on Windows the drop ends its session"
-    )
-)]
 fn a_game_names_its_own_project_id() {
     let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for bad in [
@@ -1028,102 +914,90 @@ fn a_game_names_its_own_project_id() {
     );
 
     let Some(gpu) = d3d12_gpu() else { return };
-    let dlss = Dlss::new(&gpu.device, &gpu.queue).expect("DLSS under the game's project id");
-    drop(dlss);
-    eprintln!(
-        "NGX initialised on {} with the game's project id",
-        gpu.info.name
-    );
+    Dlss::new(&gpu.device).expect("DLSS under the game's project id");
+    eprintln!("DLSS runs on {} with the game's project id", gpu.info.name);
 }
 
 // ---------------------------------------------------------------------------------------------
-// The model: Transformer or CNN.
+// The model.
 
-/// Every model in every mode NGX offers at 1080p. Each creation carries its mode's preset
-/// (`active_preset`), which only shows in what NGX then allocates: the Transformer model asks
-/// for NGX's own default presets, so it allocates exactly what Auto does, and a CNN preset NGX
-/// took allocates about two thirds of that -- in the mode's own hint, or it would have fallen
-/// back to the default and matched. A CNN request NGX did not take is reported as the
-/// Transformer model, with the Transformer's allocation.
+/// A model that is not the one a mode runs by default is NVIDIA's library's to take or not: the
+/// NVIDIA app's *DLSS Override* replaces every preset, and nothing says so but NVIDIA's log. So
+/// only a machine that declares it has no override (`ACKEE_DLSS_EXPECT_MODELS=1`) holds the
+/// library to what was asked for.
+fn models_expected() -> bool {
+    std::env::var("ACKEE_DLSS_EXPECT_MODELS").is_ok_and(|value| value == "1")
+}
+
+/// Every model in every mode DLSS offers at 1080p, asked for and reported back by name. What
+/// runs shows in the memory it takes: each network has its own, so a model the library took
+/// takes other memory than the mode's default does, and one it did not take the same, and is
+/// reported as the default's.
 fn models_in_every_mode(gpu: &Gpu) {
-    use dlss::DlssModel;
+    use dlss::{DlssModel, Generation, model::preset};
+    let generation = Generation::of(&gpu.info);
+    assert!(generation.is_some(), "an RTX card of a known generation");
     let scene = Scene::new(&gpu.device);
-    let mut dlss = Dlss::new(&gpu.device, &gpu.queue).unwrap();
+    let mut dlss = Dlss::new(&gpu.device).unwrap();
     for quality in Quality::ALL {
         let Some(render) = dlss.optimal_render_size(OUTPUT, quality) else {
-            eprintln!("NGX does not offer {} at {OUTPUT:?}", quality.label());
+            eprintln!("DLSS does not offer {} at {OUTPUT:?}", quality.label());
             continue;
         };
         dlss.set_quality(quality);
-        let mut bytes = [0u64; 3];
-        let mut active = [DlssModel::Auto; 3];
-        for model in DlssModel::ALL {
-            dlss.set_model(model);
-            let colour = run(gpu, &scene, &mut dlss, render, AS_DOCUMENTED, 0..2);
+        let usual = DlssModel::of_preset(preset::DEFAULT, quality);
+        let mut usual_bytes = None;
+        // The mode's default first, which the others are held against.
+        let others = DlssModel::ALL[1..].iter().filter(|model| **model != usual);
+        for model in std::iter::once(&usual).chain(others) {
+            dlss.set_model(*model);
+            // The first frame of a model to check runs the default, the second the model.
+            let colour = run(gpu, &scene, &mut dlss, render, AS_DOCUMENTED, 0..3);
             assert!(
                 colour.iter().flatten().all(|v| v.is_finite()),
                 "{} with the {model:?} model wrote non-finite values",
                 quality.label()
             );
-            assert_eq!(
-                dlss.active_preset(),
-                Some(model.super_resolution_preset(quality)),
-                "the feature carries the model's preset for {}",
-                quality.label()
-            );
-            let Some(allocated) = dlss.vram_bytes() else {
-                eprintln!("NGX reports no DLSS memory here: the presets cannot be told apart");
+            let asked = model.super_resolution_preset(quality, generation);
+            assert_eq!(dlss.active_preset(), Some(asked), "{}", quality.label());
+            let Some(bytes) = dlss.vram_bytes() else {
+                eprintln!("DLSS reports no memory here: the models cannot be told apart");
                 return;
             };
-            let index = model.index() as usize;
-            bytes[index] = allocated;
-            active[index] = dlss.active_model().expect("a feature after a frame");
+            let runs = dlss.active_model().expect("a feature after a frame");
             eprintln!(
-                "{:?} {} at {render:?}, {model:?} (preset {}): runs {:?}, {:.1} MB",
+                "{:?} {} at {render:?}, {} asked for (preset {}): runs {}, {:.1} MB",
                 gpu.info.backend,
                 quality.label(),
-                dlss::model::preset::letter(model.super_resolution_preset(quality))
-                    .map_or_else(|| "default".to_owned(), String::from),
-                active[index],
-                allocated as f64 / 1e6
+                model.label(),
+                preset::letter(asked).unwrap_or('-'),
+                runs.label(),
+                bytes as f64 / 1e6
+            );
+            let default = *usual_bytes.get_or_insert(bytes);
+            if runs == usual {
+                assert_eq!(
+                    bytes, default,
+                    "the default's network takes the default's memory"
+                );
+            } else {
+                assert_ne!(bytes, default, "another network takes other memory");
+            }
+            assert!(
+                runs == *model || (runs == usual && !models_expected()),
+                "{} runs {runs:?} for {model:?}, and ACKEE_DLSS_EXPECT_MODELS says nothing on \
+                 this machine overrides the model",
+                quality.label()
             );
         }
-        let [auto, transformer, cnn] = bytes;
-        assert_eq!(
-            active[0],
-            DlssModel::Transformer,
-            "Auto reads as Transformer"
+        // Auto is the mode's default, or the first generation on the older cards.
+        dlss.set_model(DlssModel::Auto);
+        run(gpu, &scene, &mut dlss, render, AS_DOCUMENTED, 0..3);
+        let runs = dlss.active_model().expect("a feature after a frame");
+        assert!(
+            runs == usual || generation < Some(Generation::Rtx40),
+            "{runs:?}"
         );
-        assert_eq!(active[1], DlssModel::Transformer);
-        assert_eq!(
-            auto,
-            transformer,
-            "{}: the Transformer model's preset should be NGX's default, and allocate as much",
-            quality.label()
-        );
-        match active[2] {
-            DlssModel::Cnn => assert!(
-                cnn * 10 < transformer * 9,
-                "{}: a CNN feature allocated {cnn} bytes against the Transformer's {transformer}",
-                quality.label()
-            ),
-            DlssModel::Transformer => {
-                // Whether NGX takes CNN is the driver's setting (the NVIDIA app's DLSS model
-                // override replaces every preset, and nothing says so but NGX's log), so only a
-                // machine that declares it has no override holds NGX to it.
-                assert!(
-                    std::env::var_os("ACKEE_DLSS_EXPECT_CNN").is_none(),
-                    "NGX did not take the CNN preset in {}, and ACKEE_DLSS_EXPECT_CNN says this \
-                     machine's driver overrides no DLSS model",
-                    quality.label()
-                );
-                assert_eq!(
-                    cnn, transformer,
-                    "an untaken preset falls back to the default"
-                );
-            }
-            DlssModel::Auto => unreachable!("the model in use is never Auto"),
-        }
     }
 }
 
@@ -1147,19 +1021,19 @@ fn models_switch_while_drawing(gpu: &Gpu) {
         )),
         &truth,
     );
-    let mut dlss = Dlss::new(&gpu.device, &gpu.queue).unwrap();
+    let mut dlss = Dlss::new(&gpu.device).unwrap();
     dlss.set_quality(Quality::Quality);
     assert_eq!(
         dlss.model(),
         DlssModel::Auto,
-        "NGX's default until one is chosen"
+        "NVIDIA's choice until one is made"
     );
     assert_eq!(dlss.active_model(), None, "no feature before a frame");
     for model in [
         DlssModel::Transformer,
+        DlssModel::Transformer2,
         DlssModel::Cnn,
         DlssModel::Transformer,
-        DlssModel::Cnn,
         DlssModel::Auto,
     ] {
         dlss.set_model(model);
@@ -1181,15 +1055,14 @@ fn models_switch_while_drawing(gpu: &Gpu) {
             ours.whole,
             reference.whole
         );
-        match model {
-            // The driver's call, as in `models_in_every_mode`.
-            DlssModel::Cnn => assert!(
-                active == DlssModel::Cnn || std::env::var_os("ACKEE_DLSS_EXPECT_CNN").is_none(),
-                "NGX did not take the CNN preset, and ACKEE_DLSS_EXPECT_CNN says this machine's \
-                 driver overrides no DLSS model"
-            ),
-            _ => assert_eq!(active, DlssModel::Transformer),
-        }
+        // Quality runs the first Transformer model by default.
+        let taken = active == model || active == DlssModel::Transformer;
+        assert!(taken, "{active:?} runs for {model:?}");
+        assert!(
+            active == model || model == DlssModel::Auto || !models_expected(),
+            "{active:?} runs for {model:?}, and ACKEE_DLSS_EXPECT_MODELS says nothing on this \
+             machine overrides the model"
+        );
         assert!(
             ours.whole > reference.whole,
             "the {model:?} model ({:.4}) should beat bilinear ({:.4})",
@@ -1213,4 +1086,35 @@ fn dlss_models_on_vulkan() {
     let Some(gpu) = vulkan_gpu() else { return };
     models_in_every_mode(&gpu);
     models_switch_while_drawing(&gpu);
+}
+
+/// Streamline serves one device at a time: after it has shut down with one, it starts again for
+/// another, and DLSS draws the same frames there. A process has it for one graphics API: for the
+/// other it says so, rather than throwing inside NVIDIA's libraries.
+#[test]
+fn streamline_starts_again_after_it_shut_down() {
+    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut first: Option<Vec<[f32; 3]>> = None;
+    for turn in 1..=3 {
+        let Some(gpu) = vulkan_gpu() else { return };
+        let scene = Scene::new(&gpu.device);
+        let mut dlss = Dlss::new(&gpu.device).unwrap();
+        let pixels = run(&gpu, &scene, &mut dlss, [1280, 720], AS_DOCUMENTED, 0..8);
+        let same = first.get_or_insert_with(|| pixels.clone()) == &pixels;
+        assert!(same, "the frames differ after a restart");
+        eprintln!("start {turn}: DLSS on {:?}", gpu.info.backend);
+    }
+    #[cfg(windows)]
+    {
+        let descriptor = wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        };
+        let features = [ackee_streamline::Feature::SuperResolution];
+        match dlss::streamline::create_instance(&descriptor, &features) {
+            Err(UpscaleError::Unavailable(why)) => assert!(why.contains("Vulkan"), "{why}"),
+            Err(other) => panic!("expected Unavailable, got {other:?}"),
+            Ok(_) => panic!("Streamline started for a second graphics API"),
+        }
+    }
 }

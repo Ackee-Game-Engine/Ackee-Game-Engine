@@ -1,32 +1,30 @@
-//! DLSS Ray Reconstruction through `ackee_ngx` (Phase 22, milestone 22f).
+//! DLSS Ray Reconstruction through NVIDIA Streamline (Phases 22 and 117).
 //!
-//! - Without the shim, on the wrong GPU, or on a Vulkan device made without NGX's extensions,
-//!   Ray Reconstruction says it is unavailable and why (always runs).
-//! - With the shim built against the DLSS SDK and `nvngx_dlss.dll` and `nvngx_dlssd.dll` beside
-//!   it, on an NVIDIA RTX GPU: a synthetic scene drawn by a compute shader -- a rough metal plate,
+//! - On a device Streamline does not serve, Ray Reconstruction says it is unavailable and why
+//!   (always runs).
+//! - With Streamline's files beside the test, on an NVIDIA RTX GPU: a synthetic scene drawn by a compute shader -- a rough metal plate,
 //!   a two-paint checkerboard and a copper dome, lit by a clean diffuse term plus a "ray-traced"
 //!   specular term multiplied by per-pixel, per-frame exponential noise of mean 1 -- with exact
 //!   guides, over 32 jittered frames. Ray Reconstruction's output must be finite, much less
 //!   noisy than its input over the flat plate (spatially and from frame to frame), and closer
 //!   to the noise-free supersampled truth than DLSS Super Resolution fed the same noisy colour
 //!   (SSIM). Ray Reconstruction at 1:1 (DLAA) must beat the noisy input itself. Both guide
-//!   layouts run on both backends: D3D12 first, then Vulkan with the instance and device made
-//!   through `ackee_upscale::dlss`.
+//!   layouts run on both backends.
 //!
 //! The GPU tests skip (pass with a message) when the machine cannot run Ray Reconstruction,
-//! unless `ACKEE_REQUIRE_DLSS=1`. When `DLSS_SDK` is set and NVIDIA's feature DLLs are missing
-//! beside the shim, they are copied there from the SDK's `lib/Windows_x86_64/rel` (inside
-//! `target/`, never the repository).
+//! unless `ACKEE_REQUIRE_DLSS=1`; `tests/dlss.rs` says where NVIDIA's files are looked for.
 
 use std::sync::Mutex;
 
+#[cfg(windows)]
+use ackee_upscale::dlss;
 use ackee_upscale::dlss::{
-    self, Dlss, DlssRayReconstruction, NormalRoughness, RayReconstructionGuides,
+    Dlss, DlssRayReconstruction, NormalRoughness, RayReconstructionGuides,
     RayReconstructionMatrices, SPECULAR_ALBEDO_WGSL,
 };
 use ackee_upscale::{Quality, UpscaleError, UpscaleInputs, Upscaler, jitter_phases};
 
-/// NGX is process-wide state; the GPU tests take turns.
+/// Streamline is process-wide state; the GPU tests take turns.
 static GPU: Mutex<()> = Mutex::new(());
 
 fn required() -> bool {
@@ -43,48 +41,28 @@ fn skip<T>(why: impl std::fmt::Display) -> Option<T> {
 // ---------------------------------------------------------------------------------------------
 // Unavailable.
 
-fn fake_adapter(vendor: u32, backend: wgpu::Backend) -> wgpu::AdapterInfo {
-    let mut info = wgpu::AdapterInfo::new(wgpu::DeviceType::DiscreteGpu, backend);
-    info.name = "test adapter".into();
-    info.vendor = vendor;
-    info
-}
-
 #[test]
 fn ray_reconstruction_says_why_it_is_unavailable() {
-    match DlssRayReconstruction::available(&fake_adapter(0x1002, wgpu::Backend::Dx12)) {
-        Err(UpscaleError::Unavailable(why)) => assert!(why.contains("NVIDIA"), "{why}"),
-        other => panic!("an AMD adapter should be unavailable, got {other:?}"),
-    }
-    match DlssRayReconstruction::available(&fake_adapter(dlss::NVIDIA_VENDOR, wgpu::Backend::Gl)) {
-        Err(UpscaleError::Unavailable(why)) => assert!(why.contains("D3D12"), "{why}"),
-        other => panic!("a GL adapter should be unavailable, got {other:?}"),
-    }
-
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
         eprintln!("no adapter: only the probe was checked");
         return;
     };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
+    let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&Default::default()))
     else {
         eprintln!("no device: only the probe was checked");
         return;
     };
-    let empty = std::env::temp_dir().join(format!("ackee-rr-empty-{}", std::process::id()));
-    std::fs::create_dir_all(&empty).unwrap();
-    let result = DlssRayReconstruction::new_with_shim_dir(&device, &queue, &empty);
-    let _ = std::fs::remove_dir_all(&empty);
-    match result {
+    match DlssRayReconstruction::new(&device) {
         Err(UpscaleError::Unavailable(why)) => {
             eprintln!("as expected: {why}");
             assert!(
-                why.contains("ackee_ngx.dll") || why.contains("Windows"),
-                "the reason should name the missing shim: {why}"
+                why.contains("Streamline") || why.contains("Windows"),
+                "the reason should name what is missing: {why}"
             );
         }
         Err(other) => panic!("expected Unavailable, got {other:?}"),
-        Ok(_) => panic!("Ray Reconstruction loaded a shim from an empty directory"),
+        Ok(_) => panic!("Ray Reconstruction runs on a device Streamline does not serve"),
     }
 }
 
@@ -92,42 +70,22 @@ fn ray_reconstruction_says_why_it_is_unavailable() {
 // Devices.
 
 struct Gpu {
+    /// Streamline stops before the device goes.
+    #[cfg(windows)]
+    _streamline: Option<dlss::streamline::Session>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     info: wgpu::AdapterInfo,
 }
 
-/// Makes sure the shim loads and NVIDIA's feature DLLs are beside it, copying them from
-/// `DLSS_SDK`.
-fn shim_ready() -> Result<(), String> {
-    if !cfg!(windows) {
-        return Err("DLSS is Windows-only".into());
-    }
-    let shim = dlss::library().map_err(|error| error.to_string())?;
-    let dir = shim.parent().expect("the shim is in a directory");
-    for name in ["nvngx_dlss.dll", "nvngx_dlssd.dll"] {
-        let dll = dir.join(name);
-        if dll.is_file() {
-            continue;
-        }
-        let sdk = std::env::var_os("DLSS_SDK")
-            .ok_or_else(|| format!("no {name} in {} and DLSS_SDK is not set", dir.display()))?;
-        let source = std::path::Path::new(&sdk)
-            .join("lib/Windows_x86_64/rel")
-            .join(name);
-        std::fs::copy(&source, &dll)
-            .map_err(|error| format!("copying {} failed: {error}", source.display()))?;
-        eprintln!("copied {} -> {}", source.display(), dll.display());
-    }
-    Ok(())
-}
-
+#[cfg(windows)]
 fn nvidia_adapter(instance: &wgpu::Instance, backends: wgpu::Backends) -> Option<wgpu::Adapter> {
     pollster::block_on(instance.enumerate_adapters(backends))
         .into_iter()
         .find(|adapter| adapter.get_info().vendor == dlss::NVIDIA_VENDOR)
 }
 
+#[cfg(windows)]
 fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
     wgpu::DeviceDescriptor {
         label: Some("ray reconstruction test"),
@@ -140,55 +98,50 @@ fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
     }
 }
 
-fn d3d12_gpu() -> Option<Gpu> {
-    if let Err(why) = shim_ready() {
-        return skip(why);
-    }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let Some(adapter) = nvidia_adapter(&instance, wgpu::Backends::DX12) else {
-        return skip("no NVIDIA adapter on D3D12");
+/// A device of `backends` that Streamline serves.
+#[cfg(windows)]
+fn served_gpu(backends: wgpu::Backends) -> Option<Gpu> {
+    use ackee_streamline::Feature;
+    use ackee_upscale::dlss::streamline;
+    let instance = match streamline::create_instance(
+        &wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        },
+        &[Feature::SuperResolution, Feature::RayReconstruction],
+    ) {
+        Ok(instance) => instance,
+        Err(why) => return skip(why),
     };
-    if let Err(why) = DlssRayReconstruction::available(&adapter.get_info()) {
+    let Some(adapter) = nvidia_adapter(&instance, backends) else {
+        return skip("no NVIDIA adapter through Streamline");
+    };
+    if let Err(why) = streamline::supported(&adapter, Feature::RayReconstruction) {
         return skip(why);
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor()))
-        .expect("a D3D12 device on the NVIDIA adapter");
+        .expect("a device through Streamline");
+    let session = streamline::adopt(&device);
+    assert!(session.is_some(), "Streamline takes the device");
     Some(Gpu {
+        _streamline: session,
         device,
         queue,
         info: adapter.get_info(),
     })
 }
 
+#[cfg(not(windows))]
+fn served_gpu(_: wgpu::Backends) -> Option<Gpu> {
+    skip("Streamline is for Windows only")
+}
+
+fn d3d12_gpu() -> Option<Gpu> {
+    served_gpu(wgpu::Backends::DX12)
+}
+
 fn vulkan_gpu() -> Option<Gpu> {
-    if let Err(why) = shim_ready() {
-        return skip(why);
-    }
-    let instance = match dlss::create_vulkan_instance(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    }) {
-        Ok(instance) => instance,
-        Err(why) => return skip(why),
-    };
-    let Some(adapter) = nvidia_adapter(&instance, wgpu::Backends::VULKAN) else {
-        return skip("no NVIDIA adapter on Vulkan");
-    };
-    eprintln!(
-        "NGX asks for instance extensions {:?} and device extensions {:?}",
-        dlss::vulkan_instance_extensions(),
-        dlss::vulkan_device_extensions(&adapter)
-    );
-    let (device, queue) = dlss::request_vulkan_device(&adapter, &device_descriptor())
-        .expect("a Vulkan device with NGX's extensions");
-    Some(Gpu {
-        device,
-        queue,
-        info: adapter.get_info(),
-    })
+    served_gpu(wgpu::Backends::VULKAN)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -895,7 +848,7 @@ fn exercise(gpu: &Gpu, upscaled: Layout, native: Layout) {
     let truth_luma = truth.display_luma();
     let width = OUTPUT[0] as usize;
 
-    let mut rr = DlssRayReconstruction::new(&gpu.device, &gpu.queue).unwrap_or_else(|error| {
+    let mut rr = DlssRayReconstruction::new(&gpu.device).unwrap_or_else(|error| {
         panic!(
             "Ray Reconstruction on {} ({:?}): {error}",
             gpu.info.name, gpu.info.backend
@@ -904,7 +857,7 @@ fn exercise(gpu: &Gpu, upscaled: Layout, native: Layout) {
     assert_eq!(
         rr.backend(),
         gpu.info.backend,
-        "NGX runs on the device's own API"
+        "DLSS runs on the device's own API"
     );
     for quality in Quality::ALL {
         eprintln!(
@@ -928,7 +881,7 @@ fn exercise(gpu: &Gpu, upscaled: Layout, native: Layout) {
         "Ray Reconstruction wrote non-finite values"
     );
 
-    let mut dlss = Dlss::new(&gpu.device, &gpu.queue).expect("Super Resolution beside it");
+    let mut dlss = Dlss::new(&gpu.device).expect("Super Resolution beside it");
     dlss.set_quality(Quality::Quality);
     let super_resolved = run(gpu, &scene, Method::Sr(&mut dlss), render);
     assert!(super_resolved.output.finite());
@@ -1025,33 +978,15 @@ fn ray_reconstruction_denoises_on_vulkan() {
     let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(gpu) = vulkan_gpu() else { return };
     eprintln!("Vulkan on {}", gpu.info.name);
-
-    // A device wgpu made on its own lacks NGX's extensions, and Ray Reconstruction says so.
-    let plain = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = nvidia_adapter(&plain, wgpu::Backends::VULKAN).expect("the same adapter");
-    let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor())).unwrap();
-    match DlssRayReconstruction::new(&device, &queue) {
-        Err(UpscaleError::Unavailable(why)) => {
-            eprintln!("a plain Vulkan device: {why}");
-            assert!(why.contains("request_vulkan_device"), "{why}");
-        }
-        Err(other) => panic!("a plain Vulkan device should be Unavailable, got {other:?}"),
-        Ok(_) => eprintln!("wgpu already enables every extension NGX asks for"),
-    }
-    drop((device, queue));
-
     exercise(&gpu, Layout::WorldSpace, Layout::Octahedral);
 }
 
-/// The guides are checked before NGX sees them, with reasons a renderer can act on.
+/// The guides are checked before DLSS sees them, with reasons a renderer can act on.
 #[test]
 fn ray_reconstruction_rejects_bad_guides() {
     let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(gpu) = d3d12_gpu() else { return };
-    let mut rr = DlssRayReconstruction::new(&gpu.device, &gpu.queue).unwrap();
+    let mut rr = DlssRayReconstruction::new(&gpu.device).unwrap();
     let render = [640, 360];
     let targets = Targets::new(&gpu.device, render);
     let output = texture(

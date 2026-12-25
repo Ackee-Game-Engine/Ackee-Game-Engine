@@ -267,7 +267,7 @@ fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32>
             (Some(model), Some(renderer)) => renderer.set_dlss_model(model),
             (None, _) => ackee_core::log::error!(
                 value,
-                "{GRAPHICS_ENV}: dlss_model is 0 (Auto), 1 (Transformer) or 2 (CNN)"
+                "{GRAPHICS_ENV}: dlss_model is 0 (Auto), 1 (Transformer), 2 (CNN) or 3 (Transformer 2)"
             ),
             (Some(_), None) => {}
         }

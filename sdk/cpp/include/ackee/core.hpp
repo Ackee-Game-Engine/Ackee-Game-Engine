@@ -2714,29 +2714,38 @@ protected:
     /// `exposure` and `virtual_geometry_error` read their value.
     ///
     /// `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
-    /// port, and DLSS runs where it can (an NVIDIA GPU, the `ackee_ngx` shim beside the
+    /// port, and DLSS runs where it can (an NVIDIA RTX GPU, NVIDIA Streamline beside the
     /// executable, and only in the windowed player) and falls back to FSR 3 elsewhere. Below the
     /// Full tier both draw at the quality mode's scale with TAA and upscale with FSR 1.
     /// `upscaler_quality` is 0 Native (DLAA), 1 Quality (1.5x per axis), 2 Balanced (1.7x),
-    /// 3 Performance (2x), 4 Ultra Performance (3x); DLSS draws at NGX's recommended size for the
+    /// 3 Performance (2x), 4 Ultra Performance (3x); DLSS draws at NVIDIA's recommended size for the
     /// mode. `sharpness` is FSR's sharpening, 0 (off) to 1, 0.8 by default; DLSS ignores it.
     /// `render_scale` is the scene's size over the window's (0.25 to 2; the UI stays at the
     /// window's); while FSR or DLSS is chosen it is the upscaler's scale, and setting it overrides
     /// the quality mode's, up to 1.
     ///
     /// `ray_reconstruction` (0 or 1, on by default) lets DLSS denoise traced reflections with Ray
-    /// Reconstruction where it can. `frame_generation` (0 or 1, off by default) presents a
-    /// generated frame between every two rendered ones; it is stored everywhere and only the
-    /// windowed player generates. `dynamic_resolution` (0 or 1, off by default) moves the render
+    /// Reconstruction where it can.
+    ///
+    /// `frame_generation` shows generated frames between the rendered ones: 0 off (the
+    /// default), 1 one between every two (2X), and with DLSS on a card that can, 3 to 6 for 3X to
+    /// 6X and 7 for as many as hold `frame_generation_target` frames a second (0, the default, is
+    /// the display's rate). `frame_generation_max` (read-only) is the most this machine shows for
+    /// each rendered frame, and more than that is given as that. `frame_generation_paused`, 1 while
+    /// the game shows a menu over the whole screen, stops it; the engine does so itself while the
+    /// game is paused or loading. It is stored everywhere and only the windowed player generates.
+    ///
+    /// `dynamic_resolution` (0 or 1, off by default) moves the render
     /// scale between `dynamic_resolution_min` and `dynamic_resolution_max` (0.25 to 2; 0.5 and 1
     /// by default) to hold a GPU frame time of `dynamic_resolution_budget` milliseconds (1 to
     /// 1000; 16.6 by default); only the windowed player runs it, and not while it replays a
     /// recording. While it runs, `render_scale` reads the scale it chose.
     ///
-    /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's default for
-    /// each quality mode, the default), 1 Transformer, 2 CNN; it takes effect from the next frame
-    /// while DLSS draws. `dlss_model_active` (read-only) is what runs: 1 Transformer, 2 CNN, 0
-    /// while DLSS does not draw; a CNN request reading 1 was not taken by the driver.
+    /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's choice for
+    /// the quality mode and the card, the default), 1 Transformer, 2 CNN (deprecated by NVIDIA),
+    /// 3 Transformer 2 (DLSS 4.5's); it takes effect from the next frame while DLSS draws.
+    /// `dlss_model_active` (read-only) is what runs, 0 while DLSS does not draw; another than was
+    /// asked for means that NVIDIA's library did not take it.
     /// `ray_reconstruction_model_active` reads 1 while Ray Reconstruction, always a Transformer
     /// model, draws.
     ///

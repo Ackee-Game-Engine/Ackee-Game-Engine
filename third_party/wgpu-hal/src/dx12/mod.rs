@@ -572,9 +572,43 @@ pub struct Instance {
     compiler_container: Arc<shader_compilation::CompilerContainer>,
     options: wgt::Dx12BackendOptions,
     telemetry: Option<crate::Telemetry>,
+    // Ackee: see `Interposer`.
+    interposer: Option<Interposer>,
+}
+
+/// Ackee: a library that stands between the program and Direct3D 12 and DXGI (NVIDIA
+/// Streamline), told of the device an instance opens and given the chance to put its own proxy in
+/// front of the two interfaces it watches: the device that makes the command queue, and the
+/// factory that makes a window's swapchain. See third_party/PATCHES.md.
+#[derive(Clone, Copy, Debug)]
+pub struct Interposer {
+    /// Called with the `ID3D12Device` being opened, before its queue is made.
+    pub device_opened: unsafe fn(*mut ffi::c_void),
+    /// Called with the address of an interface pointer the callee may replace with a proxy that
+    /// takes over its reference. Returns whether it did.
+    pub upgrade: unsafe fn(*mut *mut ffi::c_void) -> bool,
+}
+
+impl Interposer {
+    /// `interface`'s proxy, or `interface` itself where the library has none.
+    fn upgrade<T: Interface>(&self, interface: T) -> T {
+        let mut raw = interface.into_raw();
+        // SAFETY: `raw` holds the one reference taken from `interface`; whichever pointer is
+        // there afterwards owns it, and a proxy implements the interface it stands for.
+        unsafe {
+            (self.upgrade)(&mut raw);
+            T::from_raw(raw)
+        }
+    }
 }
 
 impl Instance {
+    /// Ackee: devices opened and window surfaces made from this instance from now on go through
+    /// `interposer`. See third_party/PATCHES.md.
+    pub fn set_interposer(&mut self, interposer: Interposer) {
+        self.interposer = Some(interposer);
+    }
+
     /// Get the raw DXGI factory associated with this instance.
     pub unsafe fn raw_factory4(&self) -> &Dxgi::IDXGIFactory4 {
         self.factory.deref()
@@ -591,6 +625,7 @@ impl Instance {
             swap_chain: RwLock::new(None),
             options: self.options.clone(),
             hdr_source: None,
+            interposer: None,
         }
     }
 
@@ -610,6 +645,7 @@ impl Instance {
             swap_chain: RwLock::new(None),
             options: self.options.clone(),
             hdr_source: None,
+            interposer: None,
         }
     }
 
@@ -628,6 +664,7 @@ impl Instance {
             swap_chain: RwLock::new(None),
             options: self.options.clone(),
             hdr_source: None,
+            interposer: None,
         }
     }
 }
@@ -673,6 +710,8 @@ pub struct Surface {
     /// HDR-info source for HWND-backed targets; `None` for composition /
     /// SwapChainPanel / surface-handle targets, which have no monitor identity.
     hdr_source: Option<auxil::dxgi::hdr::DxgiHdrSource>,
+    // Ackee: see `Interposer`.
+    interposer: Option<Interposer>,
 }
 
 unsafe impl Send for Surface {}
@@ -744,6 +783,8 @@ pub struct Adapter {
     memory_budget_thresholds: wgt::MemoryBudgetThresholds,
     compiler_container: Arc<shader_compilation::CompilerContainer>,
     options: wgt::Dx12BackendOptions,
+    // Ackee: see `Interposer`.
+    interposer: Option<Interposer>,
 }
 
 unsafe impl Send for Adapter {}
@@ -820,6 +861,8 @@ pub struct Device {
     shader_compiled: parking_lot::Condvar,
     counters: Arc<wgt::HalCounters>,
     limits: wgt::Limits,
+    // Ackee: as `Queue::_made_by`, for `present_queue`.
+    _queue_made_by: Direct3D12::ID3D12Device,
 }
 
 impl Drop for Device {
@@ -847,6 +890,9 @@ pub struct Queue {
     idle_fence_value: AtomicU64,
     pending_waits: Mutex<Vec<(Direct3D12::ID3D12Fence, u64)>>,
     pending_signals: Mutex<Vec<(Direct3D12::ID3D12Fence, u64)>>,
+    // Ackee: the device `raw` was made by, an interposer's proxy where there is one: it must
+    // outlive the queue (see `Interposer`), so it comes after it.
+    _made_by: Direct3D12::ID3D12Device,
 }
 
 impl Queue {
@@ -1658,8 +1704,19 @@ impl crate::Surface for Surface {
                     }
                     SurfaceTarget::WndHandle(hwnd) => {
                         profiling::scope!("IDXGIFactory2::CreateSwapChainForHwnd");
+                        // Ackee: through the interposer's factory, whose swapchain is a proxy
+                        // the calls below reach the interposer by.
+                        let factory: Dxgi::IDXGIFactory2 =
+                            self.factory.cast().map_err(|err| {
+                                log::error!("Unable to cast the DXGI factory: {err}");
+                                crate::SurfaceError::Other("DXGI factory cast to version 2")
+                            })?;
+                        let factory = match &self.interposer {
+                            Some(interposer) => interposer.upgrade(factory),
+                            None => factory,
+                        };
                         unsafe {
-                            self.factory.CreateSwapChainForHwnd(
+                            factory.CreateSwapChainForHwnd(
                                 &device.present_queue,
                                 hwnd,
                                 &desc,

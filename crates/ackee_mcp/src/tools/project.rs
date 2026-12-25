@@ -204,7 +204,7 @@ fn info(session: &Shared) -> Result<Value, ToolError> {
             "width": manifest.window.width,
             "height": manifest.window.height,
             "vsync": manifest.window.vsync,
-            "frameGeneration": manifest.window.frame_generation,
+            "frameGeneration": manifest.window.frame_generation.name(),
             "lowLatency": manifest.window.low_latency.name(),
             "dynamicResolution": json!({
                 "enabled": manifest.window.dynamic_resolution.enabled,
@@ -287,8 +287,18 @@ fn set_settings(shared: &Shared, args: &Args) -> Result<ToolOutput, ToolError> {
             if let Some(vsync) = window.get("vsync").and_then(Value::as_bool) {
                 settings.vsync = vsync;
             }
-            if let Some(on) = window.get("frame_generation").and_then(Value::as_bool) {
-                settings.frame_generation = on;
+            if let Some(mode) = window.get("frame_generation") {
+                use ackee_project::FrameGenerationSetting;
+                settings.frame_generation = mode
+                    .as_bool()
+                    .map(FrameGenerationSetting::from)
+                    .or_else(|| mode.as_str().and_then(FrameGenerationSetting::named))
+                    .ok_or_else(|| {
+                        ToolError::new(format!(
+                            "window.frame_generation is true, false, `off`, `2x` to `6x` or \
+                             `dynamic`, not `{mode}`"
+                        ))
+                    })?;
             }
             if let Some(mode) = window.get("low_latency").and_then(Value::as_str) {
                 use ackee_project::LowLatencySetting::{Boost, Off, On};

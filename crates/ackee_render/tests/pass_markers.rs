@@ -82,7 +82,7 @@ fn passes_are_debug_groups_that_survive_a_splice() {
     });
     let mut pool = TexturePool::new();
     let recorded = graph
-        .record(device, queue, &mut pool, None, Vec::new())
+        .record(device, &mut pool, None, Vec::new())
         .expect("the graph records");
     let names: Vec<&str> = recorded.passes.iter().map(|pass| pass.name).collect();
     assert_eq!(names, ["marked first", "marked second"]);

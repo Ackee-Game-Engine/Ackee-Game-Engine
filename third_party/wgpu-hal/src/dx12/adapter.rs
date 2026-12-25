@@ -905,6 +905,7 @@ impl super::Adapter {
                 memory_budget_thresholds,
                 compiler_container,
                 options: backend_options,
+                interposer: None,
             },
             info,
             features,
@@ -1085,10 +1086,20 @@ impl crate::Adapter for super::Adapter {
         limits: &wgt::Limits,
         memory_hints: &wgt::MemoryHints,
     ) -> Result<crate::OpenDevice<super::Api>, crate::DeviceError> {
-        let queue: Direct3D12::ID3D12CommandQueue = {
+        let (queue, queue_device): (Direct3D12::ID3D12CommandQueue, _) = {
             profiling::scope!("ID3D12Device::CreateCommandQueue");
+            // Ackee: the interposer hears of the device, and the queue is made through its proxy
+            // of it, which the queue points back at without a reference: it is kept with the
+            // queue below. Everything else uses the device itself.
+            let device = match &self.interposer {
+                Some(interposer) => {
+                    unsafe { (interposer.device_opened)(self.device.as_raw()) };
+                    interposer.upgrade(self.device.clone())
+                }
+                None => self.device.clone(),
+            };
             unsafe {
-                self.device
+                device
                     .CreateCommandQueue(&Direct3D12::D3D12_COMMAND_QUEUE_DESC {
                         Type: Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT,
                         Priority: Direct3D12::D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
@@ -1096,7 +1107,8 @@ impl crate::Adapter for super::Adapter {
                         NodeMask: 0,
                     })
             }
-            .into_device_result("Queue creation")?
+            .into_device_result("Queue creation")
+            .map(|queue| (queue, device))?
         };
 
         let device = super::Device::new(
@@ -1112,6 +1124,7 @@ impl crate::Adapter for super::Adapter {
             self.memory_budget_thresholds,
             self.compiler_container.clone(),
             self.options.clone(),
+            queue_device.clone(),
         )?;
         let idle_fence: Direct3D12::ID3D12Fence = unsafe {
             self.device
@@ -1130,6 +1143,7 @@ impl crate::Adapter for super::Adapter {
                 idle_fence_value: AtomicU64::new(0),
                 pending_waits: Mutex::new(Vec::new()),
                 pending_signals: Mutex::new(Vec::new()),
+                _made_by: queue_device.clone(),
             },
         })
     }

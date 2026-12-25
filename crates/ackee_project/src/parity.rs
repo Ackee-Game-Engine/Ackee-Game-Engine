@@ -62,7 +62,7 @@ pub const GRAPHICS_SETTINGS: [(&str, GraphicsRange); 16] = [
     ("toon", GraphicsRange::Switch),
     ("outline", GraphicsRange::Switch),
     ("render_scale", GraphicsRange::Between(0.25, 2.0)),
-    ("dlss_model", GraphicsRange::Index(2)),
+    ("dlss_model", GraphicsRange::Index(3)),
     // Texture streaming's budget in MiB (Phase 28i), in force before the first scene loads.
     (
         "texture_budget_mb",

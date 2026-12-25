@@ -1,0 +1,20 @@
+[package]
+name = "ackee_streamline"
+description = "NVIDIA Streamline, loaded at run time: DLSS, Ray Reconstruction, Frame Generation and Reflex through one signed interposer library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+tracing.workspace = true
+
+# The interposer is loaded at run time and never linked. `windows` is wgpu-hal's own version.
+[target.'cfg(windows)'.dependencies]
+libloading.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_LibraryLoader"] }
+
+[lints]
+workspace = true

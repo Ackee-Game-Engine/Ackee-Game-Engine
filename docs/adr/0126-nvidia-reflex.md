@@ -1,6 +1,9 @@
 # ADR 0126: NVIDIA Reflex through the driver's own two interfaces
 
 - **Status:** Accepted
+- **Superseded in part by [ADR 0149](0149-nvidia-streamline.md):** a window NVIDIA Streamline serves
+  has Reflex through its plugin; this is the path everywhere else. While frames are generated the
+  engine now holds the frame's start itself
 - **Date:** 2026-11-09
 - **Phase:** 22 (upscaling, which left Reflex out)
 - **Builds on:** [ADR 0048](0048-frame-generation-and-presentation.md) (the engine presents,

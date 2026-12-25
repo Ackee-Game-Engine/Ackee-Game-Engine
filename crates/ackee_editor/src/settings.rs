@@ -1093,7 +1093,7 @@ fn quality_label(quality: UpscalerQualityDesc) -> String {
 /// the plain instance and device byte for byte -- so its own caps say "no" to DLSS on every
 /// machine, which is true of the editor and useless to anyone deciding on a setting. These
 /// answers come from the adapter instead, without a device: its vendor and backend, and the
-/// `ackee_ngx` shim and NVIDIA's libraries beside the binary. What the driver makes of them is
+/// NVIDIA's Streamline and DLSS libraries beside the binary. What the driver makes of them is
 /// only known when the player starts DLSS, which says so in its log if it disagrees.
 #[derive(Debug, Clone)]
 struct MachineUpscalers {
@@ -1135,6 +1135,7 @@ fn machine_upscalers(renderer: &Renderer) -> MachineUpscalers {
 }
 
 fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscalers {
+    use ackee_upscale::dlss::{Generation, files::Feature};
     let caps = renderer.caps();
     // What `Renderer::upscaler_available` asks of a device for a temporal upscaler.
     let temporal = caps.tier == Tier::Full && caps.compute_shaders && caps.float_render_targets;
@@ -1152,18 +1153,16 @@ fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscal
         Err(why(error))
     } else {
         dlss_needs_files = !files.is_ready();
-        match &files.shim {
-            Err(error) => Err(why(error.clone())),
-            Ok(_) if files.super_resolution.is_none() => Err(format!(
-                "ackee_ngx.dll is here, and NVIDIA's {} is not beside it",
-                ackee_upscale::dlss::files::SUPER_RESOLUTION
-            )),
-            Ok(_) => Ok(format!(
+        match files.is_ready() {
+            false => {
+                Err("NVIDIA's Streamline and DLSS libraries are not beside the player".to_owned())
+            }
+            true => Ok(format!(
                 "{} on {:?}, with NVIDIA's libraries for {}; the driver is asked when the \
                  player starts it",
                 info.name,
                 info.backend,
-                files.features().join(", ")
+                files.names().join(", ")
             )),
         }
     };
@@ -1175,26 +1174,25 @@ fn probe_machine(renderer: &Renderer, info: &wgpu::AdapterInfo) -> MachineUpscal
         Ok(_) if !caps.ray_query => Err(RenderCaps::why_no_ray_query(renderer.adapter())
             .unwrap_or("it denoises ray-traced reflections, and this GPU has no ray queries")
             .to_owned()),
-        Ok(_) if files.ray_reconstruction.is_none() => Err(format!(
-            "NVIDIA's {} is not beside ackee_ngx.dll",
-            ackee_upscale::dlss::files::RAY_RECONSTRUCTION
-        )),
-        Ok(_) => ackee_upscale::dlss::DlssRayReconstruction::available(info)
-            .map(|()| "on the traced reflections, while DLSS draws the frame".to_owned())
-            .map_err(why),
+        Ok(_) if !files.has(Feature::RayReconstruction) => {
+            Err("Ray Reconstruction's libraries are not beside NVIDIA Streamline's".to_owned())
+        }
+        Ok(_) => Ok("on the traced reflections, while DLSS draws the frame".to_owned()),
     };
     let frame_generation = if !temporal {
         Err("frame generation needs the Full tier".to_owned())
     } else {
-        Ok(
-            match ackee_upscale::dlss::DlssFrameGeneration::available(info) {
-                Ok(()) if files.frame_generation.is_some() => {
-                    "DLSS Frame Generation where the GPU is RTX 40 or later, FSR 3's otherwise"
-                        .to_owned()
-                }
-                _ => "FSR 3's, which runs on any Full-tier GPU".to_owned(),
-            },
-        )
+        // NVIDIA's runs on RTX 40 series cards and newer, and only with its Reflex.
+        let nvidia = dlss.is_ok()
+            && files.has(Feature::FrameGeneration)
+            && files.has(Feature::Reflex)
+            && Generation::of(info) >= Some(Generation::Rtx40);
+        Ok(match nvidia {
+            true => {
+                "DLSS Frame Generation while DLSS draws the frame, FSR 3's otherwise".to_owned()
+            }
+            false => "FSR 3's, which runs on any Full-tier GPU".to_owned(),
+        })
     };
     MachineUpscalers {
         fsr: if temporal {
@@ -1225,16 +1223,12 @@ fn project_frame_generation(editor: &Editor) -> Option<String> {
     editor.project().map(|project| {
         format!(
             "and this project has it {} ([window] frame_generation, in Project Settings)",
-            if project.manifest.window.frame_generation {
-                "on"
-            } else {
-                "off"
-            }
+            project.manifest.window.frame_generation.name()
         )
     })
 }
 
-/// Whether NVIDIA's DLSS SDK is on this computer, for a machine whose GPU could run DLSS and
+/// Whether NVIDIA's Streamline SDK is on this computer, for a machine whose GPU could run DLSS and
 /// whose engine is not set up for it. The search lists folders on every fixed drive, so it runs
 /// once, on a thread of its own, the first time the card has a use for the answer.
 fn dlss_sdk_ui(ui: &mut egui::Ui) {
@@ -1251,18 +1245,18 @@ fn dlss_sdk_ui(ui: &mut egui::Ui) {
             .name("dlss-sdk-search".to_owned())
             .spawn(search);
         if let Err(error) = started {
-            ackee_engine::core::log::warn!(%error, "could not look for the DLSS SDK");
+            ackee_engine::core::log::warn!(%error, "could not look for the Streamline SDK");
             let _ = FOUND.set(None);
         }
     });
     let text = match FOUND.get() {
-        None => "Looking for NVIDIA's DLSS SDK on this computer".to_owned(),
+        None => "Looking for NVIDIA's Streamline SDK on this computer".to_owned(),
         Some(Some(sdk)) => format!(
-            "NVIDIA's DLSS SDK is on this computer, at {}. `ackee doctor` gives the command that \
+            "NVIDIA's Streamline SDK is on this computer, at {}. `ackee doctor` gives the command that \
              sets it up",
             sdk.root.display()
         ),
-        Some(None) => "NVIDIA's DLSS SDK was not found on this computer either".to_owned(),
+        Some(None) => "NVIDIA's Streamline SDK was not found on this computer either".to_owned(),
     };
     ui.add(egui::Label::new(RichText::new(text).size(11.0).color(theme::TEXT_TERTIARY)).wrap());
 }
@@ -1296,7 +1290,7 @@ fn machine_ui(ui: &mut egui::Ui, machine: &MachineUpscalers, frame_generation: O
         ui,
         "NVIDIA DLSS",
         machine.dlss.as_deref().map_err(String::as_str),
-        "Runs in the windowed player only: the editor never loads NGX, and its viewport draws \
+        "Runs in the windowed player only: the editor never loads it, and its viewport draws \
          DLSS with FSR. Where the player cannot run it, it draws with FSR too",
     );
     if machine.dlss_needs_files {
@@ -1517,14 +1511,7 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
             ui.label("V-sync");
             ui.checkbox(&mut window.vsync, "");
             ui.end_row();
-            ui.label("Frame generation").on_hover_text(
-                "Present a generated frame between every two rendered ones: FSR 3's, or \
-                 DLSS's where DLSS draws. Only the windowed player generates frames; the \
-                 editor, headless runs, replays and screenshots never do. Adds a frame of \
-                 latency",
-            );
-            ui.checkbox(&mut window.frame_generation, "");
-            ui.end_row();
+            frame_generation_row(ui, &mut window.frame_generation);
             low_latency_row(ui, &mut window.low_latency);
             dynamic_resolution_rows(ui, &mut window.dynamic_resolution);
         });
@@ -1540,6 +1527,31 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
             Err(error) => state.error(error),
         }
     }
+}
+
+/// `[window] frame_generation` in the Project Settings grid: where the windowed player starts.
+fn frame_generation_row(ui: &mut egui::Ui, setting: &mut ackee_project::FrameGenerationSetting) {
+    ui.label("Frame generation").on_hover_text(
+        "How many frames are shown for each one drawn: the rest are generated, by FSR 3, or by \
+         DLSS where DLSS draws. More than 2x is DLSS Multi Frame Generation, on a GeForce RTX 50 \
+         series GPU; Dynamic changes the number to hold the display's refresh rate. A GPU that \
+         cannot do what is asked shows the most it can. Only the windowed player generates \
+         frames; the editor, headless runs, replays and screenshots never do. Adds a frame of \
+         latency",
+    );
+    let label = |setting: ackee_project::FrameGenerationSetting| match setting {
+        ackee_project::FrameGenerationSetting::Off => "Off",
+        ackee_project::FrameGenerationSetting::Dynamic => "Dynamic",
+        times => times.name(),
+    };
+    egui::ComboBox::from_id_salt("project frame generation")
+        .selected_text(label(*setting))
+        .show_ui(ui, |ui| {
+            for choice in ackee_project::FrameGenerationSetting::ALL {
+                ui.selectable_value(setting, choice, label(choice));
+            }
+        });
+    ui.end_row();
 }
 
 /// The names a low latency setting goes by in the Project Settings grid: NVIDIA's own for the

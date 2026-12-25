@@ -60,12 +60,12 @@ scripts and CI are unchanged: `ACKEE_MESH_SHADERS=off` is `r.mesh_shaders=off`. 
 | `r.ray_tracing`, `r.mesh_shaders`, `r.gpu_driven` | `ACKEE_RAY_TRACING`, `ACKEE_MESH_SHADERS`, `ACKEE_GPU_DRIVEN` | shipping |
 | `r.dlss`, `r.ray_reconstruction`, `r.render_tier` | `ACKEE_DLSS`, `ACKEE_RAY_RECONSTRUCTION`, `ACKEE_RENDER_TIER` | shipping |
 | `r.mega_geometry`, `r.opacity_micromaps` | `ACKEE_MEGA_GEOMETRY`, `ACKEE_OPACITY_MICROMAPS` | shipping |
-| `r.low_latency` | `ACKEE_LOW_LATENCY` | shipping |
+| `r.low_latency`, `r.streamline` | `ACKEE_LOW_LATENCY`, `ACKEE_STREAMLINE` | shipping |
 | `r.graphics` | `ACKEE_GRAPHICS` | shipping |
 | `r.dxc`, `r.dxc_cache`, `r.dxc_cache_dir` | `ACKEE_DXC`, `ACKEE_DXC_CACHE`, `ACKEE_DXC_CACHE_DIR` | shipping |
 | `r.ray_opaque_geometry`, `r.gpu_skinning`, `r.coarse_fog`, `r.late_acquire`, `r.lean_forward`, `r.parallel_pipelines` | `ACKEE_RAY_OPAQUE_GEOMETRY`, `ACKEE_GPU_SKINNING`, `ACKEE_COARSE_FOG`, `ACKEE_LATE_ACQUIRE`, `ACKEE_LEAN_FORWARD`, `ACKEE_PARALLEL_PIPELINES` | development |
 | `r.voxel_rows`, `r.voxel_settle` | `ACKEE_VOXEL_ROWS`, `ACKEE_VOXEL_SETTLE` | development |
-| `r.shader_dir`, `r.backend_fail`, `r.dlss_splice`, `r.dlss_dir` | `ACKEE_SHADER_DIR`, `ACKEE_BACKEND_FAIL`, `ACKEE_DLSS_SPLICE`, `ACKEE_DLSS_DIR` | development |
+| `r.shader_dir`, `r.backend_fail`, `r.dlss_dir` | `ACKEE_SHADER_DIR`, `ACKEE_BACKEND_FAIL`, `ACKEE_DLSS_DIR` | development |
 | `a.microphone` | `ACKEE_NO_MICROPHONE` (set at all: off) | shipping |
 | `core.threads`, `core.log`, `core.locale` | `ACKEE_THREADS`, `ACKEE_LOG`, `ACKEE_LOCALE` | shipping |
 | `core.assets` | `ACKEE_ASSETS` | development |

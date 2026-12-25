@@ -42,6 +42,13 @@ pub const RENDERING: &[Def] = &[
     )
     .with_env(&[EnvAlias::value("ACKEE_DLSS")]),
     Def::switch(
+        "r.streamline",
+        "NVIDIA Streamline where the machine has it, for DLSS and Reflex; off makes the renderer \
+         without it",
+        SHIP,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_STREAMLINE")]),
+    Def::switch(
         "r.ray_reconstruction",
         "DLSS Ray Reconstruction where it can run; off keeps Super Resolution and the \
          engine's own reflection denoiser",
@@ -167,17 +174,12 @@ pub const RENDERING: &[Def] = &[
         DEV,
     )
     .with_env(&[EnvAlias::value("ACKEE_BACKEND_FAIL")]),
-    Def::switch(
-        "r.dlss_splice",
-        "Splices DLSS's output into the frame graph; off copies it",
-        DEV,
-    )
-    .with_env(&[EnvAlias::value("ACKEE_DLSS_SPLICE")]),
     Def::new(
         "r.dlss_dir",
         Kind::Text,
         "",
-        "Where NVIDIA's DLSS libraries are looked for after the executable's directory",
+        "Where NVIDIA's Streamline and DLSS libraries are looked for before the executable's \
+         directory",
         DEV,
     )
     .with_env(&[EnvAlias::value("ACKEE_DLSS_DIR")]),

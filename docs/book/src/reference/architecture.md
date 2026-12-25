@@ -24,8 +24,9 @@ and each major decision has an
                      and TAA, terrain and foliage, sprites, particles, skinning, the physical
                      camera, depth of field, motion blur, grading, UI; the render and output
                      sizes, and the upscale and frame generation driven between them
- ackee_upscale       FSR 3.1 and FSR 3 frame generation in WGSL, FSR 1, and DLSS through the
-                     ackee_ngx shim, which is loaded at run time
+ ackee_upscale       FSR 3.1 and FSR 3 frame generation in WGSL, FSR 1, and DLSS through
+                     ackee_streamline
+ ackee_streamline    NVIDIA Streamline's C interface, loaded at run time where it is there
  ackee_physics       rapier3d        ackee_audio     kira
  ackee_terrain       heightmapped terrain tiles, splat layers and ground queries
  ackee_asset         glTF, images, animation clips, meshlets, cooked models, textures, skies,

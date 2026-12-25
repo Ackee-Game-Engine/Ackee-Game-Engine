@@ -17,7 +17,8 @@
 //! height = 720
 //! vsync = true
 //! hdr = "off"       # or "auto", to present to an HDR display
-//! frame_generation = false   # true presents a generated frame between rendered ones
+//! frame_generation = false   # true presents a generated frame between rendered ones; or "2x"
+//!                            # to "6x", or "dynamic", with DLSS on a card that can
 //! pipelined_rendering = true # draw on a render thread (the windowed player only)
 //! low_latency = "off"  # or "on" or "boost": NVIDIA Reflex where the GPU has it
 //! backend = "auto"  # or "vulkan" or "dx12": the GPU backend the window renders with
@@ -1014,7 +1015,7 @@ pub fn launcher_lines(name: &str, description: &str) -> String {
     )
 }
 
-/// Whether `text` is an NGX project id as NVIDIA's driver checks it: 8-4-4-4-12 hexadecimal
+/// Whether `text` is a DLSS project id as NVIDIA's driver checks it: 8-4-4-4-12 hexadecimal
 /// digits, like `a0f57b54-1daf-4934-90ae-c4035c19df04`.
 pub fn is_dlss_project_id(text: &str) -> bool {
     text.len() == 36
@@ -1492,8 +1493,9 @@ pub struct WindowSection {
     /// Present a generated frame between every two rendered ones (Phase 22): FSR 3's frame
     /// generation, or DLSS's where DLSS draws. Only the windowed player generates; headless
     /// runs, replays, screenshots and the editor never see a generated frame. Off by default:
-    /// it adds a frame of latency.
-    pub frame_generation: bool,
+    /// it adds a frame of latency. `true` is `"2x"`; `"3x"` to `"6x"` and `"dynamic"` show more
+    /// frames for each rendered one on a card that can (Phase 117), and the most it can on others.
+    pub frame_generation: FrameGenerationSetting,
     /// Move the render scale between two bounds to hold a GPU frame budget (Phase 22). Only
     /// the windowed player does, outside a replay; headless runs, replays, screenshots, parity
     /// and the editor keep the fixed scale. Off by default.
@@ -1539,7 +1541,7 @@ impl Default for WindowSection {
             vsync: true,
             hdr: HdrOutput::Off,
             close_on_escape: true,
-            frame_generation: false,
+            frame_generation: FrameGenerationSetting::Off,
             dynamic_resolution: DynamicResolutionSetting::default(),
             pipelined_rendering: true,
             low_latency: LowLatencySetting::Off,
@@ -1548,6 +1550,105 @@ impl Default for WindowSection {
             monitor: None,
             splash: None,
         }
+    }
+}
+
+/// `[window] frame_generation`: how many frames the windowed player shows for each one it draws.
+/// `true` and `false` are twice the frames and none, as the file always said.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FrameGenerationSetting {
+    #[default]
+    Off,
+    X2,
+    X3,
+    X4,
+    X5,
+    X6,
+    /// As many as hold the display's refresh rate.
+    Dynamic,
+}
+
+impl FrameGenerationSetting {
+    pub const ALL: [Self; 7] = [
+        Self::Off,
+        Self::X2,
+        Self::X3,
+        Self::X4,
+        Self::X5,
+        Self::X6,
+        Self::Dynamic,
+    ];
+
+    /// The name the file and the player's `--frame-generation-mode` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::X2 => "2x",
+            Self::X3 => "3x",
+            Self::X4 => "4x",
+            Self::X5 => "5x",
+            Self::X6 => "6x",
+            Self::Dynamic => "dynamic",
+        }
+    }
+
+    /// The setting [`FrameGenerationSetting::name`] calls `name`; `on` is `2x`.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "on" => Some(Self::X2),
+            _ => Self::ALL.into_iter().find(|setting| setting.name() == name),
+        }
+    }
+
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+
+    /// The switch this setting is written as, where it is one.
+    fn as_switch(self) -> Option<bool> {
+        match self {
+            Self::Off => Some(false),
+            Self::X2 => Some(true),
+            _ => None,
+        }
+    }
+}
+
+impl From<bool> for FrameGenerationSetting {
+    fn from(on: bool) -> Self {
+        if on { Self::X2 } else { Self::Off }
+    }
+}
+
+impl Serialize for FrameGenerationSetting {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.as_switch() {
+            Some(on) => serializer.serialize_bool(on),
+            None => serializer.serialize_str(self.name()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FrameGenerationSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FrameGenerationSetting;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("true, false, \"off\", \"2x\" to \"6x\" or \"dynamic\"")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, on: bool) -> Result<Self::Value, E> {
+                Ok(on.into())
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                FrameGenerationSetting::named(name)
+                    .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(name), &self))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
     }
 }
 
@@ -1987,8 +2088,11 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
     });
     // Written where it is on or was already written, so a project that never asked for it
     // keeps the file it had.
-    if window.frame_generation || table.contains_key("frame_generation") {
-        table["frame_generation"] = value(window.frame_generation);
+    if !window.frame_generation.is_off() || table.contains_key("frame_generation") {
+        table["frame_generation"] = match window.frame_generation.as_switch() {
+            Some(on) => value(on),
+            None => value(window.frame_generation.name()),
+        };
     }
     // The render thread likewise, where it is off or was already written.
     if !window.pipelined_rendering || table.contains_key("pipelined_rendering") {
@@ -2381,12 +2485,12 @@ compressor = { ratio = 3 }
     fn frame_generation_parses_and_round_trips() {
         let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n[window]\nwidth = 800\n";
         let manifest = Manifest::parse(base).unwrap();
-        assert!(!manifest.window.frame_generation, "off by default");
+        assert!(manifest.window.frame_generation.is_off(), "off by default");
         let saved = update_settings(base, &manifest).unwrap();
         assert!(!saved.contains("frame_generation"), "{saved}");
 
         let mut on = manifest.clone();
-        on.window.frame_generation = true;
+        on.window.frame_generation = FrameGenerationSetting::X2;
         let saved = update_settings(base, &on).unwrap();
         assert!(saved.contains("frame_generation = true"), "{saved}");
         assert_eq!(Manifest::parse(&saved).unwrap(), on);
@@ -2395,6 +2499,17 @@ compressor = { ratio = 3 }
         let saved = update_settings(&saved, &manifest).unwrap();
         assert!(saved.contains("frame_generation = false"), "{saved}");
         assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
+
+        // More frames than two are named, and every name is read.
+        for setting in FrameGenerationSetting::ALL {
+            let source = format!("{base}frame_generation = \"{}\"\n", setting.name());
+            let read = Manifest::parse(&source).unwrap();
+            assert_eq!(read.window.frame_generation, setting);
+            let saved = update_settings(base, &read).unwrap();
+            assert_eq!(Manifest::parse(&saved).unwrap(), read, "{saved}");
+        }
+        let error = Manifest::parse(&format!("{base}frame_generation = \"7x\"\n")).unwrap_err();
+        assert!(error.to_string().contains("dynamic"), "{error}");
     }
 
     /// `[window] low_latency`: off in files that never mention it, read where it is written,

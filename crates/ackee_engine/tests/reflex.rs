@@ -17,7 +17,8 @@
 //! was written on, while a video played), so behind a hidden window a limit is held from below
 //! only: the frames come no faster than the limit, which they would by a factor of hundreds if
 //! the driver's sleep did not wait. On Vulkan the sleep is a semaphore of the driver's and
-//! needs no present, so there it is also timed by itself, to a twentieth of the interval.
+//! needs no present, so there it is also timed by itself. Windows 11 may give a program with no
+//! window on the screen a timer of 15.6 ms, so that too is held from below only.
 //!
 //! **`--visible` puts the window on the screen** and holds the frames to the limit from both
 //! sides, in both modes; it wants a desk nobody is working at, and the window in front:
@@ -182,6 +183,8 @@ struct Shared {
     /// The technology, or why there is none.
     availability: Option<Result<&'static str, String>>,
     low_latency: Option<Arc<LowLatency>>,
+    /// The figures a game reads, at the last frame: Streamline has none once the window is gone.
+    report: ackee_engine::render::LatencyReport,
     backend: String,
     /// The gaps between the driver's sleeps returning, in milliseconds, where it was timed by
     /// itself (Vulkan).
@@ -263,6 +266,8 @@ fn presented(visible: bool) {
                 seen.status = low_latency.driver_status();
                 seen.timings = low_latency.driver_timings();
                 seen.last_frame = low_latency.current_frame();
+                low_latency.read_driver_report();
+                shared.report = low_latency.report();
             }
             // In the last frame, on Vulkan: the driver's sleep by itself, with nothing drawn or
             // presented between one call and the next, so that their spacing is the driver's
@@ -387,7 +392,10 @@ fn presented(visible: bool) {
             gaps[0],
             gaps[gaps.len() - 1],
         );
-        if (median - want).abs() > want * 0.05 {
+        // Windows 11 gives a program whose window is not on the screen a coarse timer (15.6 ms),
+        // which can lengthen the sleep, so behind a hidden window it is held from below only.
+        let too_long = visible && median > want * 1.05;
+        if median < want * 0.95 || too_long {
             failures.push(format!(
                 "the driver's sleep by itself came {median:.3} ms apart, not {want:.3}"
             ));
@@ -456,8 +464,7 @@ fn presented(visible: bool) {
         .low_latency
         .as_ref()
         .expect("kept at the first frame");
-    low_latency.read_driver_report();
-    let report = low_latency.report();
+    let report = shared.report;
     println!("the report a game reads: {report:?}");
     if !(report.input_to_present_ms > 0.0 && report.input_to_present_ms < 1000.0) {
         failures.push(format!(

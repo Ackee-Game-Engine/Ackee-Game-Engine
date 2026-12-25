@@ -210,7 +210,9 @@ impl App {
         crate::runner::apply_render_pipeline(&mut renderer, &self.window);
         // Stored and read back by name, and ignored: an offscreen renderer never generates,
         // never lets a timer choose its render scale, and never waits for a display or a limit.
-        renderer.set_frame_generation(self.window.frame_generation);
+        renderer.set_frame_generation(crate::runner::frame_generation_mode(
+            self.window.frame_generation,
+        ));
         crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
         apply_presentation(&mut renderer, &self.window);
         self.fixed_delta
@@ -277,7 +279,9 @@ impl App {
         crate::runner::apply_render_pipeline(&mut renderer, &self.window);
         // Stored and read back by name, and ignored: a capture never sees a generated frame,
         // and is drawn at the fixed scale whatever dynamic resolution says.
-        renderer.set_frame_generation(self.window.frame_generation);
+        renderer.set_frame_generation(crate::runner::frame_generation_mode(
+            self.window.frame_generation,
+        ));
         crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
         apply_presentation(&mut renderer, &self.window);
         let frame_delta = self
@@ -370,7 +374,9 @@ impl App {
         };
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
         crate::runner::apply_render_pipeline(&mut renderer, &self.window);
-        renderer.set_frame_generation(self.window.frame_generation);
+        renderer.set_frame_generation(crate::runner::frame_generation_mode(
+            self.window.frame_generation,
+        ));
         crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
         apply_presentation(&mut renderer, &self.window);
         renderer.set_capture_passes(options.passes);

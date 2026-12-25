@@ -769,6 +769,50 @@ pub fn pose_skeleton(world: &mut World, state: &Skeleton2d) {
     }
 }
 
+/// Draws the entity's [`Sprite`] as a nine-slice: its frame's borders (in texels of a frame
+/// `texels` in size) keep `units_per_texel` world units each as the sprite stretches.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NineSliceSprite {
+    pub slice: ackee_2d::nine_slice::NineSlice,
+    pub texels: [f32; 2],
+    pub units_per_texel: f32,
+}
+
+impl Component for NineSliceSprite {}
+
+/// The nine sprites a nine-slice sprite draws as.
+pub fn nine_slices(
+    matrix: Mat4,
+    sprite: &Sprite,
+    nine: &NineSliceSprite,
+    out: &mut Vec<(Mat4, Sprite)>,
+) {
+    let [w, h] = sprite.size;
+    // The quads are laid out from the sprite's bottom-left corner.
+    let origin = Vec3::new(-sprite.anchor[0] * w, -sprite.anchor[1] * h, 0.0);
+    for quad in nine.slice.quads(
+        sprite.size,
+        sprite.uv_rect,
+        nine.texels,
+        nine.units_per_texel,
+    ) {
+        let [x, y, qw, qh] = quad.rect;
+        let at =
+            matrix * Mat4::from_translation(origin + Vec3::new(x + qw * 0.5, y + qh * 0.5, 0.0));
+        out.push((
+            at,
+            Sprite {
+                size: [qw, qh],
+                anchor: [0.5, 0.5],
+                uv_rect: quad.uv_rect,
+                flip_x: false,
+                flip_y: false,
+                ..*sprite
+            },
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1027,49 +1071,5 @@ mod tests {
         assert!(lighting.at([1.0, 0.0])[0] > 0.5);
         assert_eq!(lighting.at([3.0, 0.0]), [0.1; 3], "in shadow: ambient only");
         assert_eq!(lighting.at([6.0, 0.0]), [0.1; 3], "out of range");
-    }
-}
-
-/// Draws the entity's [`Sprite`] as a nine-slice: its frame's borders (in texels of a frame
-/// `texels` in size) keep `units_per_texel` world units each as the sprite stretches.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NineSliceSprite {
-    pub slice: ackee_2d::nine_slice::NineSlice,
-    pub texels: [f32; 2],
-    pub units_per_texel: f32,
-}
-
-impl Component for NineSliceSprite {}
-
-/// The nine sprites a nine-slice sprite draws as.
-pub fn nine_slices(
-    matrix: Mat4,
-    sprite: &Sprite,
-    nine: &NineSliceSprite,
-    out: &mut Vec<(Mat4, Sprite)>,
-) {
-    let [w, h] = sprite.size;
-    // The quads are laid out from the sprite's bottom-left corner.
-    let origin = Vec3::new(-sprite.anchor[0] * w, -sprite.anchor[1] * h, 0.0);
-    for quad in nine.slice.quads(
-        sprite.size,
-        sprite.uv_rect,
-        nine.texels,
-        nine.units_per_texel,
-    ) {
-        let [x, y, qw, qh] = quad.rect;
-        let at =
-            matrix * Mat4::from_translation(origin + Vec3::new(x + qw * 0.5, y + qh * 0.5, 0.0));
-        out.push((
-            at,
-            Sprite {
-                size: [qw, qh],
-                anchor: [0.5, 0.5],
-                uv_rect: quad.uv_rect,
-                flip_x: false,
-                flip_y: false,
-                ..*sprite
-            },
-        ));
     }
 }

@@ -194,9 +194,9 @@ record on the render thread, in order, after the pool's groups.
 The command buffers go to the GPU in the order the groups were declared, in one submit, so the
 GPU runs the same commands in the same order however many threads recorded them. With
 `ACKEE_THREADS=1` the groups record one after another on the render thread, and every picture is
-byte-identical to the one the default thread count makes. An upscaler or a frame generator that
-submits the encoder it is handed (DLSS's) has everything before it submitted first, and it and
-the rest of the frame record into one encoder on the render thread, as the whole frame once did.
+byte-identical to the one the default thread count makes. DLSS's work, which wgpu's
+encoders cannot hold, is recorded into a command buffer of its own and put between the others in its
+place.
 
 Two walks over the scene go to the pool the same way: the shadow views' caster lists, a view a
 task, and extraction's walk over the static meshes (where each stands, its level of detail and

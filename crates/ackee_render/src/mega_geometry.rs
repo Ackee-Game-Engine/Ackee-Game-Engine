@@ -18,7 +18,7 @@
 //!   own device, with the extensions and their features enabled where the driver has them.
 //!   Asked for, never assumed, as DLSS is ([`crate::allow_dlss`]): a renderer that did not ask
 //!   is created exactly as before, and one that asked on a machine without the extensions gets
-//!   the plain device. NGX's device extensions are carried along when DLSS was asked for too.
+//!   the plain device.
 //! - **A prototype trace** ([`trace_clusters`], [`trace_triangles`]): CLAS built straight from a
 //!   [`VirtualGeometry`]'s pages (uploaded the way the streamer keeps them, with no reformatting),
 //!   a cluster BLAS over them, a TLAS or partitioned TLAS on top, and a compute ray query against

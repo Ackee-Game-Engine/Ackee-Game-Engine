@@ -335,6 +335,36 @@ moves to, and drops a change only when a release does the same thing. In either 
   a transaction (`presentsWithTransaction`) is untouched.
 - **Drop when:** wgpu lets a surface ask for a minimum present duration or a present time.
 
+### 12. An interposer between the engine and the graphics API (the engine's own, 117a)
+
+- **Files:** `src/vulkan/instance.rs` (`Instance::init_with_entry`: `init_with_callback` through
+  entry points the caller loaded; `init_with_callback` loads the system's and calls it);
+  `src/dx12/mod.rs` (`Interposer`, `Instance::set_interposer`; the instance, its adapters and its
+  window surfaces carry it; `Queue::_made_by` and `Device::_queue_made_by`; a window's swapchain is
+  made by the interposer's proxy of the factory); `src/dx12/adapter.rs` (`open` tells the
+  interposer of the device and makes the command queue through its proxy of it);
+  `src/dx12/device.rs`, `src/dx12/instance.rs` (the fields passed on).
+- **Reason:** NVIDIA Streamline ([ADR 0149](../docs/adr/0149-nvidia-streamline.md)) stands between
+  a program and its graphics API. On Vulkan that is its own `vkGetInstanceProcAddr`, so the
+  instance, the device and the swapchain are made and presented through it, and it adds the
+  extensions, features and queues it needs itself. On D3D12 it replaces the two interfaces it
+  watches, the device that makes the queue and the factory that makes the swapchain, with
+  proxies; everything else calls D3D12 directly. wgpu 30 always loads the system's Vulkan loader
+  and offers no way to replace either D3D12 interface. An instance with no interposer runs exactly
+  what upstream runs.
+- **The two extra device fields** are there because Streamline's queue proxy points back at its
+  device proxy without holding a reference: with the device proxy released, making the swapchain
+  crashed. They are declared after the queue they keep valid, so they are dropped after it.
+- **Test:** `crates/ackee_engine/tests/streamline.rs` (a window on each backend whose generated
+  frames come out of the proxied swapchain, resized and with generation switched off and on), with
+  `ACKEE_REQUIRE_STREAMLINE=1`.
+- **Rebase notes:** Vulkan: where `init_with_callback` loads `ash::Entry`. D3D12: every
+  constructor of `Instance`, `Adapter`, `Surface`, `Device` and `Queue`, `CreateCommandQueue` in
+  `Adapter::open`, and `CreateSwapChainForHwnd` in `Surface::configure`. Only the window handle
+  target goes through the interposer; the composition targets do not.
+- **Drop when:** a wgpu release takes an `ash::Entry` for its Vulkan instance and lets a caller
+  replace the D3D12 device and factory its queue and swapchain are made by.
+
 ## naga 30.0.1
 
 - **Source:** the crates.io package `naga` 30.0.1 (upstream commit

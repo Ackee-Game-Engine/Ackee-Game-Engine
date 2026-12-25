@@ -229,8 +229,8 @@ pub struct GameFileWindow {
     pub close_on_escape: bool,
     /// Present a generated frame between every two rendered ones (`[window]
     /// frame_generation`); left out of the file while off.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub frame_generation: bool,
+    #[serde(default, skip_serializing_if = "crate::FrameGenerationSetting::is_off")]
+    pub frame_generation: crate::FrameGenerationSetting,
     /// Hold a GPU frame budget by moving the render scale (`[window] dynamic_resolution`);
     /// left out of the file while off with the default numbers.
     #[serde(
@@ -276,7 +276,7 @@ impl Default for GameFileWindow {
             vsync: true,
             hdr: false,
             close_on_escape: true,
-            frame_generation: false,
+            frame_generation: crate::FrameGenerationSetting::Off,
             dynamic_resolution: crate::DynamicResolutionSetting::default(),
             pipelined_rendering: true,
             low_latency: crate::LowLatencySetting::Off,
@@ -533,7 +533,7 @@ r.ray_tracing = \"off\"
         // Frame generation is left out while off, and read back where on.
         assert!(!config.to_toml().contains("frame_generation"));
         let mut generating = config.clone();
-        generating.window.frame_generation = true;
+        generating.window.frame_generation = crate::FrameGenerationSetting::X2;
         let text = generating.to_toml();
         assert!(text.contains("frame_generation = true"), "{text}");
         assert_eq!(GameFile::parse(&text).unwrap(), generating);

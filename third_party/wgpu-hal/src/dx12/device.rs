@@ -69,6 +69,8 @@ impl super::Device {
         memory_budget_thresholds: wgt::MemoryBudgetThresholds,
         compiler_container: Arc<shader_compilation::CompilerContainer>,
         backend_options: wgt::Dx12BackendOptions,
+        // Ackee: what `present_queue` was made by.
+        queue_made_by: Direct3D12::ID3D12Device,
     ) -> Result<Self, crate::DeviceError> {
         if private_caps
             .instance_flags
@@ -247,6 +249,7 @@ impl super::Device {
             shader_compiled: Default::default(),
             counters: Default::default(),
             limits: limits.clone(),
+            _queue_made_by: queue_made_by,
         })
     }
 

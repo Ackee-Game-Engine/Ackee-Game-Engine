@@ -229,7 +229,9 @@ In a game's window, **F10** opens the performance overlay over the game, and F10
 it. It shows:
 
 - the frame time in milliseconds and the frames a second it means (`Frame 16.67 ms (60.0 fps)`),
-  smoothed over the last few frames;
+  smoothed over the last few frames; while [frames are generated](upscaling.md), a line each for
+  the frames drawn and the frames shown (`Rendered 16.67 ms (60.0 fps)`, `Displayed 8.33 ms
+  (120.0 fps)`), because the game reacts at the first and only looks like the second;
 - the CPU scopes that took longest in the last frame, and the GPU passes that took longest in the
   newest frame the GPU has reported;
 - what the renderer drew: forward, shadow and skinned draws, meshlets, the meshes in view and the

@@ -42,6 +42,7 @@ pub mod fog;
 pub mod foliage;
 mod frame_generation;
 mod frame_meshes;
+pub mod frame_multiplier;
 mod geometry;
 pub mod gpu_breadcrumbs;
 #[cfg(target_vendor = "apple")]
@@ -90,6 +91,8 @@ mod shared_pool;
 mod skinning;
 pub mod sky_events;
 pub mod splash;
+#[cfg(windows)]
+mod streamline;
 mod subsurface;
 pub mod surface_state;
 pub mod terrain;
@@ -159,6 +162,7 @@ pub use foliage::{
     FoliageRenderer, GpuFoliage, MAX_FOLIAGE_LODS,
 };
 pub use frame_generation::{PresentRecord, PresentedImage};
+pub use frame_multiplier::FrameGenerationMode;
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use grading::{
     ColorGrading, DisplayBrightness, DisplayOutput, FilmEffects, LiftGammaGain,

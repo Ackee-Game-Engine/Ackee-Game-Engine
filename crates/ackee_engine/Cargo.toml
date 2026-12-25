@@ -110,3 +110,8 @@ harness = false
 [[test]]
 name = "reflex"
 harness = false
+
+# NVIDIA Streamline behind a window that has to be in front (ADR 0149): likewise.
+[[test]]
+name = "streamline"
+harness = false

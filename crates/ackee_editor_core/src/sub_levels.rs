@@ -110,7 +110,7 @@ impl Editor {
             file.assign_missing_ids();
             for mut entity in file.entities.iter().cloned() {
                 let into = &mut |id: u64| namespaced(id, u64::from(level));
-                entity.visit_mut(&mut |e| e.id = e.id.map(&mut *into));
+                entity.visit_mut(&mut |e| e.id = e.id.map(*into));
                 self.map_entity_refs(&mut entity, into);
                 entity.level = level;
                 self.document.entities.push(entity);

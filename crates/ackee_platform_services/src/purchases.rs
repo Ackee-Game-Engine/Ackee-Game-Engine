@@ -8,7 +8,7 @@
 //! - [`TestStore`]: a store in memory with a catalogue of its own, whose next purchase can be
 //!   made to succeed, be cancelled or fail. Desktop runs and the tests of a game's purchase
 //!   flow use it; it records every call, in order.
-//! - [`crate::storekit::StoreKit`]: the App Store on iOS, through a shim in the app around the
+//! - `crate::storekit::StoreKit`: the App Store on iOS, through a shim in the app around the
 //!   game (`[ios] purchases`), so StoreKit is no part of the engine. Play Billing is 100B13.
 //!
 //! A purchase is asynchronous on every real store: the game asks, the store's sheet comes

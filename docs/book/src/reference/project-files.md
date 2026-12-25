@@ -30,8 +30,9 @@ height = 720
 vsync = true
 hdr = "off"                # or "auto": present to an HDR surface where the display offers one
 close_on_escape = true     # false for a game with a pause menu of its own, which then offers quitting
-frame_generation = false   # present a generated frame between every two rendered ones (the
-                           # windowed player only); see the upscaling chapter
+frame_generation = false   # or true or "2x" (a generated frame between every two rendered),
+                           # "3x" to "6x" or "dynamic"; the windowed player only; see the
+                           # upscaling chapter
 low_latency = "off"        # or "on" or "boost": NVIDIA Reflex in the windowed player, where
                            # the GPU has it; see the NVIDIA Reflex chapter
 dynamic_resolution = false # or true, or { budget_ms = 16.6, min = 0.5, max = 1.0 }: move the

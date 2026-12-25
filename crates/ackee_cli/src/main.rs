@@ -797,8 +797,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if window.hdr.wanted() {
         command.arg("--hdr");
     }
-    if window.frame_generation {
-        command.arg("--frame-generation");
+    if !window.frame_generation.is_off() {
+        command.args(["--frame-generation-mode", window.frame_generation.name()]);
     }
     if !window.pipelined_rendering {
         command.arg("--no-pipelined-rendering");

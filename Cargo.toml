@@ -14,7 +14,7 @@ members = [
     "crates/ackee_platform",
     "crates/ackee_render",
     "crates/ackee_upscale",
-    "crates/ackee_ngx",
+    "crates/ackee_streamline",
     "crates/ackee_audio_shim",
     "crates/ackee_audio_middleware",
     "crates/ackee_platform_services",
@@ -162,6 +162,7 @@ ackee_reflect = { path = "crates/ackee_reflect" }
 ackee_reflect_derive = { path = "crates/ackee_reflect_derive" }
 ackee_platform = { path = "crates/ackee_platform" }
 ackee_render = { path = "crates/ackee_render" }
+ackee_streamline = { path = "crates/ackee_streamline" }
 ackee_upscale = { path = "crates/ackee_upscale" }
 ackee_asset = { path = "crates/ackee_asset" }
 ackee_anim = { path = "crates/ackee_anim" }
@@ -254,7 +255,7 @@ zvidlib-core = "=0.5.0"
 libloading = "0.8.9"
 # Voice chat (Phase 61c): libopus, BSD-3-Clause, built from source by opusic-sys with CMake.
 opus = "0.4.0"
-# Builds ackee_ngx's C++ shim against the DLSS SDK when one is configured.
+# Builds the C++ shims (Steam's and the audio middlewares') where their SDKs are configured.
 cc = "1.4"
 # The raw D3D12 and Vulkan handles behind wgpu's objects, for DLSS (ackee_upscale). These are
 # wgpu-hal 30's own versions, so they add nothing to the build.

@@ -1,5 +1,5 @@
 // DLSS Ray Reconstruction's guides (ray_reconstruction.rs): one compute pass after the
-// pre-pass and the trace that turns what they wrote into the four textures NGX reads beside
+// pre-pass and the trace that turns what they wrote into the four textures DLSS reads beside
 // the colour, at the render size and on its texel grid.
 //
 // - The diffuse albedo, as the pre-pass's `RR_GUIDES` draws wrote it.
@@ -11,7 +11,7 @@
 //   (the trace's own motion target, which TAA reads too), and the surface's motion where none
 //   was -- what shows there is the probes' or the sky's reflection, which Ray Reconstruction
 //   would otherwise take to be standing still on the screen. Both are the pre-pass's
-//   convention: NDC, current minus previous, without the jitter; NGX scales them alike.
+//   convention: NDC, current minus previous, without the jitter; DLSS scales them alike.
 //
 // The sky takes the values NVIDIA's guide gives it. A pixel a later pass drew over -- a
 // meshlet, virtual geometry, terrain, foliage, hair -- no longer holds the depth the albedo
@@ -54,8 +54,8 @@ const NEUTRAL_F0: vec3<f32> = vec3<f32>(0.04);
 @group(0) @binding(10) var reflection_motion: texture_2d<f32>;
 // rg: the surface's motion, from the pre-pass.
 @group(0) @binding(11) var scene_velocity: texture_2d<f32>;
-// `Rg32Float` rather than NGX's usual `Rg16Float`, which is not a storage format WebGPU
-// guarantees; NGX reads either.
+// `Rg32Float` rather than NVIDIA's usual `Rg16Float`, which is not a storage format WebGPU
+// guarantees; DLSS reads either.
 @group(0) @binding(12) var specular_motion: texture_storage_2d<rg32float, write>;
 
 @compute @workgroup_size(8, 8)

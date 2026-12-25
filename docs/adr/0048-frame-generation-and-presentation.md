@@ -2,6 +2,8 @@
 
 - **Status:** Accepted; "no Reflex" superseded by [ADR 0126](0126-nvidia-reflex.md), and the extra
   submission of DLSS's generator by [ADR 0076](0076-the-engines-own-changes-to-wgpu-hal.md)
+- **Superseded in part by [ADR 0149](0149-nvidia-streamline.md):** DLSS Frame Generation is NVIDIA
+  Streamline's, from the window's swapchain down; what is here holds for FSR 3's
 - **Date:** 2026-09-23
 
 ## Context

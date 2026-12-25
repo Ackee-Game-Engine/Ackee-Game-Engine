@@ -35,14 +35,25 @@
 //! are the bytes the same frame has without frame generation. Only translucent UI can differ,
 //! by the rounding of the layer's own storage.
 //!
+//! # Behind the window's swapchain
+//!
+//! Where NVIDIA Streamline serves the window ([`crate::streamline`], Phase 117) DLSS Frame
+//! Generation is its, and works the other way round. The frame is drawn the same way, into the
+//! HUD-less frame and the UI layer; the renderer then hands both over with the depth and the
+//! motion, puts the real frame together in the window's texture and presents that, once.
+//! Streamline, which owns the swapchain for as long, makes the frames in between, puts the UI
+//! over them, presents them all and paces them: nothing is pending, held or paced here. The
+//! swapchain is made again whenever that starts or stops, since one made for it costs a copy a
+//! frame even while it generates nothing. A menu, a pause or a load only pauses it
+//! ([`crate::Renderer::set_frame_generation_paused`]), which keeps the swapchain.
+//!
 //! # The generators
 //!
-//! DLSS Frame Generation draws where DLSS Super Resolution is the active upscaler and NGX's
-//! Frame Generation can start (an RTX 40 series GPU or later, hardware-accelerated GPU
-//! scheduling, `nvngx_dlssg.dll` beside the shim); it is handed the camera, this frame's and the
-//! last, without the jitter. Everywhere else, and wherever DLSS Frame Generation could not start
-//! or failed a frame, FSR 3's portable generator draws. If that cannot be made or fails too,
-//! frame generation turns off for good on the renderer and says so once.
+//! DLSS Frame Generation draws in a window whose upscaler is DLSS and whose Reflex runs through
+//! Streamline (an RTX 40 series GPU or later, hardware-accelerated GPU scheduling,
+//! `sl.dlss_g.dll` and `nvngx_dlssg.dll` beside the executable). Everywhere else, and wherever it
+//! could not start or gave up, FSR 3's portable generator draws. If that cannot be made or fails
+//! too, frame generation turns off for good on the renderer and says so once.
 //!
 //! The generator starts its history over (its frame is then a copy of this one, which is not
 //! presented) on the first frame it draws, after a frame that did not generate, when the
@@ -57,10 +68,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ackee_core::math::Mat4;
-use ackee_upscale::dlss::{DlssFrameGeneration, FrameGenerationCamera};
+use ackee_upscale::dlss::FrameGenerationCamera;
+#[cfg(windows)]
+use ackee_upscale::dlss::sl_generation::StreamlineGeneration;
 use ackee_upscale::frame_generation::{
     FrameGenerator, Fsr3FrameGeneration, InterpolationInputs, TransferFunction,
 };
+
+#[cfg(windows)]
+use crate::frame_multiplier::Limits;
+use crate::frame_multiplier::{FrameGenerationMode, MultiplierController, Resolved};
 
 /// How many presents the log keeps the time of: several minutes at a few hundred a second.
 const PRESENT_HISTORY: usize = 1 << 16;
@@ -111,6 +128,8 @@ pub struct PresentedImage {
 pub(crate) struct PresentLog {
     presented: u64,
     generated: u64,
+    /// Generated frames presented by something else, whose times are not known: Streamline's.
+    elsewhere: u64,
     recent: VecDeque<PresentRecord>,
     /// When the GPU finished images whose presents are not noted yet (a present made on another
     /// thread is noted when the render thread next hears of it), by the timestamp's key.
@@ -198,7 +217,18 @@ impl PresentLog {
     }
 
     pub(crate) fn generated(&self) -> u64 {
-        self.generated
+        self.generated + self.elsewhere
+    }
+
+    /// Every image presented, those presented by something else included.
+    pub(crate) fn shown(&self) -> u64 {
+        self.presented + self.elsewhere
+    }
+
+    /// Counts generated frames something else presented.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn count_generated(&mut self, frames: u64) {
+        self.elsewhere += frames;
     }
 
     pub(crate) fn recent(&self) -> &VecDeque<PresentRecord> {
@@ -208,35 +238,29 @@ impl PresentLog {
 
 /// The generator drawing the in-between frames. DLSS's is kept as itself for its camera.
 pub(crate) enum Generator {
-    Dlss(Box<DlssFrameGeneration>),
     Fsr3(Box<Fsr3FrameGeneration>),
+    /// Streamline's, behind the window's swapchain: it is handed the frame and draws nothing
+    /// the renderer sees.
+    #[cfg(windows)]
+    Streamline(Box<StreamlineGeneration>),
 }
 
 impl Generator {
     pub(crate) fn name(&self) -> &'static str {
         match self {
-            Self::Dlss(dlss) => dlss.name(),
             Self::Fsr3(fsr3) => fsr3.name(),
+            #[cfg(windows)]
+            Self::Streamline(_) => "dlss frame generation",
         }
     }
 
-    fn is_dlss(&self) -> bool {
-        matches!(self, Self::Dlss(_))
-    }
-
-    /// Whether recording submits the encoder it is handed (DLSS's older path, 28e).
-    fn submits(&self) -> bool {
-        match self {
-            Self::Dlss(dlss) => dlss.submits(),
-            Self::Fsr3(fsr3) => fsr3.submits(),
+    fn is_streamline(&self) -> bool {
+        #[cfg(windows)]
+        {
+            matches!(self, Self::Streamline(_))
         }
-    }
-
-    fn generator(&mut self) -> &mut dyn FrameGenerator {
-        match self {
-            Self::Dlss(dlss) => dlss.as_mut(),
-            Self::Fsr3(fsr3) => fsr3.as_mut(),
-        }
+        #[cfg(not(windows))]
+        false
     }
 }
 
@@ -256,6 +280,7 @@ pub(crate) struct GenerationFrame {
     pub(crate) delta_seconds: f32,
     pub(crate) transfer_function: TransferFunction,
     /// This frame's and the last frame's camera, unjittered, for DLSS.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) camera: FrameGenerationCamera,
 }
 
@@ -329,15 +354,32 @@ struct Composite {
 /// presented. See the module documentation.
 pub(crate) struct FrameGeneration {
     /// [`crate::Renderer::set_frame_generation`].
-    enabled: bool,
+    mode: FrameGenerationMode,
+    /// [`crate::Renderer::set_frame_generation_paused`].
+    paused: bool,
+    /// The window's swapchain was made with Streamline's Frame Generation behind it.
+    behind_swapchain: bool,
+    /// Streamline's Frame Generation could not start here, or stopped working.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    streamline_refused: bool,
+    /// What Streamline last said it can do, once it was asked.
+    capability: Option<Capability>,
+    /// The engine's own dynamic mode ([`Resolved::EngineDynamic`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    controller: MultiplierController,
+    /// What was last run of the mode, so that a change is logged once.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    resolved: Option<Resolved>,
+    /// How many frames are shown for each one drawn, as last asked for.
+    times: u8,
+    /// Every frame's camera, for Streamline's constants.
+    tracked_camera: Option<(Mat4, Mat4)>,
+    /// The last frame numbered for Streamline.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    frame_number: u32,
     /// Made on the first frame that generates. Behind a lock because the frame graph holds the
     /// renderer by shared reference, as the upscaler is.
     generator: Mutex<Option<Generator>>,
-    /// DLSS Frame Generation could not start here, or failed a frame: FSR 3's generator draws
-    /// from then on.
-    dlss_refused: bool,
-    /// Whether DLSS Frame Generation's shim can run on the adapter, asked once.
-    dlss_probe: Option<bool>,
     /// No generator could be made, or FSR 3's failed a frame: frame generation is off for
     /// good on this renderer.
     failed: bool,
@@ -354,6 +396,9 @@ pub(crate) struct FrameGeneration {
     record_failed: AtomicBool,
     /// A real frame is drawn and waits to be presented.
     pending: bool,
+    /// Frames in a row Streamline said something was wrong.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    problems: u32,
     /// Which held images the next generating frame of a render thread's window draws into.
     next_held: usize,
     log: PresentLog,
@@ -362,8 +407,10 @@ pub(crate) struct FrameGeneration {
 impl FrameGeneration {
     /// Moves last frame's camera with the world (a floating origin's rebase, Phase 55c).
     pub(crate) fn shift_origin(&mut self, delta: ackee_core::math::Vec3) {
-        if let Some((view, _)) = self.previous_camera.as_mut() {
-            *view *= ackee_core::math::Mat4::from_translation(delta);
+        for camera in [&mut self.previous_camera, &mut self.tracked_camera] {
+            if let Some((view, _)) = camera.as_mut() {
+                *view *= ackee_core::math::Mat4::from_translation(delta);
+            }
         }
     }
 }
@@ -371,10 +418,17 @@ impl FrameGeneration {
 impl FrameGeneration {
     pub(crate) fn new() -> Self {
         Self {
-            enabled: false,
+            mode: FrameGenerationMode::Off,
+            paused: false,
+            behind_swapchain: false,
+            streamline_refused: false,
+            capability: None,
+            controller: MultiplierController::default(),
+            resolved: None,
+            times: 1,
+            tracked_camera: None,
+            frame_number: 0,
             generator: Mutex::new(None),
-            dlss_refused: false,
-            dlss_probe: None,
             failed: false,
             targets: None,
             composite: None,
@@ -383,17 +437,170 @@ impl FrameGeneration {
             fresh: false,
             record_failed: AtomicBool::new(false),
             pending: false,
+            problems: 0,
             next_held: 0,
             log: PresentLog::default(),
         }
     }
 
     pub(crate) fn enabled(&self) -> bool {
-        self.enabled
+        self.mode.is_on()
     }
 
-    pub(crate) fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
+    pub(crate) fn mode(&self) -> FrameGenerationMode {
+        self.mode
+    }
+
+    pub(crate) fn set_mode(&mut self, mode: FrameGenerationMode) {
+        self.mode = mode;
+    }
+
+    pub(crate) fn paused(&self) -> bool {
+        self.paused
+    }
+
+    pub(crate) fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Whether Streamline's Frame Generation stands behind the window's swapchain.
+    pub(crate) fn behind_swapchain(&self) -> bool {
+        self.behind_swapchain
+    }
+
+    /// Notes that the swapchain was made with Streamline's Frame Generation behind it, or
+    /// without.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn set_behind_swapchain(&mut self, behind: bool) {
+        self.behind_swapchain = behind;
+        self.release();
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn streamline_refused(&self) -> bool {
+        self.streamline_refused
+    }
+
+    /// Gives up on Streamline's Frame Generation for this renderer: another generator draws.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn refuse_streamline(&mut self, reason: &dyn std::fmt::Display) {
+        tracing::warn!(
+            %reason,
+            "DLSS Frame Generation stopped; FSR 3's generator draws the in-between frames"
+        );
+        self.streamline_refused = true;
+    }
+
+    /// The most frames shown for each drawn here, and whether NVIDIA's dynamic mode runs.
+    pub(crate) fn capability(&self) -> Capability {
+        self.capability.unwrap_or_default()
+    }
+
+    /// How many frames are shown for each one drawn now: 1 while nothing is generated.
+    pub(crate) fn times(&self) -> u8 {
+        self.times
+    }
+
+    /// Notes this frame's camera and returns it with the last frame's.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn track_camera(&mut self, now: (Mat4, Mat4)) -> FrameGenerationCamera {
+        let previous = self.tracked_camera.replace(now).unwrap_or(now);
+        camera_of(now, previous)
+    }
+
+    /// This frame's number for Streamline: the one its latency markers carry, or the next of
+    /// the renderer's own where it has none.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn number_frame(&mut self, latency_frame: u64) -> u32 {
+        self.frame_number = match latency_frame {
+            0 => self.frame_number.wrapping_add(1),
+            frame => frame as u32,
+        };
+        self.frame_number
+    }
+
+    /// Tells Streamline what to generate from this frame's present on, or to pause.
+    #[cfg(windows)]
+    pub(crate) fn steer(
+        &mut self,
+        limits: DisplayLimits,
+        drawn: Duration,
+        dynamic_resolution: Option<[u32; 2]>,
+    ) {
+        use ackee_upscale::dlss::sl_generation::Multiplier;
+        let capability = self.capability();
+        let resolved = match self.paused {
+            true => Resolved::Off,
+            false => self.mode.resolve(Limits {
+                machine: capability.most,
+                vendor_dynamic: capability.dynamic,
+                direct3d: limits.direct3d,
+                vsync: limits.vsync,
+                refresh: limits.refresh,
+            }),
+        };
+        if !self.paused && self.resolved.replace(resolved) != Some(resolved) {
+            tracing::info!(asked = self.mode.name(), runs = ?resolved, "frame generation");
+        }
+        let target = limits.target.or(limits.refresh).unwrap_or(0.0);
+        let multiplier = match resolved {
+            Resolved::Off => None,
+            Resolved::Times(times) => Some(Multiplier::Fixed(times.into())),
+            Resolved::VendorDynamic => Some(Multiplier::Dynamic {
+                target: limits.target.unwrap_or(0.0).round() as u32,
+            }),
+            Resolved::EngineDynamic { most } => Some(Multiplier::Fixed(
+                self.controller.step(drawn, target, most).into(),
+            )),
+        };
+        self.times = match multiplier {
+            None => 1,
+            Some(Multiplier::Fixed(times)) => times as u8,
+            Some(Multiplier::Dynamic { .. }) => self.times.max(2),
+        };
+        let slot = self
+            .generator
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(Generator::Streamline(streamline)) = slot else {
+            return;
+        };
+        if let Err(error) = streamline.set(multiplier, dynamic_resolution) {
+            self.refuse_streamline(&error);
+        }
+    }
+
+    /// Reads what Streamline did with the frame just presented: counts the frames it showed,
+    /// and gives up on it where it says it cannot go on.
+    #[cfg(windows)]
+    pub(crate) fn after_present(&mut self) {
+        let slot = self
+            .generator
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(Generator::Streamline(streamline)) = slot else {
+            return;
+        };
+        match streamline.state() {
+            Ok(state) => {
+                self.capability = Some(Capability {
+                    most: (state.max_multiplier.clamp(2, 6)) as u8,
+                    dynamic: state.dynamic,
+                });
+                let generated = u64::from(state.presented.saturating_sub(1));
+                self.log.count_generated(generated);
+                self.times = (state.presented.clamp(1, 6)) as u8;
+                if let Some(problem) = state.problem() {
+                    self.problems += 1;
+                    if self.problems == PROBLEMS_BORNE {
+                        self.refuse_streamline(&problem);
+                    }
+                } else {
+                    self.problems = 0;
+                }
+            }
+            Err(error) => self.refuse_streamline(&error),
+        }
     }
 
     /// Whether a generator failed for good on this renderer.
@@ -404,18 +611,6 @@ impl FrameGeneration {
     /// Whether the generators take frames in `format`.
     pub(crate) fn takes_format(format: wgpu::TextureFormat) -> bool {
         GENERATOR_FORMATS.contains(&format)
-    }
-
-    /// Whether the generator submits the encoder it records into and carries on in a fresh
-    /// one, which the frame graph has to know before it records (Phase 23): DLSS's did until
-    /// 28e and still does on its older path ([`ackee_upscale::frame_generation::FrameGenerator::submits`]);
-    /// otherwise it splices its work into the frame.
-    pub(crate) fn submits(&self) -> bool {
-        self.generator
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .is_some_and(Generator::submits)
     }
 
     /// The name of the generator drawing, if one is made.
@@ -519,45 +714,40 @@ impl FrameGeneration {
         self.composite = None;
     }
 
-    /// Readies a generating frame: the generator for the upscaler drawing (`dlss_upscales`:
-    /// DLSS Super Resolution is), the targets at `size` in `format`, and the composite.
+    /// Readies a generating frame: the generator (Streamline's where it is `behind_swapchain`, else
+    /// FSR 3's), the targets at `size` in `format`, and the composite.
     /// Returns `(generates, targets_made)`: whether this frame generates, and whether the
     /// targets were made (again) for it, which starts the generator over.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        adapter: &wgpu::AdapterInfo,
         format: wgpu::TextureFormat,
         size: (u32, u32),
-        dlss_upscales: bool,
+        behind_swapchain: bool,
         composite_source: impl FnOnce() -> Option<String>,
     ) -> (bool, bool) {
         if self.failed {
             return (false, false);
         }
-        let wants_dlss = dlss_upscales && !self.dlss_refused && self.dlss_available(adapter);
         let slot = self
             .generator
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if slot
             .as_ref()
-            .is_none_or(|generator| generator.is_dlss() != wants_dlss)
+            .is_none_or(|generator| generator.is_streamline() != behind_swapchain)
         {
             *slot = None;
+            #[cfg_attr(not(windows), allow(unused_mut))]
             let mut made = None;
-            if wants_dlss {
-                match DlssFrameGeneration::new(device, queue) {
-                    Ok(dlss) => made = Some(Generator::Dlss(Box::new(dlss))),
+            #[cfg(windows)]
+            if behind_swapchain {
+                match StreamlineGeneration::new(device) {
+                    Ok(streamline) => made = Some(Generator::Streamline(Box::new(streamline))),
                     Err(error) => {
-                        tracing::warn!(
-                            reason = crate::caps::why(&error),
-                            "DLSS Frame Generation could not start; FSR 3's generator draws the \
-                             in-between frames"
-                        );
-                        self.dlss_refused = true;
+                        self.refuse_streamline(&crate::caps::why(&error));
+                        return (false, false);
                     }
                 }
             }
@@ -606,22 +796,6 @@ impl FrameGeneration {
         (true, made)
     }
 
-    fn dlss_available(&mut self, adapter: &wgpu::AdapterInfo) -> bool {
-        *self
-            .dlss_probe
-            .get_or_insert_with(|| match DlssFrameGeneration::available(adapter) {
-                Ok(()) => true,
-                Err(error) => {
-                    tracing::info!(
-                        reason = crate::caps::why(&error),
-                        "DLSS Frame Generation is not available; FSR 3's generator draws the \
-                         in-between frames"
-                    );
-                    false
-                }
-            })
-    }
-
     /// This frame's numbers for the generator, and whether it starts over: see the module
     /// documentation for when it does.
     pub(crate) fn prepare(
@@ -649,12 +823,7 @@ impl FrameGeneration {
             reset,
             delta_seconds: numbers.delta_seconds,
             transfer_function,
-            camera: FrameGenerationCamera {
-                world_to_view: now.0.to_cols_array(),
-                view_to_clip: now.1.to_cols_array(),
-                previous_world_to_view: previous.0.to_cols_array(),
-                previous_view_to_clip: previous.1.to_cols_array(),
-            },
+            camera: camera_of(now, previous),
         }
     }
 
@@ -685,9 +854,6 @@ impl FrameGeneration {
             self.record_failed.store(true, Ordering::Relaxed);
             return;
         };
-        if let Generator::Dlss(dlss) = generator {
-            dlss.set_camera(Some(frame.camera));
-        }
         let inputs = InterpolationInputs {
             current: &targets.hudless,
             depth,
@@ -705,17 +871,21 @@ impl FrameGeneration {
             transfer_function: frame.transfer_function,
         };
         let name = generator.name();
-        if let Err(error) = generator
-            .generator()
-            .record_into(device, queue, commands, &inputs)
-        {
+        let recorded = match generator {
+            Generator::Fsr3(fsr3) => fsr3.record_into(device, queue, commands, &inputs),
+            #[cfg(windows)]
+            Generator::Streamline(streamline) => {
+                streamline.tag(device, commands, &inputs, Some(frame.camera))
+            }
+        };
+        if let Err(error) = recorded {
             tracing::error!(generator = name, %error, "frame generation failed a frame");
             self.record_failed.store(true, Ordering::Relaxed);
         }
     }
 
     /// After a generating frame's commands are recorded: whether the generator drew its frame.
-    /// A DLSS generator that failed gives way to FSR 3's from the next frame; FSR 3's failing
+    /// Streamline's failing gives way to FSR 3's from the next frame; FSR 3's failing
     /// turns frame generation off for good.
     pub(crate) fn finish_frame(&mut self) -> bool {
         let ok = !self.record_failed.swap(false, Ordering::Relaxed);
@@ -725,12 +895,9 @@ impl FrameGeneration {
                 .get_mut()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             match slot.take() {
-                Some(Generator::Dlss(_)) => {
-                    tracing::warn!(
-                        "DLSS Frame Generation failed a frame; FSR 3's generator draws from the \
-                         next frame on"
-                    );
-                    self.dlss_refused = true;
+                #[cfg(windows)]
+                Some(Generator::Streamline(_)) => {
+                    self.refuse_streamline(&"it refused a frame");
                 }
                 _ => {
                     tracing::error!(
@@ -774,6 +941,50 @@ impl FrameGeneration {
         pass.set_pipeline(&composite.pipeline);
         pass.set_bind_group(0, &targets.real, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+/// Frames in a row Streamline may say something is wrong before it is given up on: the first few
+/// after a change (a new swapchain, Reflex starting) are not a fault.
+#[cfg_attr(not(windows), allow(dead_code))]
+const PROBLEMS_BORNE: u32 = 60;
+
+/// What Streamline said a machine can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Capability {
+    /// The most frames shown for each drawn.
+    pub(crate) most: u8,
+    /// NVIDIA's Dynamic Multi Frame Generation runs.
+    pub(crate) dynamic: bool,
+}
+
+impl Default for Capability {
+    fn default() -> Self {
+        Self {
+            most: 2,
+            dynamic: false,
+        }
+    }
+}
+
+/// What the window's display says about how many frames to show.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DisplayLimits {
+    pub(crate) direct3d: bool,
+    pub(crate) vsync: bool,
+    pub(crate) refresh: Option<f32>,
+    /// The frame rate the dynamic mode aims at, where one is set.
+    pub(crate) target: Option<f32>,
+}
+
+/// Two frames' world-to-view and view-to-clip, as the generators take them.
+fn camera_of(now: (Mat4, Mat4), previous: (Mat4, Mat4)) -> FrameGenerationCamera {
+    FrameGenerationCamera {
+        world_to_view: now.0.to_cols_array(),
+        view_to_clip: now.1.to_cols_array(),
+        previous_world_to_view: previous.0.to_cols_array(),
+        previous_view_to_clip: previous.1.to_cols_array(),
     }
 }
 

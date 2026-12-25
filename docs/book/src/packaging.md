@@ -19,10 +19,10 @@ samples/blaster_rust/dist/blaster_rust/
   DXC-LICENSE.txt         Windows: the terms those two are redistributed under
   D3D12/D3D12Core.dll     Windows, with the Agility SDK fetched: a newer D3D12 runtime
   D3D12/AGILITY-LICENSE.txt  Windows, with the Agility SDK fetched: the terms it ships under
-  ackee_ngx.dll           Windows, with DLSS set up: the DLSS shim
-  nvngx_dlss.dll          Windows, with DLSS set up: NVIDIA DLSS (and nvngx_dlssd.dll,
-                          nvngx_dlssg.dll when the SDK had them)
-  DLSS-LICENSE.txt        Windows, with DLSS set up: the terms NVIDIA's libraries ship under
+  sl.*.dll, nvngx_*.dll   Windows, with DLSS set up: NVIDIA Streamline and the DLSS and Reflex
+                          libraries it loads
+  STREAMLINE-LICENSE.txt, DLSS-LICENSE.txt, REFLEX-LICENSE.txt, DLSS-NOTICES.txt
+                          Windows, with DLSS set up: the terms those ship under
   ackee_steam.dll         with a [platform] steam_app_id, when this installation has them: the
   steam_api64.dll         Steam shim and Valve's library (libackee_steam.so, libsteam_api.so
                           on Linux); see Platform services
@@ -57,11 +57,11 @@ SDK's runtime does that only with the debug layer of its own SDK, whatever Windo
 Tools" holds. Without the file the game still runs, D3D12 checks nothing, and the log says so
 with the command to run. The file stays on your machine: `ackee package` leaves it behind.
 
-The same goes for NVIDIA DLSS: when the DLSS shim and `nvngx_dlss.dll` are beside the Ackee you
-package with, the game gets them, NVIDIA's Ray Reconstruction and Frame Generation libraries if
-they are there too, and `DLSS-LICENSE.txt`, and `ackee package` names what it carried. Without
+The same goes for NVIDIA DLSS: when NVIDIA Streamline and DLSS's files are beside the Ackee you
+package with, the game gets them, with their licences, and `ackee package` names the features it
+carried (Ray Reconstruction, Frame Generation and Reflex when their files are there too). Without
 them the game upscales with FSR. A game that carries them needs the Visual C++ Redistributable on
-players' machines for DLSS to load, and NVIDIA's licence has conditions of its own; [Setting up
+players' machines for DLSS to load, and NVIDIA's licences have conditions of their own; [Setting up
 DLSS](upscaling.md#setting-up-dlss) explains both.
 
 Every package carries `THIRD-PARTY-NOTICES.txt`. It starts with the engine's own licence: the

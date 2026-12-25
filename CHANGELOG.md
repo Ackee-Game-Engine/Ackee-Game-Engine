@@ -16,10 +16,20 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Added
 
-- `ackee doctor` and the editor's Upscaling card find NVIDIA's DLSS SDK on your computer without
-  `DLSS_SDK` being set, and the doctor gives the command that sets it up, with your folders in it.
-  Both now say when a file is missing (`nvngx_dlss.dll`, or a shim built without the SDK) where
-  they said DLSS was there. Only these tools look; a game never searches a player's computer.
+- DLSS 4.5 (Phase 117). DLSS, Ray Reconstruction, Frame Generation and Reflex go through NVIDIA
+  Streamline. On an RTX 40 series card or newer, with DLSS drawing, NVIDIA now presents and paces the
+  generated frames, which takes latency with DLSS Frame Generation to about a third.
+  `dlss_model` gains `3`, the second-generation Transformer, and `0` (Auto) picks by the card as
+  well as the mode. `[window] frame_generation` takes `"2x"` to `"6x"` and `"dynamic"` beside `true`
+  and `false`, for DLSS Multi Frame Generation; 3X and up need an RTX 50 series card and have not
+  been run on one yet. New by name: `frame_generation_max`, `_multiplier`, `_target` and `_paused`.
+- With a low latency mode on, FSR 3's generated frames start just in time as well, which takes
+  about a frame off their latency.
+- The performance overlay shows the rendered and the displayed frame times apart while frames are
+  generated, and a windowed run with `--frames N` ends with its rendered frame times and 1% lows.
+- `ackee doctor` and the editor's Upscaling card find NVIDIA's Streamline SDK on your computer
+  without `STREAMLINE_SDK` being set, and the doctor gives the command that sets it up, with your
+  folders in it. Only these tools look; a game never searches a player's computer.
 - macOS (Phase 100A1): the player and the editor have a Mac application menu (About, Hide,
   Quit, Minimize, full screen), and the editor's menus and hints name shortcuts as a Mac does
   ("Cmd+Shift+S"); preferences still store "Ctrl+", so they move between machines unchanged.
@@ -242,6 +252,10 @@ the Apple half of Phase 100 (100A) record it.
 
 ### Changed
 
+- Setting up DLSS takes NVIDIA's Streamline SDK in place of the DLSS SDK, and no build step:
+  `pwsh scripts/fetch-dlss.ps1 -Sdk <folder>` is all of it.
+- `dlss_model` `1` (Transformer) is the first-generation Transformer in every quality mode. In
+  Performance and Ultra Performance it used to be what is now `3`.
 - A game's window builds its renderer's pipelines on a thread of its own, with the startup
   splash showing, so the window keeps answering through a cold start: iOS no longer ends a
   game whose first launch compiles its shaders for longer than it allows, and a desktop no

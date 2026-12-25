@@ -44,9 +44,11 @@
 #                 Vulkan's within a tolerance (SSIM and mean error; reports byte for byte), with
 #                 DXC named by path (ACKEE_DXC_DIR, beside the binaries or the Windows SDK); and
 #                 virtual geometry's tests again with ACKEE_MESH_SHADERS=off (Phase 28g)
-#   dlss          Windows with an NVIDIA RTX GPU and DLSS_SDK set: the NGX shim and NVIDIA's
-#                 libraries beside the tests, and the DLSS, Ray Reconstruction and Frame
-#                 Generation suites on Vulkan and D3D12 with DLSS required (ACKEE_REQUIRE_DLSS)
+#   dlss          Windows with an NVIDIA RTX GPU and STREAMLINE_SDK set: NVIDIA Streamline's files
+#                 beside the tests, its C interface held to the SDK's headers, the DLSS and Ray
+#                 Reconstruction suites on Vulkan and D3D12 with DLSS required
+#                 (ACKEE_REQUIRE_DLSS), and DLSS Frame Generation and Reflex behind a window that
+#                 comes to the front for some seconds on each (ACKEE_REQUIRE_STREAMLINE)
 #   reflex        Windows with an NVIDIA GPU (ADR 0126), with Reflex required
 #                 (ACKEE_REQUIRE_REFLEX) and no window shown: the low latency layer's tests
 #                 against the fake driver (pacing, markers, frame generation, 2D); NVAPI on a
@@ -503,34 +505,43 @@ step_d3d12() {
     return $status
 }
 
-# DLSS (Phase 22, 28e): NVIDIA's upscaler, Ray Reconstruction and Frame Generation, tested where
-# the other steps skip them -- the NGX shim is built against the DLSS SDK (`DLSS_SDK`), NVIDIA's
-# libraries go beside the binaries (scripts/fetch-dlss.ps1) and beside the test executables in
-# deps/ (where NGX looks for them from a test), and the suites run with `ACKEE_REQUIRE_DLSS=1`,
-# so a machine that should run DLSS and does not is a failure rather than a skip. Both backends:
-# the tests name Vulkan and D3D12 themselves. Needs an NVIDIA RTX GPU.
+# DLSS and Reflex through NVIDIA Streamline (Phases 22 and 117), tested where the other steps skip
+# them: NVIDIA's files go into the profile directory (scripts/fetch-dlss.ps1), where the tests look
+# for them, and the suites run with `ACKEE_REQUIRE_DLSS=1`, so a machine that should run DLSS and
+# does not is a failure rather than a skip. Both backends: the tests name Vulkan and D3D12
+# themselves. NVIDIA generates frames only for the window in front, so the last test shows one and
+# says so where something else keeps the front. Needs an NVIDIA RTX GPU.
 step_dlss() {
     if ! is_windows; then
-        echo "DLSS's NGX libraries are Windows ones here; nothing to do"
+        echo "NVIDIA Streamline is for Windows; nothing to do"
         return 0
     fi
-    if [[ -z "${DLSS_SDK:-}" ]]; then
-        echo "DLSS_SDK is not set: point it at NVIDIA's DLSS SDK (https://github.com/NVIDIA/DLSS)"
+    if [[ -z "${STREAMLINE_SDK:-}" ]]; then
+        echo "STREAMLINE_SDK is not set: point it at an unpacked release of NVIDIA's Streamline SDK"
+        echo "(https://github.com/NVIDIA-RTX/Streamline/releases)"
         return 1
     fi
     need_nextest || return 1
     use_dxc || return 1
     local debug=${CARGO_TARGET_DIR:-target}/debug shell=pwsh
     command -v pwsh > /dev/null || shell=powershell.exe
-    cargo build -p ackee_ngx -p ackee_cli -p ackee_player || return 1
-    "$shell" -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-dlss.ps1         -Destination "$(cygpath -w "$debug")" || return 1
-    mkdir -p "$debug/deps"
-    cp "$debug"/nvngx_dlss*.dll "$debug/deps/" || return 1
+    "$shell" -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-dlss.ps1 \
+        -Destination "$(cygpath -w "$debug")" || return 1
+    cargo build -p ackee_cli -p ackee_player || return 1
     local status=0
     export ACKEE_REQUIRE_DLSS=1
+    cargo nextest run -p ackee_streamline --no-fail-fast || status=1
     ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_upscale --no-fail-fast || status=1
-    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_render --no-fail-fast         --test upscaling --test ray_reconstruction --test frame_generation || status=1
-    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_editor --test screenshot --no-fail-fast         -E 'test(upscaling)' || status=1
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_render --no-fail-fast \
+        --test upscaling --test ray_reconstruction || status=1
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_editor --test screenshot --no-fail-fast \
+        -E 'test(upscaling)' || status=1
+    local backend
+    for backend in vulkan dx12; do
+        echo "--- DLSS Frame Generation and Reflex behind a window on $backend"
+        ACKEE_REQUIRE_STREAMLINE=1 WGPU_BACKEND=$backend \
+            cargo test -p ackee_engine --test streamline -- --ignored || status=1
+    done
     return $status
 }
 

@@ -54,7 +54,9 @@ data files are used, as `content/humans/LICENSES.md` explains.
 
 | What | Fetched by | Terms | Shipped with |
 |---|---|---|---|
-| NVIDIA DLSS libraries (`nvngx_dlss*.dll`) and the NGX SDK the shim builds against | `scripts/fetch-dlss.ps1` | NVIDIA RTX SDKs License. NVIDIA asks to be told before a game using DLSS is released commercially | `DLSS-LICENSE.txt` beside them, in the tools and in every package that carries them |
+| NVIDIA Streamline (`sl.*.dll`) | `scripts/fetch-dlss.ps1`, from a Streamline SDK on disk | MIT | `STREAMLINE-LICENSE.txt` beside them, in the tools and in every package that carries them |
+| NVIDIA DLSS libraries (`nvngx_dlss*.dll`), from the same SDK | `scripts/fetch-dlss.ps1` | NVIDIA RTX SDKs License. NVIDIA asks to be told before a game using DLSS is released commercially | `DLSS-LICENSE.txt` and `DLSS-NOTICES.txt` beside them, likewise |
+| NVIDIA Reflex's Vulkan library (`NvLowLatencyVk.dll`), from the same SDK | `scripts/fetch-dlss.ps1` | NVIDIA Reflex SDK License | `REFLEX-LICENSE.txt` beside it, likewise |
 | DirectX Shader Compiler (`dxcompiler.dll`, `dxil.dll`), from Microsoft's NuGet package or the Windows SDK | `scripts/fetch-dxc.ps1` | from NuGet (the default), the LLVM licence (NCSA) and MIT; with `-Source Sdk`, the Windows SDK licence's redistributable-code terms | `DXC-LICENSE.txt` beside them |
 | DirectX 12 Agility SDK (`D3D12Core.dll`) | `scripts/fetch-agility.ps1` | Microsoft Software License Terms for Microsoft DirectX | `AGILITY-LICENSE.txt` beside it |
 | MakeHuman's asset packs and MPFB2's `data/` folder, to rebuild `content/humans` | `scripts/fetch-makehuman.ps1`, `scripts/fetch-makehuman.sh` | CC0 1.0 | not shipped: `target/makehuman-src/` only |

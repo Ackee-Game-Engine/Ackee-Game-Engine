@@ -10,9 +10,16 @@ Direct3D 12, in the windowed player. On any other GPU or backend the setting is 
 nothing, and nothing is an error: the game can ask why it is not there. The design is
 [ADR 0126](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md).
 
-Nothing has to be installed, downloaded or shipped for it. The engine calls the two interfaces
-the display driver itself provides (a Vulkan extension, and `nvapi64.dll` on Direct3D 12), not
-NVIDIA's Reflex SDK or Streamline.
+It comes one of two ways, and a game sees no difference:
+
+- **Through NVIDIA Streamline**, where its files are beside the player, as they are for a game that
+  ships DLSS ([Setting up DLSS](upscaling.md#setting-up-dlss)). DLSS Frame Generation needs it this
+  way ([ADR 0149](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0149-nvidia-streamline.md)).
+- **Through the display driver's own two interfaces** everywhere else (a Vulkan extension, and
+  `nvapi64.dll` on Direct3D 12). Nothing has to be installed, downloaded or shipped for that.
+
+The log says which: `the window has a low latency mode technology="NVIDIA Reflex"
+through="Streamline"`, or `through="the driver"`.
 
 ## Turning it on
 
@@ -105,23 +112,23 @@ display's rate is left to the display.
 
 ## With frame generation
 
-The mode runs with either generator: the rendered frames send their markers and call the
-driver's sleep as before, and each generated frame's present is marked as a generated one, so
-the driver does not take it for a frame of the game's. The spacing of generated and real frames
-is untouched.
+A generated frame can only be shown once the frame after it is drawn, so generating costs time that
+no low latency mode takes back ([Frame generation](upscaling.md#frame-generation)). The rest of the
+wait can be taken out, and with a low latency mode on it is.
 
-**It does not lower latency there yet.** On the villa the figures with frame generation on are
-the same with the mode off, on and on with boost ([`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md), *NVIDIA
-Reflex*). What Reflex removes is a queue in front of the GPU, and with frames generated the
-engine's own pacing of the two presents sets the frame rate, so there is no such queue for the
-driver to remove; the wait that is there is between the engine's own threads, which is the
-engine's to shorten and is not built. And the time a rendered frame is held back so that its
-generated frame can be shown first is how every interpolating generator works
-([Frame generation](upscaling.md#frame-generation)).
+**DLSS Frame Generation** always runs with Reflex, whatever `low_latency` says: NVIDIA's plugin does
+not generate without it. The setting is kept, and counts again when generation is off. NVIDIA
+presents the frames and paces them, and its Reflex holds the start of each frame to suit.
 
-The engine's generators write a texture and the engine presents it; NVIDIA's own integration
-(Streamline) presents the generated frames itself, on a queue of its own, with a pacer that
-knows about Reflex. The differences are listed in [ADR 0126](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md).
+**FSR 3's frame generation** is the engine's to present, on a thread of its own, and there Reflex
+finds nothing to shorten: what it looks for is a queue in front of the GPU, and a frame waits
+elsewhere — for the render thread to finish the frame before, then for the presenter to show it. So
+while the mode is on the engine measures those waits and starts each frame that much later, less a
+margin of 1.5 ms. A frame that comes late shortens the hold at once. The frame rate and the spacing
+of the frames stay as they are.
+
+What each comes to on the villa is in [`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md),
+*NVIDIA Streamline*.
 
 ## Reading latency
 
@@ -158,7 +165,8 @@ them unchanged.
   why. The engine's own measure still works.
 
 `r.low_latency off` (or `ACKEE_LOW_LATENCY=off`) switches the whole thing off for a process:
-the device and the swapchain are then made exactly as on a machine without Reflex.
+the device and the swapchain are then made exactly as on a machine without Reflex, and DLSS Frame
+Generation, which needs it, gives way to FSR 3's.
 
 ## The name
 
@@ -171,7 +179,7 @@ check NVIDIA's own guidelines for the mark before release, as for DLSS
 ## What it does not have
 
 - **Reflex 2 Frame Warp**, which re-projects the finished frame to the latest mouse position.
-- **NVIDIA's PC Latency statistics** for its overlay and for FrameView: the engine sends the
-  driver's markers, but not the separate event stream those tools read.
+- **NVIDIA's PC Latency statistics** for its overlay and for FrameView, without Streamline: the
+  engine then sends the driver's markers, but not the separate event stream those tools read.
 - **AMD Anti-Lag 2 and Intel XeLL.** The layer is shaped to take another vendor's mode behind
   the same setting; none is built.

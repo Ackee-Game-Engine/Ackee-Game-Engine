@@ -1958,13 +1958,20 @@ pub(crate) struct FrameSettings {
     /// The frame's number for the low latency mode's markers
     /// ([`crate::low_latency::LowLatency::begin_frame`]); 0 where no frame was begun.
     latency_frame: u64,
+    /// How long the frame's start was held for the render thread and its presenter
+    /// ([`Renderer::hold_frame_start`]).
+    start_held: std::time::Duration,
     /// The render scales asked for ([`Renderer::set_render_scale`], and the quality mode's).
     render_scale: RenderScale,
     /// DLSS switched on over the device's capability, and the model it runs.
     dlss: bool,
     dlss_model: ackee_upscale::dlss::DlssModel,
     /// Frame generation, V-Sync and dynamic resolution as asked for.
-    frame_generation: bool,
+    frame_generation: crate::FrameGenerationMode,
+    frame_generation_paused: bool,
+    /// The display's refresh rate and the target frame rate, for the multiplier; 0 unknown.
+    refresh_rate: f32,
+    generation_target: f32,
     vsync: crate::VsyncMode,
     dynamic: DynamicRequest,
     debug_view: DebugView,
@@ -2251,11 +2258,11 @@ const GUIDE_PRE_PASS_TARGETS: u32 = 7;
 /// depth copy, eight for each `Rgba8Unorm` (four of them) and four for the guide depth.
 const GUIDE_PRE_PASS_BYTES: u32 = 44;
 
-/// What NGX's recommended render size is asked for: the output size and the quality mode.
+/// What NVIDIA's recommended render size is asked for: the output size and the quality mode.
 type DlssSizeKey = ([u32; 2], ackee_upscale::Quality);
 
 /// The upscaler drawing the frames. DLSS is kept as itself rather than behind the trait, since
-/// the render size is NGX's to recommend and its quality mode is set on it.
+/// the render size is NVIDIA's to recommend and its quality mode is set on it.
 enum ActiveUpscaler {
     Dlss(Box<ackee_upscale::dlss::Dlss>),
     Other(Box<dyn ackee_upscale::Upscaler>),
@@ -2279,16 +2286,6 @@ impl ActiveUpscaler {
             Self::Other(other) | Self::Failed(other) => other.name(),
         }
     }
-
-    /// Whether recording submits the encoder it is handed ([`ackee_upscale::Upscaler::submits`]):
-    /// DLSS's older path only.
-    fn submits(&self) -> bool {
-        use ackee_upscale::Upscaler as _;
-        match self {
-            Self::Dlss(dlss) => dlss.submits(),
-            Self::Other(other) | Self::Failed(other) => other.submits(),
-        }
-    }
 }
 
 /// Owns the GPU device and all GPU resources, and draws the scene.
@@ -2307,6 +2304,10 @@ pub struct Renderer {
     assets: RenderAssets,
     /// The half that draws, reached through what each reach becomes with a render thread.
     frame: FrameHalf,
+    /// Stops NVIDIA Streamline, where it serves this renderer. Last, so that the window's
+    /// swapchain and everything recorded with Streamline are gone when it does.
+    #[cfg(windows)]
+    _streamline: Option<crate::streamline::Guard>,
 }
 
 /// The frame half as the [`Renderer`]'s own methods reach it (Phase 23, steps 4 and 5).
@@ -2353,6 +2354,10 @@ struct FrameHalf {
     /// Whether the packet the render thread has will have its virtual geometry pages finished
     /// after it is drawn (`deterministic_streaming`), so that finishing them here is done.
     streaming_finished_there: bool,
+    /// How long the main thread has waited for the render thread since the last packet was
+    /// handed over, and how long it had before that one was.
+    waited: std::time::Duration,
+    last_waited: std::time::Duration,
     /// A draw on the render thread that failed, until the next frame reports it.
     failed: Option<RenderError>,
 }
@@ -2366,6 +2371,8 @@ impl FrameHalf {
             #[cfg(not(target_arch = "wasm32"))]
             thread: None,
             streaming_finished_there: false,
+            waited: std::time::Duration::ZERO,
+            last_waited: std::time::Duration::ZERO,
             failed: None,
         }
     }
@@ -2436,7 +2443,9 @@ impl FrameHalf {
         if self.here.is_none()
             && let Some(thread) = self.thread.as_mut()
         {
+            let began = ackee_core::profile::now();
             let (frame, drawn) = thread.take_back();
+            self.waited += ackee_core::profile::now().saturating_sub(began);
             if let Err(error) = drawn {
                 self.failed.get_or_insert(error);
             }
@@ -2465,6 +2474,7 @@ impl FrameHalf {
             self.published.take();
             let _ = self.published.set(FramePublished::of(&frame));
             self.streaming_finished_there = packet.settings.deterministic_streaming;
+            self.last_waited = std::mem::take(&mut self.waited);
             thread.hand_over(RenderJob {
                 frame,
                 packet,
@@ -2555,12 +2565,14 @@ struct FramePublished {
     dlss_model_active: Option<ackee_upscale::dlss::DlssModel>,
     ray_reconstruction_available: bool,
     ray_reconstructed: bool,
-    /// Whether the last frame's graph submitted part of the frame early ([`Recorded::submitted_early`](crate::graph::Recorded::submitted_early)).
-    submitted_early: bool,
     mip_bias: f32,
     target_generation: u64,
     frame_generation_available: bool,
     frame_generator: Option<&'static str>,
+    generation_capability: crate::frame_generation::Capability,
+    generation_times: u8,
+    /// [`CopySchedule::idled`].
+    presenter_idled: Option<std::time::Duration>,
     presented_frames: u64,
     generated_frames: u64,
     pending_present: bool,
@@ -2623,12 +2635,17 @@ impl FramePublished {
             dlss_model_active,
             ray_reconstruction_available: frame.ray_reconstruction_available(),
             ray_reconstructed: frame.ray_reconstructed,
-            submitted_early: frame.submitted_early,
             mip_bias: frame.parameters.mip_bias(),
             target_generation: frame.target_generation,
             frame_generation_available: frame.frame_generation_available(),
             frame_generator: frame.frame_generation.generator_name(),
-            presented_frames: log.presented(),
+            generation_capability: frame.frame_generation.capability(),
+            generation_times: frame.frame_generation.times(),
+            #[cfg(not(target_arch = "wasm32"))]
+            presenter_idled: frame.copy_schedule.idled,
+            #[cfg(target_arch = "wasm32")]
+            presenter_idled: None,
+            presented_frames: log.shown(),
             generated_frames: log.generated(),
             pending_present: frame.frame_generation.pending(),
             recent_presents: recent
@@ -2959,6 +2976,15 @@ struct CopySchedule {
     drawn_at: Option<std::time::Duration>,
     waited_for_frames: f64,
     interval: Option<f64>,
+    /// How long the frame being drawn was held before it began ([`Renderer::hold_frame_start`]),
+    /// which is no sign of a simulation slower than the draw.
+    start_held: std::time::Duration,
+    /// How long this draw has waited for the presenter with nothing of its own submitted yet:
+    /// time the frame could have started later by. Once the draw hands its images over it is
+    /// what `idled` says; `None` there where the last draw generated nothing.
+    idle: std::time::Duration,
+    idled: Option<std::time::Duration>,
+    submitted: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3073,9 +3099,13 @@ impl CopySchedule {
 
     /// A draw begins: how long the frame half waited for it since the last one ended.
     fn draw_began(&mut self) {
+        self.idle = std::time::Duration::ZERO;
+        self.idled = None;
+        self.submitted = false;
         if let Some(drawn) = self.drawn_at.take() {
             let waited = ackee_core::profile::now()
                 .saturating_sub(drawn)
+                .saturating_sub(self.start_held)
                 .as_secs_f64();
             self.waited_for_frames += (waited - self.waited_for_frames) * Self::SMOOTHING;
         }
@@ -3104,6 +3134,7 @@ impl CopySchedule {
     fn handed(&mut self, generated: bool, pacing: &HeldPacing) {
         let first = self.handed + 1;
         self.handed += u64::from(generated) + 1;
+        self.idled = generated.then_some(self.idle);
         if pacing.display_paced {
             self.pending.clear();
             return;
@@ -3292,7 +3323,7 @@ impl CopySchedule {
             }
             self.flush(queue);
             presenter.let_go(count);
-            presenter.wait_copy(count);
+            self.idle_for(|| presenter.wait_copy(count));
             self.waited = true;
             self.pending.pop_front();
         }
@@ -3319,7 +3350,7 @@ impl CopySchedule {
                 // The presenter says as soon as the GPU has finished the generated frame.
                 CopyDue::Unknown => {
                     self.flush(queue);
-                    presenter.wait_known(count);
+                    self.idle_for(|| presenter.wait_known(count));
                     continue;
                 }
             };
@@ -3336,7 +3367,7 @@ impl CopySchedule {
                 break;
             }
             self.flush(queue);
-            presenter.wait_copy(count);
+            self.idle_for(|| presenter.wait_copy(count));
             self.waited = true;
             self.pending.pop_front();
             self.free_at = self.free_at.max(ackee_core::profile::now()) + Self::COPY;
@@ -3351,8 +3382,18 @@ impl CopySchedule {
         }
     }
 
+    /// Runs a wait for the presenter, counted while nothing of the frame is submitted.
+    fn idle_for(&mut self, wait: impl FnOnce()) {
+        let began = ackee_core::profile::now();
+        wait();
+        if !self.submitted {
+            self.idle += ackee_core::profile::now().saturating_sub(began);
+        }
+    }
+
     fn flush(&mut self, queue: &wgpu::Queue) {
         if !self.batch.is_empty() {
+            self.submitted = true;
             queue.submit(std::mem::take(&mut self.batch));
         }
     }
@@ -3466,6 +3507,8 @@ struct HeldFrame {
     surface: std::sync::Arc<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// What the window is drawn in ([`window_view`]).
+    format: wgpu::TextureFormat,
     /// The copy into the window's texture, and its inputs.
     pipeline: wgpu::RenderPipeline,
     generated: Option<wgpu::BindGroup>,
@@ -3847,7 +3890,7 @@ fn present_held_image(
     }?;
     // The copy is recorded before the wait, so that what is left at the image's time is the
     // submit and the present.
-    let view = texture.texture.create_view(&Default::default());
+    let view = window_view(&texture.texture, held.format);
     let mut encoder = held
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -3926,6 +3969,7 @@ impl RenderFrame {
             && self.pipelined
             && matches!(self.target, Target::Surface { .. })
             && self.frame_generation.enabled()
+            && !self.frame_generation.behind_swapchain()
             && self.frame_generation_available()
     }
 
@@ -4110,6 +4154,7 @@ impl RenderFrame {
                 surface: std::sync::Arc::clone(surface),
                 device: self.device.clone(),
                 queue: self.queue.clone(),
+                format: self.color_format,
                 pipeline,
                 generated: present_generated.then_some(generated),
                 real,
@@ -4232,6 +4277,9 @@ pub(crate) struct RenderAssets {
     /// reads ([`Renderer::set_frame_rate_limit`], [`Renderer::set_display_refresh_rate`]).
     frame_rate_limit: f32,
     display_refresh_rate: f32,
+    /// [`Renderer::set_frame_generation_paused`] and [`Renderer::set_frame_generation_idle`].
+    generation_paused: bool,
+    generation_idle: bool,
     /// The window's low latency mode, shared with the frame half
     /// ([`Renderer::low_latency`]).
     low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
@@ -4362,12 +4410,12 @@ pub(crate) struct RenderFrame {
     /// upscaler off gives back the scale the game had before it.
     upscale_scale: f32,
     /// Whether `upscale_scale` was set by name ([`Renderer::set_render_scale`]) since the mode
-    /// or the quality last chose it. DLSS draws at NGX's recommended size only while it was not.
+    /// or the quality last chose it. DLSS draws at NVIDIA's recommended size only while it was not.
     upscale_scale_by_name: bool,
-    /// Whether the render size is the one NGX recommended, rather than the output's times a
+    /// Whether the render size is the one NVIDIA recommended, rather than the output's times a
     /// scale.
     dlss_sized: bool,
-    /// NGX's last recommendation: for which output and mode, and the size (`None` where NGX
+    /// NVIDIA's last recommendation: for which output and mode, and the size (`None` where NVIDIA
     /// has none). Asked again only when either changes, or the upscaler is made again.
     dlss_recommended: Option<(DlssSizeKey, Option<[u32; 2]>)>,
     /// The switch on top of [`RenderCaps::dlss`] ([`Renderer::set_dlss`]).
@@ -4420,6 +4468,9 @@ pub(crate) struct RenderFrame {
     /// markers (see [`FrameSettings`]).
     low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
     latency_frame: u64,
+    /// The display's refresh rate, and what frame generation's dynamic mode aims at; 0 unknown.
+    refresh_rate: f32,
+    generation_target: f32,
 
     scene: ScenePipelines,
     /// The frame bind group layout per tier (Full only where the GPU has it).
@@ -4550,9 +4601,6 @@ pub(crate) struct RenderFrame {
     /// Whether the last frame was denoised by Ray Reconstruction. A frame that switches either
     /// way starts the upscaler's history over, since the other one drew the frames between.
     ray_reconstructed: bool,
-    /// Whether the last frame's graph submitted the part before a submitting group early
-    /// (DLSS's older path; 28e spliced it away).
-    submitted_early: bool,
     /// What the last upscaled frame was drawn with; a change throws the history away.
     upscale_key: Option<UpscaleKey>,
     /// Which fallbacks have been said in the log (DLSS to FSR, an upscaler to TAA), so each
@@ -4948,6 +4996,18 @@ impl Renderer {
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(RenderError::SurfaceUnsupported)?;
         config.format = format.ok_or(RenderError::SurfaceUnsupported)?;
+        // Streamline's Frame Generation takes no sRGB swapchain on Vulkan, so there the window's
+        // images are the same bytes under a plain format, drawn through sRGB views
+        // ([`window_view`]). (wgpu makes every D3D12 swapchain that way.)
+        #[cfg(windows)]
+        if crate::streamline::serves(&device)
+            && config.format.is_srgb()
+            && adapter.get_info().backend == wgpu::Backend::Vulkan
+            && caps.formats.contains(&config.format.remove_srgb_suffix())
+        {
+            config.view_formats = vec![config.format];
+            config.format = config.format.remove_srgb_suffix();
+        }
         // `vsync` is where the window starts; `vsync` and `vsync_mode` by name change it later.
         let vsync_mode = match vsync {
             true => crate::VsyncMode::On,
@@ -5106,10 +5166,10 @@ impl Renderer {
 
     /// A wgpu instance configured from the environment (`WGPU_BACKEND` and friends).
     ///
-    /// Where DLSS was asked for ([`crate::allow_dlss`] or `ACKEE_DLSS=on`) and can run through
-    /// Vulkan -- an NVIDIA GPU picked on Vulkan, the `ackee_ngx` shim beside the executable --
-    /// the instance carries the Vulkan extensions NGX needs, which can only be enabled here.
-    /// Everywhere else it is the plain instance, created exactly as without DLSS.
+    /// Where DLSS or a low latency mode was asked for ([`crate::allow_dlss`],
+    /// [`crate::allow_low_latency`]) and NVIDIA Streamline runs, the instance is made through it,
+    /// which can only be done here. Everywhere else it is the plain instance, created exactly as
+    /// without DLSS.
     ///
     /// D3D12 is given DXC by path and the Agility SDK where one is beside the executable
     /// ([`crate::backend`], Phase 28b), rather than wgpu's default compiler, which quietly
@@ -5166,11 +5226,10 @@ impl Renderer {
         caps.wide_atomics &=
             caps.gpu_driven && device_features.contains(RenderCaps::WIDE_ATOMIC_FEATURES);
         // DLSS as the adapter allows it, narrowed to what the device was created with: the
-        // questions `detect` asked of the adapter, then, on Vulkan, whether the instance and
-        // device carry NGX's extensions (`dlss_device`).
+        // questions `detect` asked of the adapter, then whether Streamline serves the device.
         let why_no_dlss = RenderCaps::why_no_dlss(&adapter, &device, caps.tier);
         caps.dlss &= why_no_dlss.is_none();
-        // Ray Reconstruction on top of DLSS and ray queries as the device has them; the shim
+        // Ray Reconstruction on top of DLSS and ray queries as the device has them; Streamline
         // is only asked where DLSS already runs.
         let why_no_ray_reconstruction = RenderCaps::why_no_ray_reconstruction(&adapter, &caps);
         caps.ray_reconstruction = why_no_ray_reconstruction.is_none();
@@ -5986,6 +6045,7 @@ impl Renderer {
             physical_camera: None,
             profiler_frame: None,
             latency_frame: 0,
+            start_held: std::time::Duration::ZERO,
             post_effects: Default::default(),
             render_scale: RenderScale {
                 scale: 1.0,
@@ -5994,7 +6054,10 @@ impl Renderer {
             },
             dlss: true,
             dlss_model: ackee_upscale::dlss::DlssModel::Auto,
-            frame_generation: frame_generation.enabled(),
+            frame_generation: frame_generation.mode(),
+            frame_generation_paused: false,
+            refresh_rate: 0.0,
+            generation_target: 0.0,
             vsync: Default::default(),
             dynamic: DynamicRequest {
                 enabled: dynamic.enabled,
@@ -6039,10 +6102,16 @@ impl Renderer {
         // (`with_surface_hdr`).
         let low_latency =
             crate::low_latency::LowLatency::unavailable(crate::low_latency::Unavailable::NoWindow);
+        #[cfg(windows)]
+        let streamline = crate::streamline::guard(&device);
         let mut renderer = Self {
+            #[cfg(windows)]
+            _streamline: streamline,
             assets: RenderAssets {
                 frame_rate_limit: 0.0,
                 display_refresh_rate: 0.0,
+                generation_paused: false,
+                generation_idle: false,
                 low_latency: std::sync::Arc::clone(&low_latency),
                 caps,
                 detected_caps: caps,
@@ -6120,7 +6189,6 @@ impl Renderer {
                 ray_reconstruction_failed: std::sync::atomic::AtomicBool::new(false),
                 ray_reconstruction_guides: None,
                 ray_reconstructed: false,
-                submitted_early: false,
                 upscale_key: None,
                 upscale_fallbacks_logged: [false; 2],
                 frame_generation,
@@ -6157,6 +6225,8 @@ impl Renderer {
                 profiler_frame: None,
                 low_latency,
                 latency_frame: 0,
+                refresh_rate: 0.0,
+                generation_target: 0.0,
                 frame_layout_full,
                 frame_layout_downlevel,
                 shadow_sampler,
@@ -6363,7 +6433,7 @@ impl Renderer {
     /// The GPU features this renderer draws without, each with why (Phase 28k): what the
     /// editor's Problems panel lists, so a card that looks as if it should trace or draw with
     /// mesh shaders says what stopped it -- most often a missing DXC on D3D12. Asks the device
-    /// and, where DLSS was asked for, the NGX shim, so it is for a panel to ask once, not a
+    /// and, where DLSS was asked for, NVIDIA Streamline, so it is for a panel to ask once, not a
     /// frame to ask every time. Empty on the Downlevel tier, whose limits are the tier's.
     pub fn features_off(&self) -> Vec<(&'static str, String)> {
         let caps = *self.caps();
@@ -6703,13 +6773,13 @@ impl RenderFrame {
 }
 
 impl Renderer {
-    /// Chooses the network DLSS Super Resolution runs: NGX's default for each quality mode
-    /// ([`DlssModel::Auto`](ackee_upscale::dlss::DlssModel::Auto), the default), the
-    /// Transformer model, or the CNN model NVIDIA has deprecated. Kept on any machine, so a
-    /// game's options menu reads back what it wrote; acted on while DLSS draws, from the next
-    /// frame, by creating NGX's feature again -- one frame, with the upscaler's history reset,
-    /// as a new quality mode does. Ray Reconstruction has no CNN model: while it draws, the
-    /// choice waits for Super Resolution.
+    /// Chooses the network DLSS Super Resolution runs: NVIDIA's choice for the quality mode and
+    /// the card ([`DlssModel::Auto`](ackee_upscale::dlss::DlssModel::Auto), the default), either
+    /// generation of the Transformer model, or the CNN model NVIDIA has deprecated. Kept on any
+    /// machine, so a game's options menu reads back what it wrote; acted on while DLSS draws, from
+    /// the next frame, by making the feature again -- with the upscaler's history reset, as a new
+    /// quality mode does. While Ray Reconstruction draws, which has models of its own, the choice
+    /// waits for Super Resolution.
     pub fn set_dlss_model(&mut self, model: ackee_upscale::dlss::DlssModel) {
         self.assets.settings.dlss_model = model;
         if let Some(frame) = self.frame.eager() {
@@ -6722,11 +6792,11 @@ impl Renderer {
         self.assets.settings.dlss_model
     }
 
-    /// The model DLSS Super Resolution runs: `Transformer` or `Cnn`, never `Auto`; `None` while
-    /// DLSS does not draw or before its first frame. A CNN request that NGX did not take -- a
-    /// DLSS library without the CNN model, or a driver-side override such as the NVIDIA app's
-    /// DLSS model presets -- reads `Transformer`, which is how a menu can say the CNN model is
-    /// not available here. See [`ackee_upscale::dlss::Dlss::active_model`].
+    /// The model DLSS Super Resolution runs, never `Auto`; `None` while DLSS does not draw or
+    /// before its first frame. It is not the one asked for where NVIDIA's library did not take
+    /// that -- one without the model, or one chosen for every game in the NVIDIA app -- which is
+    /// how a menu can say a model is not available here. See
+    /// [`ackee_upscale::dlss::Dlss::active_model`].
     pub fn dlss_model_active(&self) -> Option<ackee_upscale::dlss::DlssModel> {
         if !self.upscaling() {
             return None;
@@ -8987,7 +9057,7 @@ impl Renderer {
 
     /// Render size over output size, along each axis: dynamic resolution's while it runs
     /// ([`Renderer::dynamic_resolution_running`]), the upscaler's while one draws (the
-    /// horizontal ratio of NGX's recommended size while DLSS draws at it), and the one
+    /// horizontal ratio of NVIDIA's recommended size while DLSS draws at it), and the one
     /// [`Renderer::set_render_scale`] last set otherwise.
     pub fn render_scale(&self) -> f32 {
         self.frame.published().render_scale
@@ -9022,7 +9092,7 @@ impl Renderer {
     /// against the scene's depth buffer, which is no longer the output's size.
     ///
     /// While an upscaling mode is chosen ([`AntiAliasing::upscales`]) this sets the scale it
-    /// draws at instead, over what its quality mode chose (and over NGX's recommended size,
+    /// draws at instead, over what its quality mode chose (and over NVIDIA's recommended size,
     /// for DLSS), and no higher than 1: an upscaler reconstructs the output from below it. The
     /// scale without one is kept for when it is turned off.
     ///
@@ -9124,7 +9194,7 @@ impl RenderFrame {
         }
     }
 
-    /// Works the render size out from the output's and the scale in force (or NGX's
+    /// Works the render size out from the output's and the scale in force (or NVIDIA's
     /// recommendation while DLSS draws), and resizes what is sized by it. Everything but the
     /// post chain sizes itself on the frame it is next used. Returns whether the size changed.
     fn apply_render_size(&mut self) -> bool {
@@ -9144,7 +9214,7 @@ impl RenderFrame {
     }
 
     /// The render size at `scale` of the output's. While dynamic resolution runs and DLSS
-    /// draws, each side is kept inside the range NGX evaluates the quality mode at without
+    /// draws, each side is kept inside the range NVIDIA evaluates the quality mode at without
     /// recreating its feature.
     fn size_at(&self, scale: f32) -> (u32, u32) {
         let scaled = |v: u32| ((v as f32 * scale).round() as u32).clamp(1, 16384);
@@ -9157,9 +9227,9 @@ impl RenderFrame {
         }
     }
 
-    /// The render size NGX recommends for the output and the quality mode, while DLSS draws
+    /// The render size NVIDIA recommends for the output and the quality mode, while DLSS draws
     /// and neither a scale set by name nor dynamic resolution chooses it; `None` otherwise,
-    /// and where NGX has no recommendation. Makes the upscaler if it is not made yet, since
+    /// and where NVIDIA has no recommendation. Makes the upscaler if it is not made yet, since
     /// the recommendation is its to give.
     fn dlss_recommended_size(&mut self) -> Option<[u32; 2]> {
         if !self.upscaling()
@@ -9304,13 +9374,13 @@ impl RenderFrame {
     /// FSR 3.1 port in `ackee_upscale::fsr3`) for FSR and wherever DLSS does not. The portable
     /// FSR is our shader and our history, so a frame drawn twice is the same frame twice.
     ///
-    /// [`RenderCaps::dlss`] is answered without starting NGX, so DLSS can still turn out not to
-    /// run here (an old driver, no `nvngx_dlss.dll`): that is said once in the log, the axis
+    /// [`RenderCaps::dlss`] is answered without making the feature, so DLSS can still turn out not
+    /// to run here: that is said once in the log, the axis
     /// goes off for good, and the portable FSR draws.
     fn make_upscaler(&mut self, mode: AntiAliasing) -> ActiveUpscaler {
         debug_assert!(mode.upscales(), "only an upscaling mode makes an upscaler");
         if mode == AntiAliasing::Dlss && self.upscaler_available(mode) {
-            match ackee_upscale::dlss::Dlss::new(&self.device, &self.queue) {
+            match ackee_upscale::dlss::Dlss::new(&self.device) {
                 Ok(mut dlss) => {
                     dlss.set_quality(self.post.settings.upscaler_quality);
                     dlss.set_model(self.dlss_model);
@@ -9356,14 +9426,6 @@ impl Renderer {
     /// Whether the last frame was denoised and upscaled by DLSS Ray Reconstruction.
     pub fn ray_reconstruction_active(&self) -> bool {
         self.frame.published().ray_reconstructed
-    }
-
-    /// Whether the last frame went to the GPU in more than one submission because its upscaler
-    /// or frame generator submitted the encoder it was handed: DLSS on its older path (an
-    /// `ackee_ngx.dll` older than interface 6 on D3D12, or `ACKEE_DLSS_SPLICE=off`). Since 28e
-    /// DLSS splices its work into the frame and this is `false`.
-    pub fn frame_submitted_early(&self) -> bool {
-        self.frame.published().submitted_early
     }
 
     /// The Ray Reconstruction guides the last frame that drew with it wrote, read back at the
@@ -9420,7 +9482,7 @@ impl Renderer {
         }))
     }
 
-    /// Whether anything of Ray Reconstruction has been made on this renderer: the NGX feature,
+    /// Whether anything of Ray Reconstruction has been made on this renderer: the NVIDIA feature,
     /// its guide pass and targets, or the pre-pass's guide pipelines. None of it is until a
     /// frame draws with it.
     pub fn ray_reconstruction_resources(&self) -> bool {
@@ -9488,7 +9550,7 @@ impl RenderFrame {
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if slot.is_none() {
-            match ackee_upscale::dlss::DlssRayReconstruction::new(&self.device, &self.queue) {
+            match ackee_upscale::dlss::DlssRayReconstruction::new(&self.device) {
                 Ok(rr) => {
                     tracing::info!(
                         backend = ?rr.backend(),
@@ -9973,6 +10035,7 @@ impl RenderFrame {
         // out first, before the surface changes under it.
         self.flush_real_present();
         self.frame_generation.set_pending(false);
+        self.rest_streamline_generation();
         match &mut self.target {
             Target::Surface { surface, config } => {
                 config.width = width;
@@ -10013,16 +10076,74 @@ impl Renderer {
     /// other renderer (headless runs, replays, screenshots, `ackee render`, the editor)
     /// stores it, reads it back, and draws exactly what it draws without it. See
     /// `crate::frame_generation` (in the crate's source) for what a generating frame does.
-    pub fn set_frame_generation(&mut self, enabled: bool) {
-        self.assets.settings.frame_generation = enabled;
+    ///
+    /// Takes `true` for twice the frames, or a [`FrameGenerationMode`](crate::FrameGenerationMode);
+    /// one the machine cannot do draws the most it can.
+    pub fn set_frame_generation(&mut self, mode: impl Into<crate::FrameGenerationMode>) {
+        let mode = mode.into();
+        self.assets.settings.frame_generation = mode;
         if let Some(frame) = self.frame.eager() {
-            frame.frame_generation.set_enabled(enabled);
+            frame.frame_generation.set_mode(mode);
         }
     }
 
-    /// What [`Renderer::set_frame_generation`] last set; off by default.
+    /// Whether [`Renderer::set_frame_generation`] last asked for any; off by default.
     pub fn frame_generation(&self) -> bool {
+        self.frame_generation_mode().is_on()
+    }
+
+    /// What [`Renderer::set_frame_generation`] last set.
+    pub fn frame_generation_mode(&self) -> crate::FrameGenerationMode {
         self.assets.settings.frame_generation
+    }
+
+    /// Pauses frame generation, or goes on with it, whatever is asked for: while a game is
+    /// paused or loading, or shows a menu over the whole screen, there is no motion to
+    /// generate from, and NVIDIA asks for none. Only DLSS Frame Generation through Streamline
+    /// takes it; what was asked for is kept.
+    ///
+    /// The game's own say (`frame_generation_paused` by name), for the menus only it knows of;
+    /// the engine pauses it by itself while the game clock is paused or a scene is loading
+    /// ([`Renderer::set_frame_generation_idle`]).
+    pub fn set_frame_generation_paused(&mut self, paused: bool) {
+        self.assets.generation_paused = paused;
+        self.assets.settings.frame_generation_paused = paused || self.assets.generation_idle;
+    }
+
+    /// What [`Renderer::set_frame_generation_paused`] last said.
+    pub fn frame_generation_paused(&self) -> bool {
+        self.assets.generation_paused
+    }
+
+    /// The engine's own say of the same: the game is paused, or loading.
+    pub fn set_frame_generation_idle(&mut self, idle: bool) {
+        self.assets.generation_idle = idle;
+        self.assets.settings.frame_generation_paused = idle || self.assets.generation_paused;
+    }
+
+    /// The most frames shown for each one drawn that this window can do: 0 where it generates
+    /// none, 2 with FSR 3 or on an RTX 40 card, up to 6 on an RTX 50. What
+    /// `frame_generation_max` says by name.
+    pub fn frame_generation_max(&self) -> u8 {
+        match self.frame_generation_available() {
+            true => self.frame.published().generation_capability.most,
+            false => 0,
+        }
+    }
+
+    /// How many frames were shown for the last one drawn: 1 while none are generated.
+    pub fn frame_generation_multiplier(&self) -> u8 {
+        self.frame.published().generation_times
+    }
+
+    /// The frame rate the dynamic mode aims at; 0, the default, is the display's.
+    pub fn set_frame_generation_target(&mut self, fps: f32) {
+        self.assets.settings.generation_target = if fps.is_finite() { fps.max(0.0) } else { 0.0 };
+    }
+
+    /// See [`Renderer::set_frame_generation_target`].
+    pub fn frame_generation_target(&self) -> f32 {
+        self.assets.settings.generation_target
     }
 
     /// Whether this renderer can generate frames: it presents (a window), draws on the Full
@@ -10050,6 +10171,23 @@ impl Renderer {
     /// `"fsr3 frame generation"`), or `None` before one is made.
     pub fn frame_generator(&self) -> Option<&'static str> {
         self.frame.published().frame_generator
+    }
+
+    /// How much later the last frame could have started and still been drawn as soon, while the
+    /// engine presents generated frames on a render thread: how long the main thread waited to
+    /// hand the frame over, and how long the draw before it waited for the presenter with
+    /// nothing of its own submitted. `None` at any other time, and where NVIDIA Streamline
+    /// presents, whose Reflex holds the frame's start itself.
+    pub fn frame_start_slack(&self) -> Option<std::time::Duration> {
+        let idled = self.frame.published().presenter_idled?;
+        self.pipelined().then_some(self.frame.last_waited + idled)
+    }
+
+    /// Says that the next frame's start is held for `held`, on the strength of
+    /// [`Renderer::frame_start_slack`], so that the render thread does not take the wait for a
+    /// simulation slower than the draw.
+    pub fn hold_frame_start(&mut self, held: std::time::Duration) {
+        self.assets.settings.start_held = held;
     }
 
     /// How many images this renderer has presented, generated ones included.
@@ -10146,7 +10284,7 @@ impl RenderFrame {
         let Some(acquired) = self.acquire()? else {
             return Ok(false);
         };
-        let view = acquired.texture().create_view(&Default::default());
+        let view = window_view(acquired.texture(), self.color_format);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -10190,13 +10328,131 @@ impl Renderer {
 }
 
 impl RenderFrame {
+    /// The V-Sync mode in force: what was asked for, or none while Streamline's Frame Generation
+    /// stands behind a Vulkan swapchain, where the two do not run together.
+    fn effective_vsync_mode(&self) -> crate::VsyncMode {
+        let vulkan = self.adapter.get_info().backend == wgpu::Backend::Vulkan;
+        match self.frame_generation.behind_swapchain() && vulkan && self.vsync_mode.waits() {
+            true => crate::VsyncMode::Off,
+            false => self.vsync_mode,
+        }
+    }
+
+    /// Whether this window's frames are to be generated by Streamline, behind its swapchain:
+    /// frame generation is on, DLSS draws, and Streamline serves the window with its Reflex.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn wants_streamline_generation(&self) -> bool {
+        #[cfg(windows)]
+        {
+            matches!(self.target, Target::Surface { .. })
+                && self.frame_generation.enabled()
+                && self.frame_generation_available()
+                && !self.frame_generation.streamline_refused()
+                && self.post.settings.anti_aliasing == AntiAliasing::Dlss
+                && self.upscaling()
+                && self.upscaler_available(AntiAliasing::Dlss)
+                // Its frame generation takes sRGB and HDR10 windows, not scRGB ones.
+                && self.color_format != wgpu::TextureFormat::Rgba16Float
+                && self.low_latency.generates_frames()
+                && crate::streamline::serves(&self.device)
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Puts Streamline's Frame Generation behind the window's swapchain, or takes it away,
+    /// where that is not how it is: the swapchain is made again. Between frames, before the
+    /// window's texture is acquired.
+    fn place_streamline_generation(&mut self) {
+        #[cfg(windows)]
+        {
+            let wanted = self.wants_streamline_generation();
+            if wanted == self.frame_generation.behind_swapchain() {
+                return;
+            }
+            self.flush_real_present();
+            // The generator is let go, which switches it off; then the swapchain goes, whose
+            // end the plugin has to see; then the plugin changes; and the new swapchain is made
+            // with it, or without.
+            self.frame_generation.release();
+            self.frame_generation.set_behind_swapchain(wanted);
+            self.low_latency.require(wanted);
+            let mut present_mode = self.effective_vsync_mode().choose(&self.present_modes);
+            let mut failed = None;
+            if let Target::Surface { surface, config } = &mut self.target {
+                let (device, low_latency) = (&self.device, &self.low_latency);
+                low_latency.reconfigure(|| {
+                    crate::streamline::discard_swapchain(device, surface);
+                    failed = ackee_upscale::dlss::sl_generation::load(wanted).err();
+                    config.present_mode = present_mode;
+                    surface.configure(device, config);
+                });
+            }
+            if let Some(error) = failed {
+                // The plugin is as it was, and the swapchain made for it either way.
+                self.frame_generation
+                    .refuse_streamline(&crate::caps::why(&error));
+                self.frame_generation.set_behind_swapchain(false);
+                self.low_latency.require(false);
+                present_mode = self.effective_vsync_mode().choose(&self.present_modes);
+                if let Target::Surface { surface, config } = &mut self.target
+                    && config.present_mode != present_mode
+                {
+                    config.present_mode = present_mode;
+                    self.low_latency
+                        .reconfigure(|| surface.configure(&self.device, config));
+                }
+            }
+            tracing::info!(
+                on = self.frame_generation.behind_swapchain(),
+                ?present_mode,
+                "DLSS Frame Generation behind the window's swapchain"
+            );
+        }
+    }
+
+    /// Streamline generates nothing until the next frame says so: before the window's swapchain
+    /// changes under it, as NVIDIA asks.
+    fn rest_streamline_generation(&mut self) {
+        #[cfg(windows)]
+        if self.frame_generation.behind_swapchain() {
+            self.frame_generation.release();
+        }
+    }
+
+    /// Tells Streamline what to make of the frame being drawn.
+    #[cfg(windows)]
+    fn steer_streamline_generation(&mut self) {
+        let vsync = matches!(
+            &self.target,
+            Target::Surface { config, .. } if crate::presentation::waits_for_display(config.present_mode)
+        );
+        let known = |rate: f32| (rate > 0.0).then_some(rate);
+        let limits = crate::frame_generation::DisplayLimits {
+            direct3d: self.adapter.get_info().backend == wgpu::Backend::Dx12,
+            vsync,
+            refresh: known(self.refresh_rate),
+            target: known(self.generation_target),
+        };
+        // The render size it works its motion on while the size moves: the middle of the range.
+        let dynamic_resolution = self.dynamic.controller.as_ref().map(|controller| {
+            let (least, most) = controller.bounds();
+            let (width, height) = self.size_at((least + most) * 0.5);
+            [width, height]
+        });
+        let drawn = std::time::Duration::from_secs_f32(self.frame_real_delta.clamp(0.0, 1.0));
+        self.frame_generation
+            .steer(limits, drawn, dynamic_resolution);
+    }
+
     /// The window's surface takes the present mode for `mode`, where it is not what it has.
     fn apply_vsync_mode(&mut self, mode: crate::VsyncMode) {
         self.vsync_mode = mode;
-        let present_mode = mode.choose(&self.present_modes);
+        let present_mode = self.effective_vsync_mode().choose(&self.present_modes);
         if matches!(&self.target, Target::Surface { config, .. } if config.present_mode != present_mode)
         {
             self.flush_real_present();
+            self.rest_streamline_generation();
         }
         if let Target::Surface { surface, config } = &mut self.target
             && config.present_mode != present_mode
@@ -10296,6 +10552,7 @@ impl Renderer {
     /// said; 0 where nobody has said (headless, or a platform that does not know).
     pub fn set_display_refresh_rate(&mut self, hz: f32) {
         self.assets.display_refresh_rate = if hz.is_finite() { hz.max(0.0) } else { 0.0 };
+        self.assets.settings.refresh_rate = self.assets.display_refresh_rate;
     }
 
     /// See [`Renderer::set_display_refresh_rate`].
@@ -10339,7 +10596,7 @@ impl Renderer {
     /// Sets dynamic resolution's frame budget and bounds, sanitized
     /// ([`DynamicResolution::sanitized`](crate::DynamicResolution::sanitized)). Kept while
     /// it is off. While an upscaler draws, the upper bound is at most 1; while DLSS does, the
-    /// bounds are also kept inside the range NGX evaluates the quality mode at.
+    /// bounds are also kept inside the range NVIDIA evaluates the quality mode at.
     pub fn set_dynamic_resolution_settings(&mut self, settings: crate::DynamicResolution) {
         self.assets.settings.dynamic.settings = settings.sanitized();
         if let Some(frame) = self.frame.eager() {
@@ -10426,7 +10683,7 @@ impl RenderFrame {
     }
 
     /// The bounds the controller keeps to: the setting's, at most 1 while an upscaling mode
-    /// is chosen, and inside NGX's range while DLSS draws.
+    /// is chosen, and inside NVIDIA's range while DLSS draws.
     fn dynamic_bounds(&self) -> (f32, f32) {
         let settings = self.dynamic.settings.sanitized();
         let (mut lower, mut upper) = (settings.min, settings.max);
@@ -10447,7 +10704,7 @@ impl RenderFrame {
         (lower, upper)
     }
 
-    /// NGX's range of render sizes for the quality mode at the output, while DLSS draws.
+    /// NVIDIA's range of render sizes for the quality mode at the output, while DLSS draws.
     fn dlss_dynamic_range(&mut self) -> Option<([u32; 2], [u32; 2])> {
         if !self.upscaling() || self.post.settings.anti_aliasing != AntiAliasing::Dlss {
             return None;
@@ -10592,7 +10849,7 @@ impl RenderFrame {
             self.late_target = None;
             return false;
         }
-        let (width, height, format) = (config.width, config.height, config.format);
+        let (width, height, format) = (config.width, config.height, self.color_format);
         let fits = self.late_target.as_ref().is_some_and(|(texture, _)| {
             (texture.width(), texture.height(), texture.format()) == (width, height, format)
         });
@@ -10680,26 +10937,14 @@ impl RenderFrame {
             self.frame_generation.release();
             return (false, false);
         }
-        // DLSS's generator where DLSS Super Resolution draws the frame (not the FSR it may
-        // have fallen back to), FSR 3's everywhere else.
-        let dlss_upscales = self.upscaling()
-            && self.post.settings.anti_aliasing == AntiAliasing::Dlss
-            && matches!(
-                self.upscaler
-                    .get_mut()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                Some((_, ActiveUpscaler::Dlss(_)))
-            );
-        let adapter = self.adapter.get_info();
+        let behind_swapchain = self.frame_generation.behind_swapchain();
         let sources = &self.shader_sources;
         let defines = shader_defines(&self.caps);
         self.frame_generation.ensure(
             &self.device,
-            &self.queue,
-            &adapter,
             self.color_format,
             (self.output_width, self.output_height),
-            dlss_upscales,
+            behind_swapchain,
             || match sources.build("frame_generation_present.wgsl", &defines) {
                 Ok(source) => Some(source),
                 Err(error) => {
@@ -14149,6 +14394,7 @@ impl Renderer {
             physical_camera,
             profiler_frame: ackee_core::profile::current_frame(),
             latency_frame: self.assets.low_latency.current_frame(),
+            start_held: std::mem::take(&mut self.assets.settings.start_held),
             ..self.assets.settings.clone()
         }
     }
@@ -14194,10 +14440,14 @@ impl RenderFrame {
             physical_camera,
             profiler_frame,
             latency_frame,
+            start_held,
             render_scale,
             dlss,
             dlss_model,
             frame_generation,
+            frame_generation_paused,
+            refresh_rate,
+            generation_target,
             vsync,
             dynamic,
             debug_view,
@@ -14288,7 +14538,16 @@ impl RenderFrame {
         self.frame_camera_physical = physical_camera;
         self.profiler_frame = profiler_frame;
         self.latency_frame = latency_frame;
-        self.frame_generation.set_enabled(frame_generation);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.copy_schedule.start_held = start_held;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = start_held;
+        self.frame_generation.set_mode(frame_generation);
+        self.frame_generation.set_paused(frame_generation_paused);
+        self.refresh_rate = refresh_rate;
+        self.generation_target = generation_target;
         if vsync != self.vsync_mode {
             self.apply_vsync_mode(vsync);
         }
@@ -16140,6 +16399,8 @@ impl RenderFrame {
         // A real frame the last frame left waiting goes out before this one is drawn: late
         // rather than never, whoever forgot to present it.
         self.present_pending()?;
+        // Before the window's texture is acquired, since it may make the swapchain again.
+        self.place_streamline_generation();
         // Whether the frame before this one generated, which the generator's history needs;
         // taken before anything can skip this frame, so a skipped frame starts it over.
         let generation_continues = self.frame_generation.take_continuing();
@@ -16486,7 +16747,22 @@ impl RenderFrame {
             near: camera.near,
             far: camera.far,
             depth_of_field: settings.depth_of_field.filter(|_| camera.perspective),
-            motion_blur: settings.motion_blur.filter(|_| camera.perspective),
+            // NVIDIA asks for half the motion blur while its Frame Generation runs: a blur is as
+            // long as a drawn frame, and twice the frames or more are shown.
+            motion_blur: settings
+                .motion_blur
+                .filter(|_| camera.perspective)
+                .map(|blur| {
+                    match self.frame_generation.behind_swapchain()
+                        && !self.frame_generation.paused()
+                    {
+                        true => crate::MotionBlur {
+                            shutter: blur.shutter * 0.5,
+                            ..blur
+                        },
+                        false => blur,
+                    }
+                }),
             debug: match self.debug_view {
                 DebugView::CircleOfConfusion => 1,
                 DebugView::Velocity => 2,
@@ -16519,6 +16795,16 @@ impl RenderFrame {
         let (generating, generation_targets_made) = match self.presents() {
             true => self.frame_generation_frame(),
             false => (false, false),
+        };
+        // Streamline's Frame Generation is told what to make of this frame, or to pause: a
+        // paused frame is drawn and presented as one that generates nothing.
+        #[cfg(windows)]
+        let generating = {
+            if generating && self.frame_generation.behind_swapchain() {
+                self.steer_streamline_generation();
+            }
+            generating
+                && !(self.frame_generation.behind_swapchain() && self.frame_generation.paused())
         };
         // A frame that was to generate late and cannot (its generator could not be made)
         // acquires here instead, as any other frame does at the top.
@@ -19270,6 +19556,17 @@ impl RenderFrame {
                 scope.placement(lens_picture),
             );
         }
+        // Streamline's features find their camera by the frame's number, which its latency
+        // markers carry too.
+        #[cfg(windows)]
+        if crate::streamline::serves(&self.device) {
+            let world_to_view = camera.projection.inverse() * view_proj;
+            let camera = self
+                .frame_generation
+                .track_camera((world_to_view, camera.projection));
+            let number = self.frame_generation.number_frame(self.latency_frame);
+            ackee_upscale::dlss::streamline::begin_frame(number, Some(camera));
+        }
         // A generating frame's numbers: the upscaler's sizes and jitter, the camera without the
         // jitter, and whether the generator starts over (see `frame_generation.rs`).
         let generation_frame = generating.then(|| {
@@ -19322,7 +19619,7 @@ impl RenderFrame {
         }
         let surface_view = surface_texture
             .as_ref()
-            .map(|t| t.texture().create_view(&Default::default()));
+            .map(|t| window_view(t.texture(), self.color_format));
         // A generating frame draws the HUD-less frame into a texture of its own: the window's
         // texture takes the generated frame, and the real one is put together when presented.
         let generation_targets = self
@@ -19923,24 +20220,6 @@ impl RenderFrame {
             .zip(self.virtual_geometry.as_ref())
             .map(|(rays, virtual_geometry)| (virtual_geometry.buffers().pages, rays.entries()));
         let cluster_recording = cluster_rays.as_ref().filter(|_| cluster_frame);
-        // Whether the upscaler and the frame generator submit the encoder they are handed:
-        // DLSS's did until 28e and still do with an older shim on D3D12 or with
-        // `ACKEE_DLSS_SPLICE=off`, and the graph then submits everything before them first.
-        // Otherwise they splice their work into the frame and nothing is submitted early.
-        let upscaler_submits = upscale_frame.is_some()
-            && ((ray_reconstruction
-                && ray_reconstruction_upscaler
-                    .lock()
-                    .expect("not poisoned")
-                    .as_ref()
-                    .is_some_and(|rr| rr.submits()))
-                || upscaler
-                    .lock()
-                    .expect("not poisoned")
-                    .as_ref()
-                    .is_some_and(|(_, active)| active.submits()));
-        let generator_submits = generation_frame.is_some() && frame_generation.submits();
-
         // The frame's recording groups (Phase 23): each records into an encoder of its own, the
         // pool's at once on the worker pool, and the GPU is handed them in this order.
         let mut graph = RenderGraph::new();
@@ -22586,11 +22865,8 @@ impl RenderFrame {
                 reads.extend(finished);
                 reads.push(normals);
             }
-            // On this thread, in order: DLSS splices its work into the group's commands (or, on
-            // its older path, submits the encoder it is handed).
-            graph.begin_group(
-                RecordingGroup::in_order("record upscale").submitting(upscaler_submits),
-            );
+            // On this thread, in order: DLSS splices its work into the group's commands.
+            graph.begin_group(RecordingGroup::in_order("record upscale"));
             graph.add_pass("upscale", &reads, &[upscaled], move |ctx| {
                 // Pooled (dynamic resolution), the upscaler reads copies at the capacity, with
                 // this frame's render size in their corner.
@@ -22643,7 +22919,7 @@ impl RenderFrame {
                         ),
                         specular_hit_distance: Some(textures.hit_distance),
                         // How the image in each reflection moved: the trace's motion where a
-                        // ray was traced, the surface's elsewhere. Without it NGX works the
+                        // ray was traced, the surface's elsewhere. Without it NVIDIA works the
                         // motion out from the hit distance, which is right for a mirror and
                         // guesswork for a rough lobe or a moving reflector.
                         specular_motion: Some(textures.specular_motion),
@@ -22844,12 +23120,7 @@ impl RenderFrame {
                     surface_texture.as_ref(),
                 ) {
                     let generated = graph.import("generated frame", view);
-                    // DLSS's generator splices its work in as its upscaler does (or submits the
-                    // encoder it is handed, on the older path).
-                    graph.begin_group(
-                        RecordingGroup::in_order("record frame generation")
-                            .submitting(generator_submits),
-                    );
+                    graph.begin_group(RecordingGroup::in_order("record frame generation"));
                     graph.add_pass(
                         "frame generation",
                         &[output, layer, scene_depth, velocity],
@@ -22936,11 +23207,8 @@ impl RenderFrame {
             graph.audit_tiles();
         }
         let mut recorded = graph
-            .record_submitting(device, graph_pool, timer, vec![head], &mut |commands| {
-                schedule.submit(device, queue, presenter, commands);
-            })
+            .record(device, graph_pool, timer, vec![head])
             .expect("the frame graph is well formed");
-        self.submitted_early = recorded.submitted_early;
         self.frame_passes = std::mem::take(&mut recorded.passes);
         for warning in recorded.tile_warnings.drain(..) {
             if self.tile_warnings.insert(warning.clone()) {
@@ -22988,7 +23256,8 @@ impl RenderFrame {
         let generated = match generation_frame.filter(|_| !late) {
             Some(frame) => {
                 let drew = self.frame_generation.finish_frame();
-                let present_generated = drew && !frame.reset;
+                let present_generated =
+                    drew && !frame.reset && !self.frame_generation.behind_swapchain();
                 if !present_generated && let Some(view) = surface_view.as_ref() {
                     self.frame_generation.record_real(&mut encoder, view);
                 }
@@ -23072,6 +23341,10 @@ impl RenderFrame {
                 let presented = self.present(texture, generated);
                 self.frame_generation
                     .set_pending(generated && presented.is_ok());
+                #[cfg(windows)]
+                if self.frame_generation.behind_swapchain() {
+                    self.frame_generation.after_present();
+                }
                 presented
             }
             None => Ok(()),
@@ -23754,7 +24027,13 @@ impl WindowStart {
         } = self;
         // Shown from now until the game's first frame: the build below is most of a cold start.
         crate::splash::begin(&surface, &device, &queue, &config);
-        let color_format = config.format;
+        // What the window is drawn in: its images' own format, or the view of them it is drawn
+        // through.
+        let color_format = config
+            .view_formats
+            .first()
+            .copied()
+            .unwrap_or(config.format);
         let health = crate::device_health::DeviceHealth::watch(&device);
         let mut renderer = Renderer::build(
             adapter,
@@ -23802,6 +24081,25 @@ async fn request_adapter(
 async fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let made = open_device(adapter).await?;
+    // The one Streamline serves, where it waits for one.
+    #[cfg(windows)]
+    crate::streamline::adopt(&made.0);
+    Ok(made)
+}
+
+/// The view a window's image is drawn through: in `format`, which the frame's passes were built
+/// for and which is sRGB where the image itself has to be a plain one (Streamline's window on
+/// Vulkan, configured to allow that one other view).
+fn window_view(texture: &wgpu::Texture, format: wgpu::TextureFormat) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        format: (texture.format() != format).then_some(format),
+        ..Default::default()
+    })
+}
+
+/// Makes [`request_device`]'s device.
+async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
         // A phone's cook (Phase 100A11).
         | wgpu::Features::TEXTURE_COMPRESSION_ASTC
@@ -23989,8 +24287,7 @@ async fn request_device(
         experimental_features,
         ..Default::default()
     };
-    // RTX Mega Geometry's extensions and opacity micromaps' (with NGX's beside them) where they
-    // were asked for and the adapter has them (crate::vulkan_device).
+    // RTX Mega Geometry's extensions and opacity micromaps' where they were asked for and the adapter has them (crate::vulkan_device).
     #[cfg(windows)]
     {
         let mut wanted = crate::vulkan_device::Wanted::default();
@@ -24015,11 +24312,6 @@ async fn request_device(
         if let Some(device) = crate::vulkan_device::request_device(adapter, &raised, wanted) {
             return Ok(device);
         }
-    }
-    // The same device with NGX's Vulkan extensions added, where DLSS can run on it; the plain
-    // one everywhere else, and wherever that fails.
-    if let Some(device) = crate::dlss_device::request_device(adapter, &descriptor) {
-        return Ok(device);
     }
     adapter
         .request_device(&descriptor)

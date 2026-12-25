@@ -1268,7 +1268,7 @@ mod tests {
                 "--source",
                 "Documents/shots/frame.png",
                 "--destination",
-                "/dist/game-ios/pulled/shots/frame.png"
+                to.to_str().unwrap()
             ]
         );
     }
@@ -1286,7 +1286,7 @@ mod tests {
             build[..6],
             [
                 "-project",
-                "/dist/game-ios/game.xcodeproj",
+                project.to_str().unwrap(),
                 "-scheme",
                 "game",
                 "-sdk",
@@ -1297,7 +1297,10 @@ mod tests {
         assert!(build.contains(&format!("id={}", phone.udid)));
         assert!(build.contains(&"-allowProvisioningUpdates".to_owned()));
         assert!(build.contains(&"-allowProvisioningDeviceRegistration".to_owned()));
-        assert_eq!(build.last().unwrap(), "SYMROOT=/dist/game-ios/build");
+        assert_eq!(
+            *build.last().unwrap(),
+            format!("SYMROOT={}", out.join("build").display())
+        );
         let build = xcodebuild_args(&project, "game", IosSdk::Simulator, out, None);
         assert_eq!(build[2], "-target");
         assert!(!build.contains(&"-allowProvisioningUpdates".to_owned()));

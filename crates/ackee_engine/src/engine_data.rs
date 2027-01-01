@@ -10,8 +10,9 @@
 //!
 //! - **pull** copies the source into the data component, inserting it where it is missing and
 //!   removing it where the source has gone;
-//! - **apply** writes a data component back into its source where they differ, so a system's
-//!   write reaches the engine.
+//! - **apply** writes the fields a system changed since the copy back into the source. The other
+//!   fields are left alone: a behaviour that dimmed the light or pushed the body meanwhile
+//!   keeps its change.
 //!
 //! Lights and cameras are pulled at the start of the frame (pre-update) and applied at the end
 //! (post-update). A body's velocity lives in the physics, so it is applied just before the
@@ -120,9 +121,29 @@ const _: () = {
     assert!(offset_of!(CameraData, active) == offset_of!(AckeeCameraData, active));
 };
 
+/// What was last copied out of the engine into a data component. Where the component differs
+/// from it, a system wrote; where only the source does, the engine or a behaviour did, and that
+/// write stands.
+#[derive(Debug, Clone, Copy)]
+struct Copied<T>(T);
+
+impl<T: Send + Sync + 'static> Component for Copied<T> {}
+
+/// `take_changes(&mut self, wrote, was)`: takes each field that differs between the two.
+macro_rules! take_changes {
+    ($($field:ident),+) => {
+        fn take_changes(&mut self, wrote: &Self, was: &Self) {
+            $(if wrote.$field != was.$field {
+                self.$field = wrote.$field;
+            })+
+        }
+    };
+}
+
 /// A data component kept beside an engine component.
 trait Mirror: Component + Copy + PartialEq {
     type Source: Component;
+    fn take_changes(&mut self, wrote: &Self, was: &Self);
     fn read(source: &Self::Source) -> Self;
     fn write(&self, source: &mut Self::Source);
 }
@@ -132,6 +153,7 @@ fn flag(on: bool) -> u32 {
 }
 
 impl Mirror for PointLightData {
+    take_changes!(color, intensity, range, temperature, radius, shadows);
     type Source = PointLight;
     fn read(l: &PointLight) -> Self {
         Self {
@@ -154,6 +176,17 @@ impl Mirror for PointLightData {
 }
 
 impl Mirror for SpotLightData {
+    take_changes!(
+        color,
+        intensity,
+        range,
+        inner_angle,
+        outer_angle,
+        temperature,
+        radius,
+        volumetric,
+        shadows
+    );
     type Source = SpotLight;
     fn read(l: &SpotLight) -> Self {
         Self {
@@ -182,6 +215,14 @@ impl Mirror for SpotLightData {
 }
 
 impl Mirror for DirectionalLightData {
+    take_changes!(
+        color,
+        intensity,
+        ambient,
+        temperature,
+        angular_diameter,
+        shadows
+    );
     type Source = DirectionalLight;
     fn read(l: &DirectionalLight) -> Self {
         Self {
@@ -204,6 +245,7 @@ impl Mirror for DirectionalLightData {
 }
 
 impl Mirror for CameraData {
+    take_changes!(fov_y_radians, near, far, active);
     type Source = Camera;
     fn read(c: &Camera) -> Self {
         Self {
@@ -226,23 +268,42 @@ fn finite<const N: usize>(v: [f32; N]) -> bool {
     v.iter().all(|x| x.is_finite())
 }
 
+/// Sets a data component and what it was copied from, touching neither where it is the same.
+fn publish<T: Component + Copy + PartialEq>(world: &mut World, entity: Entity, value: T) {
+    match world.get::<T>(entity) {
+        Some(old) if *old == value => {}
+        Some(_) => {
+            if let Some(slot) = world.get_mut::<T>(entity) {
+                *slot = value;
+            }
+        }
+        None => {
+            let _ = world.insert(entity, value);
+        }
+    }
+    match world.get_mut::<Copied<T>>(entity) {
+        Some(copied) => copied.0 = value,
+        None => {
+            let _ = world.insert(entity, Copied(value));
+        }
+    }
+}
+
+/// Removes a data component whose source has gone.
+fn retract<T: Component>(world: &mut World, entity: Entity) {
+    world.remove::<T>(entity);
+    world.remove::<Copied<T>>(entity);
+}
+
 fn pull<M: Mirror>(world: &mut World) {
+    // A write made after the last apply is not lost: it lands now.
+    apply::<M>(world);
     let fresh: Vec<(Entity, M)> = world
         .query::<(Entity, &M::Source)>()
         .map(|(e, s)| (e, M::read(s)))
         .collect();
     for (entity, value) in fresh {
-        match world.get::<M>(entity) {
-            Some(old) if *old == value => {}
-            Some(_) => {
-                if let Some(slot) = world.get_mut::<M>(entity) {
-                    *slot = value;
-                }
-            }
-            None => {
-                let _ = world.insert(entity, value);
-            }
-        }
+        publish(world, entity, value);
     }
     let with: Vec<Entity> = world.query::<(Entity, &M)>().map(|(e, _)| e).collect();
     let gone: Vec<Entity> = with
@@ -250,7 +311,7 @@ fn pull<M: Mirror>(world: &mut World) {
         .filter(|e| !world_has::<M::Source>(world, *e))
         .collect();
     for entity in gone {
-        world.remove::<M>(entity);
+        retract::<M>(world, entity);
     }
 }
 
@@ -258,45 +319,55 @@ fn world_has<T: Component>(world: &World, entity: Entity) -> bool {
     world.get::<T>(entity).is_some()
 }
 
+/// Writes what systems changed in the data components into their sources, field by field.
 fn apply<M: Mirror>(world: &mut World) {
-    let changed: Vec<(Entity, M)> = world
-        .query::<(Entity, &M, &M::Source)>()
-        .filter(|(_, m, s)| M::read(s) != **m)
-        .map(|(e, m, _)| (e, *m))
+    let changed: Vec<(Entity, M, M)> = world
+        .query::<(Entity, &M, &Copied<M>)>()
+        .filter(|(_, m, was)| **m != was.0)
+        .map(|(e, m, was)| (e, *m, was.0))
         .collect();
-    for (entity, value) in changed {
+    for (entity, wrote, was) in changed {
         if let Some(source) = world.get_mut::<M::Source>(entity) {
+            let mut value = M::read(source);
+            value.take_changes(&wrote, &was);
             value.write(source);
+        }
+        if let Some(copied) = world.get_mut::<Copied<M>>(entity) {
+            copied.0 = wrote;
         }
     }
 }
 
-/// Before the physics step: velocities a system changed go into the bodies.
-fn velocity_in(world: &mut World) {
-    let wanted: Vec<(Entity, Velocity)> = world
-        .query::<(Entity, &Velocity)>()
-        .map(|(e, v)| (e, *v))
+/// Before the physics step: velocities a system changed go into the bodies. A body pushed some
+/// other way since (an impulse, `set_linear_velocity`) keeps its push.
+pub(crate) fn velocity_in(world: &mut World) {
+    let changed: Vec<(Entity, Velocity, Velocity)> = world
+        .query::<(Entity, &Velocity, &Copied<Velocity>)>()
+        .filter(|(_, v, was)| **v != was.0)
+        .map(|(e, v, was)| (e, *v, was.0))
         .collect();
     let Some(physics) = world.resource_mut::<Physics>() else {
         return;
     };
-    for (entity, v) in wanted {
-        if !finite(v.linear) || !finite(v.angular) {
-            continue;
+    for (entity, v, was) in &changed {
+        if v.linear != was.linear && finite(v.linear) {
+            physics.set_linear_velocity(*entity, v.linear.into());
         }
-        let linear = ackee_core::math::Vec3::from(v.linear);
-        let angular = ackee_core::math::Vec3::from(v.angular);
-        if physics.linear_velocity(entity) != Some(linear) {
-            physics.set_linear_velocity(entity, linear);
+        if v.angular != was.angular && finite(v.angular) {
+            physics.set_angular_velocity(*entity, v.angular.into());
         }
-        if physics.angular_velocity(entity) != Some(angular) {
-            physics.set_angular_velocity(entity, angular);
+    }
+    for (entity, v, _) in changed {
+        if let Some(copied) = world.get_mut::<Copied<Velocity>>(entity) {
+            copied.0 = v;
         }
     }
 }
 
 /// After the physics step: every body's velocity comes out.
-fn velocity_out(world: &mut World) {
+pub(crate) fn velocity_out(world: &mut World) {
+    // A write made since the step's `velocity in` is not lost: the next step has it.
+    velocity_in(world);
     let bodies: Vec<Entity> = world
         .query::<(Entity, &RigidBody)>()
         .map(|(e, _)| e)
@@ -319,13 +390,7 @@ fn velocity_out(world: &mut World) {
         None => Vec::new(),
     };
     for (entity, value) in fresh {
-        match world.get_mut::<Velocity>(entity) {
-            Some(slot) if *slot == value => {}
-            Some(slot) => *slot = value,
-            None => {
-                let _ = world.insert(entity, value);
-            }
-        }
+        publish(world, entity, value);
     }
     let with: Vec<Entity> = world
         .query::<(Entity, &Velocity)>()
@@ -336,11 +401,13 @@ fn velocity_out(world: &mut World) {
         .filter(|e| !world_has::<RigidBody>(world, *e))
         .collect();
     for entity in gone {
-        world.remove::<Velocity>(entity);
+        retract::<Velocity>(world, entity);
     }
 }
 
-/// Adds the pull and apply rules.
+/// Adds the pull and apply rules for lights and cameras. The velocities' two sit beside the
+/// physics step in `add_game_systems`: registered any earlier, `velocity out` would draw the
+/// step ahead of the module systems that go before it by default.
 pub fn add_systems(schedule: &mut Schedule) {
     schedule.add_system(
         Stage::PreUpdate,
@@ -361,18 +428,6 @@ pub fn add_systems(schedule: &mut Schedule) {
             apply::<CameraData>(world);
         })
         .label(labels::APPLY),
-    );
-    schedule.add_system(
-        Stage::FixedUpdate,
-        system(velocity_in)
-            .label(labels::VELOCITY_IN)
-            .before(crate::game::labels::PHYSICS),
-    );
-    schedule.add_system(
-        Stage::FixedUpdate,
-        system(velocity_out)
-            .label(labels::VELOCITY_OUT)
-            .after(crate::game::labels::PHYSICS),
     );
 }
 
@@ -501,6 +556,75 @@ mod tests {
             world.get::<PointLightData>(lamp).is_none(),
             "gone with its light"
         );
+    }
+
+    /// What a behaviour does to a light in the update stays, beside what a system wrote.
+    #[test]
+    fn a_light_changed_in_the_frame_keeps_the_change() {
+        let mut world = World::new();
+        let lamp = world.spawn_bundle((PointLight::default(),));
+        pull::<PointLightData>(&mut world);
+        world.get_mut::<PointLight>(lamp).unwrap().intensity = 7.0;
+        apply::<PointLightData>(&mut world);
+        assert_eq!(world.get::<PointLight>(lamp).unwrap().intensity, 7.0);
+
+        pull::<PointLightData>(&mut world);
+        world.get_mut::<PointLight>(lamp).unwrap().intensity = 9.0;
+        world.get_mut::<PointLightData>(lamp).unwrap().range = 3.0;
+        apply::<PointLightData>(&mut world);
+        let light = world.get::<PointLight>(lamp).unwrap();
+        assert_eq!((light.intensity, light.range), (9.0, 3.0));
+    }
+
+    /// A system's write after the apply is not lost: it lands a frame later.
+    #[test]
+    fn a_late_write_to_a_light_lands_next_frame() {
+        let mut world = World::new();
+        let lamp = world.spawn_bundle((PointLight::default(),));
+        pull::<PointLightData>(&mut world);
+        apply::<PointLightData>(&mut world);
+        world.get_mut::<PointLightData>(lamp).unwrap().intensity = 5.0;
+        pull::<PointLightData>(&mut world);
+        assert_eq!(world.get::<PointLight>(lamp).unwrap().intensity, 5.0);
+    }
+
+    fn step(world: &mut World) {
+        velocity_in(world);
+        world.resource_scope::<Physics, _>(|world, physics| {
+            physics.step(world, std::time::Duration::from_secs_f64(1.0 / 60.0))
+        });
+        velocity_out(world);
+    }
+
+    /// An impulse from a behaviour between two steps moves the body, whatever its `Velocity`
+    /// said, and a system's write to the one does not undo the other.
+    #[test]
+    fn a_body_pushed_between_steps_keeps_the_push() {
+        let mut world = World::new();
+        let mut physics = Physics::default();
+        physics.set_gravity(ackee_core::math::Vec3::ZERO);
+        world.insert_resource(physics);
+        let ball = world.spawn_bundle((
+            ackee_scene::Transform::default(),
+            RigidBody(ackee_scene::format::RigidBodyDesc {
+                angular_damping: 0.0,
+                ..Default::default()
+            }),
+            ackee_physics::Collider(ackee_scene::format::ColliderDesc {
+                shape: ackee_scene::format::ShapeDesc::Ball { radius: 0.5 },
+                ..Default::default()
+            }),
+        ));
+        step(&mut world);
+        step(&mut world);
+        let push = ackee_core::math::Vec3::new(3.0, 0.0, 0.0);
+        let physics = world.resource_mut::<Physics>().unwrap();
+        assert!(physics.set_linear_velocity(ball, push));
+        world.get_mut::<Velocity>(ball).unwrap().angular = [0.0, 1.0, 0.0];
+        step(&mut world);
+        let v = *world.get::<Velocity>(ball).unwrap();
+        assert!((v.linear[0] - 3.0).abs() < 1e-3, "{v:?}");
+        assert!((v.angular[1] - 1.0).abs() < 1e-3, "{v:?}");
     }
 
     #[test]

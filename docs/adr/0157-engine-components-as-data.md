@@ -37,8 +37,11 @@ Rules keep them in step (each can be switched off):
 - `engine data.velocity in` (fixed update, before `physics`) and `engine data.velocity out`
   (after it) do the same for velocities, so a write made in the update reaches the next step.
 
-Comparing values instead of watching change ticks means the engine's own changes and a
-system's writes can't loop, and nothing runs the apply when nothing changed.
+Each copy remembers what it last copied out. Only the fields that differ from that were written by
+a system, and only they go back, so a body a behaviour pushed or a light it dimmed during the
+frame keeps the change. (As first committed, the copy was compared with the source itself, which
+undid those changes.) A write made after the frame's apply, or after the step's `velocity in`,
+lands at the next one. A module system that goes before `physics` also goes before `velocity in`.
 
 **Schemas.** Every engine term has a schema: its size, version (1), flags and fields, each
 with an `ACKEE_PROPERTY_*` type and offset. A layout is frozen once published; a different one

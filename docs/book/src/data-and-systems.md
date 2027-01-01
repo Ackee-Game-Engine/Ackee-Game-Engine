@@ -190,7 +190,8 @@ these can be query terms too, read or written, with the same name in both SDKs:
 Each is the engine's copy of the runtime values of a component whose own layout isn't
 frozen: rigid bodies get a `Velocity`, lights and cameras their data component, and both go
 when their source does. A write is checked before it reaches the engine (a negative range
-becomes zero, a non-finite velocity is ignored). Commands cannot insert them. The rules that
+becomes zero, a non-finite velocity is ignored). Only the fields a system changed are written
+back, so a push or a light change a behaviour makes in the same frame stays. Commands cannot insert them. The rules that
 copy them are `engine data.pull`, `engine data.apply`, `engine data.velocity in` and
 `engine data.velocity out`, and each can be switched off like any other rule.
 

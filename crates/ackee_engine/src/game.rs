@@ -798,6 +798,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            system(crate::engine_data::velocity_in)
+                .label(crate::engine_data::labels::VELOCITY_IN)
+                .before(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             system(|world: &mut World| {
                 if world.resource::<Physics>().is_some() {
                     ackee_core::profile_scope!("physics");
@@ -817,6 +823,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 }
             })
             .label(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::engine_data::velocity_out)
+                .label(crate::engine_data::labels::VELOCITY_OUT)
+                .after(PHYSICS),
         )
         .add_system(
             Stage::FixedUpdate,

@@ -813,10 +813,20 @@ impl Schedule {
                         )
                     }
                 };
+                // Before the physics step means before the velocities go into it too, or a
+                // `Velocity` written there would wait for the next step (ADR 0157).
+                let mut before = system.before.clone();
+                let velocity_in = crate::engine_data::labels::VELOCITY_IN;
+                if before.iter().any(|l| l == crate::game::labels::PHYSICS)
+                    && own_labels.iter().any(|l| l == velocity_in)
+                    && !before.iter().chain(&after).any(|l| l == velocity_in)
+                {
+                    before.push(velocity_in.to_owned());
+                }
                 let memory = crate::memory_report::subsystem_tag(&system.label);
                 let entry = Entry {
                     label: Some(Cow::Owned(system.label.clone())),
-                    before: system.before.iter().cloned().map(Cow::Owned).collect(),
+                    before: before.into_iter().map(Cow::Owned).collect(),
                     after: after.into_iter().map(Cow::Owned).collect(),
                     declared,
                     access: Access::exclusive(),
@@ -1189,6 +1199,24 @@ mod tests {
         world.insert_resource(Time::default());
         world.insert_resource(ExternalSystems::default());
         world
+    }
+
+    #[test]
+    fn a_module_system_before_physics_goes_before_the_velocities() {
+        use crate::engine_data::labels::VELOCITY_IN;
+        let log: Log = Arc::default();
+        let mut schedule = Schedule::new();
+        schedule.add_system(Stage::Update, log_system(&log, VELOCITY_IN));
+        schedule.add_system(Stage::Update, log_system(&log, "physics"));
+        let mut world = rules_world();
+        let mut push = external(&log, "game.push", None);
+        push.before.push("physics".into());
+        world
+            .resource_mut::<ExternalSystems>()
+            .unwrap()
+            .set(vec![push]);
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(read(&log), ["game.push", VELOCITY_IN, "physics"]);
     }
 
     #[test]

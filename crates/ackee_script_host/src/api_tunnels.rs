@@ -10,11 +10,13 @@
 use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity, World};
 use ackee_scene::hierarchy::world_transform;
+use ackee_scene::world_edits::{EditMaterialDesc, TunnelEditDesc, runs_of};
 use ackee_script_api::*;
 use ackee_terrain::tunnel::{self, Shelter, TunnelMesh, TunnelPlan};
 use ackee_terrain::{Terrain, TerrainStream, edit};
 
 use crate::api::HostState;
+use crate::api_ground::may_edit;
 use crate::api_meshes::{
     RuntimeMaterialSource, RuntimeMeshData, RuntimeMeshes, RuntimeSubmesh, meshes, wear,
 };
@@ -58,6 +60,9 @@ struct Built {
     mesh: u32,
     /// The materials made for it, freed with it.
     own_materials: Vec<u32>,
+    /// What it wears: 0 for the engine's concrete.
+    given: [u32; 3],
+    collider: bool,
 }
 
 /// The world's tunnels (a resource, made with the first).
@@ -109,9 +114,19 @@ fn data_of(plan: &TunnelPlan, radius: f32) -> TunnelData {
 
 /// The plan's mesh as a runtime mesh: a submesh to each material slot.
 fn mesh_data(mesh: TunnelMesh) -> RuntimeMeshData {
+    slotted_mesh(&mesh.positions, &mesh.normals, &mesh.uvs, &mesh.indices)
+}
+
+/// A runtime mesh whose triangles are kept by material slot.
+pub(crate) fn slotted_mesh(
+    positions: &[Vec3],
+    normals: &[Vec3],
+    uvs: &[ackee_core::math::Vec2],
+    slots: &[Vec<u32>],
+) -> RuntimeMeshData {
     let mut indices = Vec::new();
     let mut submeshes = Vec::new();
-    for (slot, run) in mesh.indices.iter().enumerate() {
+    for (slot, run) in slots.iter().enumerate() {
         if !run.is_empty() {
             submeshes.push(RuntimeSubmesh {
                 first_index: indices.len() as u32,
@@ -122,9 +137,9 @@ fn mesh_data(mesh: TunnelMesh) -> RuntimeMeshData {
         }
     }
     RuntimeMeshData {
-        positions: mesh.positions.iter().map(|p| p.to_array()).collect(),
-        normals: mesh.normals.iter().map(|n| n.to_array()).collect(),
-        uvs: mesh.uvs.iter().map(|uv| uv.to_array()).collect(),
+        positions: positions.iter().map(|p| p.to_array()).collect(),
+        normals: normals.iter().map(|n| n.to_array()).collect(),
+        uvs: uvs.iter().map(|uv| uv.to_array()).collect(),
         colors: Vec::new(),
         indices,
         submeshes,
@@ -178,7 +193,8 @@ pub(crate) fn terrain_tunnel_create(
     materials: &[u32],
     flags: u32,
 ) -> AckeeEntity {
-    if points.len() > MAX_PATH_POINTS {
+    let allowed = points.iter().all(|p| may_edit(world, p.x, p.z));
+    if points.len() > MAX_PATH_POINTS || !allowed {
         return AckeeEntity::default();
     }
     let terrains: Vec<Entity> = world
@@ -189,9 +205,6 @@ pub(crate) fn terrain_tunnel_create(
         let Some(origin) = world_transform(world, terrain).map(|t| t.translation) else {
             continue;
         };
-        let Some(stream) = world.get_mut::<TerrainStream>(terrain) else {
-            continue;
-        };
         let local: Vec<Vec3> = points
             .iter()
             .map(|p| {
@@ -199,58 +212,74 @@ pub(crate) fn terrain_tunnel_create(
                 Vec3::new(x as f32, p.y - origin.y, z as f32)
             })
             .collect();
-        let Some(plan) = tunnel::plan(&mut stream.0, &local, radius) else {
-            continue;
-        };
-        let data = data_of(&plan, radius);
-        clear_cells(world, terrain, &plan.clear);
-        let opened = set_cells(world, terrain, &plan.cells, true);
-        let all = meshes(world);
-        let mesh = all.add_mesh(mesh_data(plan.mesh));
-        let mut own_materials = Vec::new();
-        let worn: Vec<u32> = (0..3)
-            .map(|slot| match materials.get(slot) {
-                Some(&given) if given != 0 => given,
-                _ => {
-                    let made = all.add_material(RuntimeMaterialSource::Params {
-                        desc: concrete(slot),
-                        texture: None,
-                    });
-                    own_materials.push(made);
-                    made
-                }
-            })
-            .collect();
-        let entity = world.spawn_bundle((
-            ackee_scene::Transform::from_translation(origin + plan.anchor),
-            ackee_scene::Name("Tunnel".into()),
-            data,
-        ));
-        let collider = match flags & ACKEE_TUNNEL_NO_COLLIDER {
-            0 => ACKEE_MESH_COLLIDER,
-            _ => 0,
-        };
-        wear(world, entity, mesh, &worn, collider);
-        let built = Built {
-            entity,
-            terrain,
-            points: local,
-            data,
-            cells: plan.cells,
-            opened,
-            shelters: plan.shelters,
-            mesh,
-            own_materials,
-        };
-        match world.resource_mut::<Tunnels>() {
-            Some(tunnels) => tunnels.built.push(built),
-            None => {
-                world.insert_resource(Tunnels { built: vec![built] });
-            }
+        if let Some(entity) = build(world, terrain, local, radius, materials, flags) {
+            return to_abi_entity(entity);
         }
-        return to_abi_entity(entity);
     }
     AckeeEntity::default()
+}
+
+/// Builds a tunnel through `terrain` along points of its space.
+fn build(
+    world: &mut World,
+    terrain: Entity,
+    local: Vec<Vec3>,
+    radius: f32,
+    materials: &[u32],
+    flags: u32,
+) -> Option<Entity> {
+    let origin = world_transform(world, terrain)?.translation;
+    let stream = world.get_mut::<TerrainStream>(terrain)?;
+    let plan = tunnel::plan(&mut stream.0, &local, radius)?;
+    let data = data_of(&plan, radius);
+    clear_cells(world, terrain, &plan.clear);
+    let opened = set_cells(world, terrain, &plan.cells, true);
+    let all = meshes(world);
+    let mesh = all.add_mesh(mesh_data(plan.mesh));
+    let mut own_materials = Vec::new();
+    let worn: Vec<u32> = (0..3)
+        .map(|slot| match materials.get(slot) {
+            Some(&given) if given != 0 => given,
+            _ => {
+                let made = all.add_material(RuntimeMaterialSource::Params {
+                    desc: concrete(slot),
+                    texture: None,
+                });
+                own_materials.push(made);
+                made
+            }
+        })
+        .collect();
+    let entity = world.spawn_bundle((
+        ackee_scene::Transform::from_translation(origin + plan.anchor),
+        ackee_scene::Name("Tunnel".into()),
+        data,
+    ));
+    let collider = match flags & ACKEE_TUNNEL_NO_COLLIDER {
+        0 => ACKEE_MESH_COLLIDER,
+        _ => 0,
+    };
+    wear(world, entity, mesh, &worn, collider);
+    let built = Built {
+        entity,
+        terrain,
+        points: local,
+        data,
+        cells: plan.cells,
+        opened,
+        shelters: plan.shelters,
+        mesh,
+        own_materials,
+        given: [0, 1, 2].map(|slot| materials.get(slot).copied().unwrap_or(0)),
+        collider: collider != 0,
+    };
+    match world.resource_mut::<Tunnels>() {
+        Some(tunnels) => tunnels.built.push(built),
+        None => {
+            world.insert_resource(Tunnels { built: vec![built] });
+        }
+    }
+    Some(entity)
 }
 
 pub(crate) fn terrain_tunnel_remove(
@@ -269,6 +298,136 @@ pub(crate) fn terrain_tunnel_remove(
     take_down(world, built);
     let _ = crate::api::despawn(state, world, tunnel);
     true
+}
+
+pub(crate) fn saved_material(world: &World, material: u32) -> Option<EditMaterialDesc> {
+    let made = world
+        .resource::<RuntimeMeshes>()?
+        .materials
+        .get(&material)?;
+    Some(match &made.source {
+        RuntimeMaterialSource::File(path) => EditMaterialDesc::File(path.clone()),
+        RuntimeMaterialSource::Params { desc, texture } => EditMaterialDesc::Params {
+            flags: desc.flags,
+            base_color: [
+                desc.base_color.r,
+                desc.base_color.g,
+                desc.base_color.b,
+                desc.base_color.a,
+            ],
+            emissive: [desc.emissive.x, desc.emissive.y, desc.emissive.z],
+            roughness: desc.roughness,
+            metallic: desc.metallic,
+            uv_scale: [desc.uv_scale.x, desc.uv_scale.y],
+            texture: texture.clone(),
+        },
+    })
+}
+
+pub(crate) fn made_from(saved: &EditMaterialDesc) -> RuntimeMaterialSource {
+    match saved {
+        EditMaterialDesc::File(path) => RuntimeMaterialSource::File(path.clone()),
+        EditMaterialDesc::Params {
+            flags,
+            base_color: [r, g, b, a],
+            emissive,
+            roughness,
+            metallic,
+            uv_scale,
+            texture,
+        } => RuntimeMaterialSource::Params {
+            desc: AckeeMaterialDesc {
+                struct_size: size_of::<AckeeMaterialDesc>() as u32,
+                flags: *flags,
+                base_color: AckeeColor {
+                    r: *r,
+                    g: *g,
+                    b: *b,
+                    a: *a,
+                },
+                emissive: AckeeVec3 {
+                    x: emissive[0],
+                    y: emissive[1],
+                    z: emissive[2],
+                },
+                roughness: *roughness,
+                metallic: *metallic,
+                uv_scale: AckeeVec2 {
+                    x: uv_scale[0],
+                    y: uv_scale[1],
+                },
+            },
+            texture: texture.clone(),
+        },
+    }
+}
+
+/// What a save keeps of the world's tunnels (ADR 0162). `id` names a terrain.
+pub fn save_tunnels(world: &World, id: impl Fn(Entity) -> Option<u64>) -> Vec<TunnelEditDesc> {
+    let Some(tunnels) = world.resource::<Tunnels>() else {
+        return Vec::new();
+    };
+    (tunnels.built.iter())
+        .filter(|built| world.is_alive(built.entity))
+        .filter_map(|built| {
+            Some(TunnelEditDesc {
+                terrain: id(built.terrain)?,
+                points: built.points.iter().map(|p| p.to_array()).collect(),
+                radius: built.data.radius,
+                opened: runs_of(built.opened.iter().map(|&(x, z)| (x as i32, z as i32))),
+                materials: built.given.map(|m| saved_material(world, m)),
+                collider: built.collider,
+            })
+        })
+        .collect()
+}
+
+/// Builds a saved tunnel on `terrain`, whose ground has its openings already.
+pub fn load_tunnel(world: &mut World, terrain: Entity, saved: &TunnelEditDesc) -> Option<Entity> {
+    let points: Vec<Vec3> = saved.points.iter().copied().map(Vec3::from).collect();
+    let all = meshes(world);
+    let made: Vec<u32> = (saved.materials.iter())
+        .map(|m| m.as_ref().map_or(0, |m| all.add_material(made_from(m))))
+        .collect();
+    let flags = match saved.collider {
+        true => 0,
+        false => ACKEE_TUNNEL_NO_COLLIDER,
+    };
+    let built = build(world, terrain, points, saved.radius, &made, flags);
+    let given = made.into_iter().filter(|m| *m != 0);
+    let Some(entity) = built else {
+        let all = meshes(world);
+        given.for_each(|m| {
+            all.free_material(m);
+        });
+        return None;
+    };
+    let tunnel = world.resource_mut::<Tunnels>()?.built.last_mut()?;
+    tunnel.own_materials.extend(given);
+    // The ground came with them open: they are its to fill all the same.
+    for &(x, z, count) in &saved.opened {
+        for x in i64::from(x)..i64::from(x) + i64::from(count) {
+            if let (Ok(x), Ok(z)) = (u32::try_from(x), u32::try_from(z))
+                && tunnel.cells.contains(&(x, z))
+                && !tunnel.opened.contains(&(x, z))
+            {
+                tunnel.opened.push((x, z));
+            }
+        }
+    }
+    Some(entity)
+}
+
+/// Despawns every tunnel, whose terrains are going.
+pub fn clear_tunnels(world: &mut World) {
+    for built in world
+        .remove_resource::<Tunnels>()
+        .map_or_else(Vec::new, |all| all.built)
+    {
+        let entity = built.entity;
+        take_down(world, built);
+        world.despawn(entity);
+    }
 }
 
 /// Fills what a tunnel opened and frees its mesh and materials.

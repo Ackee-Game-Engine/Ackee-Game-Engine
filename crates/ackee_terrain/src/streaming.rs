@@ -95,7 +95,12 @@ pub struct TerrainStreamer {
     overrides: HashMap<(u32, u32), Arc<TileData>>,
     update: u64,
     reads_started: u64,
+    /// Where edits may change it, in its entity's space; anywhere for `None`.
+    edit_area: Option<EditArea>,
 }
+
+/// The corners of an area with the least X and Z and with the most.
+pub type EditArea = ((f64, f64), (f64, f64));
 
 impl TerrainStreamer {
     /// A streamer for the terrain whose manifest is at `path`, placed by `layout` (whose tile
@@ -124,7 +129,17 @@ impl TerrainStreamer {
             overrides: HashMap::new(),
             update: 0,
             reads_started: 0,
+            edit_area: None,
         }
+    }
+
+    /// Keeps the edits that follow ([`crate::edit`]) within an area, or lets them anywhere.
+    pub fn set_edit_area(&mut self, area: Option<EditArea>) {
+        self.edit_area = area;
+    }
+
+    pub fn edit_area(&self) -> Option<EditArea> {
+        self.edit_area
     }
 
     pub fn manifest(&self) -> &TerrainManifest {
@@ -233,6 +248,40 @@ impl TerrainStreamer {
             })
             .ok()
             .map(Arc::new)
+    }
+
+    /// The tiles that load from memory instead of their files: what the game changed.
+    pub fn changed_tiles(&self) -> impl Iterator<Item = ((u32, u32), &Arc<TileData>)> + '_ {
+        self.overrides.iter().map(|(tile, data)| (*tile, data))
+    }
+
+    /// What the game changed: a patch for each tile that differs from its file
+    /// ([`TileData::patch_from`]), by tile.
+    pub fn patches(&self) -> Vec<((u32, u32), Vec<u8>)> {
+        let mut tiles: Vec<_> = self.overrides.iter().collect();
+        tiles.sort_unstable_by_key(|(tile, _)| **tile);
+        tiles
+            .into_iter()
+            .filter_map(|(&(x, z), data)| {
+                let file = crate::asset::load_tile(&self.path, &self.manifest, x, z)
+                    .map_err(|error| {
+                        ackee_core::log::error!(%error, x, z, "cannot save a changed terrain tile");
+                    })
+                    .ok()?;
+                Some(((x, z), data.patch_from(&file)?))
+            })
+            .collect()
+    }
+
+    /// Puts a patch on a tile's file, which the tile loads as from now on.
+    pub fn apply_patch(&mut self, x: u32, z: u32, patch: &[u8]) -> Result<(), String> {
+        if !self.manifest.has_tile(x, z) {
+            return Err(format!("the terrain has no tile ({x}, {z})"));
+        }
+        let file = crate::asset::load_tile(&self.path, &self.manifest, x, z)
+            .map_err(|error| error.to_string())?;
+        self.put_edited(x, z, file.with_patch(patch)?);
+        Ok(())
     }
 
     /// Tile file reads in progress.

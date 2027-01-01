@@ -23,6 +23,8 @@
 
 use crate::TerrainError;
 
+mod patch;
+
 /// Height and splat samples along each side of a tile.
 pub const VERTEX_RESOLUTION: u32 = 257;
 /// Cells along each side of a tile.

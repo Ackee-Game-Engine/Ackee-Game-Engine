@@ -849,3 +849,27 @@ unsafe impl Versioned for ackee_script_api::AckeeMaterialDesc {
 unsafe impl Versioned for ackee_script_api::AckeeTerrainSculpt {
     const FIRST_SIZE: u32 = size_of::<Self>() as u32;
 }
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size (ABI 1.62).
+unsafe impl Versioned for ackee_script_api::AckeeRoadDesc {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size (ABI 1.62).
+unsafe impl Versioned for ackee_script_api::AckeeHeightmapDesc {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size (ABI 1.62).
+unsafe impl Versioned for ackee_script_api::AckeeGroundArea {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size (ABI 1.62).
+unsafe impl Versioned for ackee_script_api::AckeeOverlayDesc {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}

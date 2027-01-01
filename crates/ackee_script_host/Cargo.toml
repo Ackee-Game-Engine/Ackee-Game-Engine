@@ -35,6 +35,7 @@ ackee_terrain.workspace = true
 ackee_terragen.workspace = true
 ackee_water.workspace = true
 libloading.workspace = true
+libm.workspace = true
 
 [dev-dependencies]
 ackee_asset.workspace = true

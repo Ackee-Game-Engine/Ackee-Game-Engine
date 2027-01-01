@@ -43,6 +43,8 @@ include = [
     "AckeeDirectionalLightData",
     "AckeeCameraData",
     "AckeeTunnelData",
+    "AckeeRoadData",
+    "AckeeRoadJunctionData",
     "AckeeWaterBodyData",
     "AckeeInWaterData",
     "AckeeWaterEventData",

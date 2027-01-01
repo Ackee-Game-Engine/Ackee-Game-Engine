@@ -285,6 +285,105 @@ pub fn flatten_path(stream: &mut TerrainStreamer, path: &PathFlatten) -> Changed
     grid.finish()
 }
 
+/// A turned rectangle of ground given new heights.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plot {
+    /// Its middle, X and Z in the terrain's space.
+    pub center: (f64, f64),
+    /// Metres along its own X and Z.
+    pub size: (f32, f32),
+    /// Its turn about Y, in radians.
+    pub yaw: f32,
+    /// Metres outside it over which it eases into the ground that is there.
+    pub falloff: f32,
+    /// Cleared on it and the inner half of the falloff.
+    pub clear: Clearing,
+}
+
+impl Plot {
+    /// A point of the terrain's space, from its middle along its own X and Z.
+    pub fn local(&self, x: f64, z: f64) -> (f32, f32) {
+        let (dx, dz) = ((x - self.center.0) as f32, (z - self.center.1) as f32);
+        let (sin, cos) = (libm::sinf(self.yaw), libm::cosf(self.yaw));
+        (dx * cos - dz * sin, dx * sin + dz * cos)
+    }
+
+    /// The other way: a point of its own, in the terrain's space.
+    pub fn place(&self, u: f32, v: f32) -> (f64, f64) {
+        let (sin, cos) = (libm::sinf(self.yaw), libm::cosf(self.yaw));
+        (
+            self.center.0 + f64::from(u * cos + v * sin),
+            self.center.1 + f64::from(v * cos - u * sin),
+        )
+    }
+}
+
+/// Gives the ground of `plot` the height (over the terrain's entity) that `height` says for each
+/// point of it, from 0 to 1 across its X and Z.
+pub fn reshape(
+    stream: &mut TerrainStreamer,
+    plot: &Plot,
+    height: impl Fn(f32, f32) -> f32,
+) -> Changed {
+    let mut grid = Grid::new(stream);
+    let half = (plot.size.0.max(0.0) * 0.5, plot.size.1.max(0.0) * 0.5);
+    let ease = plot.falloff.max(0.0);
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(u, v)| plot.place(u * half.0, v * half.1));
+    let lo = corners.iter().fold((f64::INFINITY, f64::INFINITY), |a, b| {
+        (a.0.min(b.0), a.1.min(b.1))
+    });
+    let hi = corners
+        .iter()
+        .fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |a, b| {
+            (a.0.max(b.0), a.1.max(b.1))
+        });
+    let Some(rect) = grid.rect_between(lo, hi, ease.max(grid.cell)) else {
+        return Vec::new();
+    };
+    let per_meter = grid.samples_per_meter;
+    // How far outside the plot a grid point is, and where on it the nearest of it is.
+    let on = |grid: &Grid<'_>, x: f32, z: f32| {
+        let (px, pz) = grid.grid_point(x, z);
+        let (u, v) = plot.local(f64::from(px), f64::from(pz));
+        let (cu, cv) = (u.clamp(-half.0, half.0), v.clamp(-half.1, half.1));
+        let away = libm::sqrtf((u - cu) * (u - cu) + (v - cv) * (v - cv));
+        (away, cu, cv)
+    };
+    for (gx, gz) in rect.vertices() {
+        let (away, u, v) = on(&grid, gx as f32, gz as f32);
+        // A plot's edge is between vertices: those within half a cell are on it.
+        let away = (away - grid.cell * 0.5).max(0.0);
+        let w = match away <= 0.0 {
+            true => 1.0,
+            false => falloff(away, ease.max(1e-6), 0.0),
+        };
+        if w <= 0.0 {
+            continue;
+        }
+        let share = |at: f32, half: f32| match half > 0.0 {
+            true => at / (2.0 * half) + 0.5,
+            false => 0.5,
+        };
+        let to = height(share(u, half.0), share(v, half.1)) * per_meter;
+        if let Some(h) = grid.height(gx, gz) {
+            let now = to_sample(f32::from(h) + (to - f32::from(h)) * w);
+            if now != h {
+                grid.set_height(gx, gz, now);
+            }
+        }
+    }
+    let [width, depth] = grid.layout.extent().map(|v| v / 2.0);
+    let cell = grid.cell;
+    grid.clear(rect, plot.clear, |x, z| {
+        let (px, pz) = (x * cell - width, z * cell - depth);
+        let (u, v) = plot.local(f64::from(px), f64::from(pz));
+        let (du, dv) = ((u.abs() - half.0).max(0.0), (v.abs() - half.1).max(0.0));
+        du * du + dv * dv <= (ease * 0.5) * (ease * 0.5)
+    });
+    grid.finish()
+}
+
 /// Paints a splat layer. Empty when the circle misses the ground or the layer is not one of
 /// the terrain's.
 pub fn paint(stream: &mut TerrainStreamer, paint: &Paint) -> Changed {
@@ -492,6 +591,8 @@ pub(crate) struct Grid<'s> {
     /// Tiles taken, `None` where the terrain lacks the tile.
     tiles: HashMap<(u32, u32), Option<TileData>>,
     changed: HashMap<(u32, u32), TileRect>,
+    /// The vertices that may be changed, `[x0, z0, x1, z1]`; all of them for `None`.
+    area: Option<[f32; 4]>,
 }
 
 impl<'s> Grid<'s> {
@@ -508,7 +609,24 @@ impl<'s> Grid<'s> {
             ),
             tiles: HashMap::new(),
             changed: HashMap::new(),
+            area: None,
         }
+        .within_area()
+    }
+
+    /// Takes up the part of the terrain its streamer lets be edited, in vertices.
+    fn within_area(mut self) -> Self {
+        self.area = self.stream.edit_area().map(|(lo, hi)| {
+            let (lo, hi) = (self.to_grid(lo), self.to_grid(hi));
+            [lo.0, lo.1, hi.0, hi.1]
+        });
+        self
+    }
+
+    /// Whether a point in grid coordinates may be edited.
+    fn may_edit(&self, x: f32, z: f32) -> bool {
+        self.area
+            .is_none_or(|[x0, z0, x1, z1]| x >= x0 && z >= z0 && x <= x1 && z <= z1)
     }
 
     /// A grid point in the terrain's space: [`Grid::to_grid`] the other way.
@@ -627,7 +745,7 @@ impl<'s> Grid<'s> {
         let (w, d) = (self.vertices.0 - 1, self.vertices.1 - 1);
         let mut by_tile: HashMap<(u32, u32), Vec<(u32, u32)>> = HashMap::new();
         for &(gx, gz) in cells {
-            if gx < w && gz < d {
+            if gx < w && gz < d && self.may_edit(gx as f32 + 0.5, gz as f32 + 0.5) {
                 by_tile
                     .entry((gx / CELL_RESOLUTION, gz / CELL_RESOLUTION))
                     .or_default()
@@ -676,6 +794,9 @@ impl<'s> Grid<'s> {
 
     /// Takes the trees and grass off a cell, if it is on the terrain and loaded.
     fn clear_cell(&mut self, (gx, gz): (u32, u32)) {
+        if !self.may_edit(gx as f32 + 0.5, gz as f32 + 0.5) {
+            return;
+        }
         let at = (gx / CELL_RESOLUTION, gz / CELL_RESOLUTION);
         let (c, r) = (gx % CELL_RESOLUTION, gz % CELL_RESOLUTION);
         let Some(tile) = self.tile(at) else {
@@ -705,6 +826,9 @@ impl<'s> Grid<'s> {
 
     /// Changes vertex `(gx, gz)` in every tile holding it.
     fn set_vertex(&mut self, gx: u32, gz: u32, change: impl Fn(&mut TileData, u32, u32)) {
+        if !self.may_edit(gx as f32, gz as f32) {
+            return;
+        }
         let (tiles_x, tiles_z) = self.layout.tiles;
         for (tz, r) in Self::holders(gz, tiles_z) {
             for (tx, c) in Self::holders(gx, tiles_x) {
@@ -741,6 +865,11 @@ impl<'s> Grid<'s> {
         if !clear.trees && !clear.grass {
             return;
         }
+        let area = self.area;
+        let inside = |x: f32, z: f32| {
+            area.is_none_or(|[x0, z0, x1, z1]| x >= x0 && z >= z0 && x <= x1 && z <= z1)
+                && inside(x, z)
+        };
         let (tiles_x, tiles_z) = self.layout.tiles;
         let first = (rect.x0 / CELL_RESOLUTION, rect.z0 / CELL_RESOLUTION);
         let last = (

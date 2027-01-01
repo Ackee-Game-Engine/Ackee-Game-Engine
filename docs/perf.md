@@ -5525,3 +5525,25 @@ off, 80.7 frames a second (12.39 ms), 24.65 ms and 47.36 ms; on, 79.0 (12.66 ms)
   from a run that showed none of it. The lost devices were not reproduced with their
   cause printed; the likeliest is wgpu-hal's swapchain acquire, which waits one second for an
   image and takes that wait running out for an unexpected driver error.
+
+## Dense scenery (ADR 0162)
+
+Fifty thousand small things, each an entity with a mesh as runtime placement makes them, of 24 meshes
+and materials over two kilometres, with the default effects and sun shadows at 1920 × 1080. An
+Apple-silicon MacBook on Metal, release build without LTO, the median of 100 to 150 frames after
+30. *Processor* is what `render_world` takes; the whole frame has the GPU waited for.
+
+```sh
+cargo run --release -p ackee_render --example scenery_bench -- --count 50000
+```
+
+| Things | Processor before | after | Whole frame before | after |
+|---|---|---|---|---|
+| 10,000 | 5.00 ms | 3.20 ms | 11.79 ms | 9.95 ms |
+| 50,000 | 25.06 ms | 15.11 ms | 47.04 ms | 37.16 ms |
+| 100,000 | 50.39 ms | 31.44 ms | 54.35 ms | 36.00 ms |
+
+Most of it was moving draws about: a stable sort of whole draws, a copy of each for shadow cascades
+that the GPU culls for itself, and SipHash on entities and meshes. The cost still grows with the
+count, about 0.3 µs a thing. Past some tens of thousands, things far away belong in impostors or
+the far field, which take them out of the list.

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 61
+#define ACKEE_API_VERSION_MINOR 62
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -588,6 +588,39 @@
 // The first minor version with water that is poured, raised, drained and changed while the game
 // runs (ABI 1.61, ADR 0161): [`AckeeApi::water_fill`] to [`AckeeApi::water_keep_out`].
 #define ACKEE_WATER_BODIES_MINOR 61
+
+// The first minor version with roads and junctions, heightmaps laid on a running terrain, checks
+// of ground to build on, data overlays and the world's bounds (ABI 1.62, ADR 0162):
+// [`AckeeApi::road_build`] to [`AckeeApi::world_bounds`].
+#define ACKEE_WORLD_EDITING_MINOR 62
+
+// [`AckeeRoadDesc::flags`] and [`AckeeApi::road_junction_build`]'s flags: it has no collider.
+#define ACKEE_ROAD_NO_COLLIDER (1 << 0)
+
+// [`AckeeRoadDesc::flags`] and [`AckeeApi::road_junction_build`]'s flags: the ground under it is
+// levelled first, and its trees and grass cleared.
+#define ACKEE_ROAD_LEVEL_GROUND (1 << 1)
+
+// [`AckeeGroundReport::flags`]: some of the area is off every terrain.
+#define ACKEE_GROUND_OFF_TERRAIN (1 << 0)
+
+// [`AckeeGroundReport::flags`]: some of it is steeper than `max_slope`.
+#define ACKEE_GROUND_STEEP (1 << 1)
+
+// [`AckeeGroundReport::flags`]: some of it is under water.
+#define ACKEE_GROUND_UNDER_WATER (1 << 2)
+
+// [`AckeeGroundReport::flags`]: some of it is a hole.
+#define ACKEE_GROUND_HOLE (1 << 3)
+
+// [`AckeeGroundReport::flags`]: a solid collider stands in it.
+#define ACKEE_GROUND_BLOCKED (1 << 4)
+
+// [`AckeeGroundReport::flags`]: some of it is outside the world's bounds.
+#define ACKEE_GROUND_OUT_OF_BOUNDS (1 << 5)
+
+// [`AckeeOverlayDesc::flags`]: values are blended between cells, not one colour to a cell.
+#define ACKEE_OVERLAY_SMOOTH (1 << 0)
 
 // The most bytes [`AckeeApi::event_send`] carries.
 #define ACKEE_EVENT_MAX_DATA 4096
@@ -1782,6 +1815,9 @@
 // The size of [`AckeeApi`] as ABI 1.60 laid it out, which is where the 1.61 entries begin.
 #define ACKEE_API_1_60_SIZE 4952
 
+// The size of [`AckeeApi`] as ABI 1.61 laid it out, which is where the 1.62 entries begin.
+#define ACKEE_API_1_61_SIZE 5024
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -2753,6 +2789,126 @@ typedef struct {
     uint32_t data_size;
     uint32_t _reserved;
 } AckeeSystemEvent;
+
+// A point a road goes through ([`AckeeApi::road_build`], ABI 1.62).
+typedef struct {
+    // The middle of the road, at the height its section measures from.
+    AckeeVec3 position;
+    // How far its right side is turned up, in radians.
+    float bank;
+} AckeeRoadPoint;
+
+// A point of a road cut across ([`AckeeApi::road_build`], ABI 1.62).
+typedef struct {
+    // Metres to the right of the middle; each point's is no less than the one's before it.
+    float offset;
+    // Metres over the path.
+    float height;
+    // Which of the road's materials the strip from here to the next point wears, 0 to 31.
+    uint32_t slot;
+} AckeeRoadSectionPoint;
+
+// What holds a road up and back ([`AckeeApi::road_build`], ABI 1.62). A versioned struct, so set
+// `struct_size` to `sizeof(AckeeRoadDesc)`.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_ROAD_*`.
+    uint32_t flags;
+    // The slot of its sides, walls, underside and supports.
+    uint32_t structure_slot;
+    // How thick a deck is, in metres.
+    float deck;
+    // Metres over the ground past which it is a deck.
+    float bridge_above;
+    // Metres under the ground past which the hill is left as it is, for a tunnel.
+    float buried_below;
+    // Metres between supports; none at 0.
+    float support_spacing;
+    float support_width;
+    // Metres of ground beside it that are levelled with it, and over which that eases out.
+    float shoulder;
+    float falloff;
+} AckeeRoadDesc;
+
+// Where a heightmap goes ([`AckeeApi::terrain_import_heightmap`], ABI 1.62). A versioned struct,
+// so set `struct_size` to `sizeof(AckeeHeightmapDesc)`.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_TERRAIN_CLEAR_*`: what is cleared under it.
+    uint32_t flags;
+    // Its middle in the world. `y` is the height ground at the image's sea level gets.
+    AckeeVec3 center;
+    // Metres it covers along X and Z.
+    AckeeVec2 size;
+    // Metres from the image's darkest to its brightest.
+    float scale;
+    // The value, 0 (darkest) to 1 (brightest), that is sea level.
+    float sea_level;
+    // Metres at its edge over which it eases into the ground that is there.
+    float falloff;
+    // A RAW file's width and height; square when 0.
+    uint32_t raw_width;
+    uint32_t raw_height;
+    // The values of a float image that are darkest and brightest; 0 to 1 when they are equal.
+    float range_low;
+    float range_high;
+} AckeeHeightmapDesc;
+
+// A rectangle of ground ([`AckeeApi::terrain_buildable`], [`AckeeApi::terrain_level_area`], ABI
+// 1.62). A versioned struct, so set `struct_size` to `sizeof(AckeeGroundArea)`.
+typedef struct {
+    uint32_t struct_size;
+    // The layers whose colliders block it.
+    uint32_t layer_mask;
+    // Its middle in the world; `y` is not read.
+    AckeeVec3 center;
+    // Its turn about Y, in radians.
+    float yaw;
+    // Metres along its own X and Z.
+    AckeeVec2 size;
+    // The steepest that is not too steep, in radians.
+    float max_slope;
+    // How high over its highest ground it must be clear; not looked at when 0.
+    float clearance;
+    // A thing that does not block it, such as the one being placed; zeroed for none.
+    AckeeEntity ignore;
+} AckeeGroundArea;
+
+// What [`AckeeApi::terrain_buildable`] found (ABI 1.62).
+typedef struct {
+    // What stands against it, `ACKEE_GROUND_*`; 0 for nothing.
+    uint32_t flags;
+    // World heights of its ground.
+    float lowest;
+    float highest;
+    float mean;
+    // Its steepest, in radians.
+    float slope;
+    // Something that blocks it; zeroed for nothing.
+    AckeeEntity blocked_by;
+} AckeeGroundReport;
+
+// Where a data overlay lies and how its values are coloured ([`AckeeApi::overlay_set`], ABI
+// 1.62). A versioned struct, so set `struct_size` to `sizeof(AckeeOverlayDesc)`.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_OVERLAY_*`.
+    uint32_t flags;
+    // Cells along X and Z.
+    uint32_t columns;
+    uint32_t rows;
+    // The grid's corner with the least X and Z, in the world; `y` is not read.
+    AckeeVec3 origin;
+    // Metres along a cell's side.
+    float cell;
+    // The values of the first colour and the last.
+    float low;
+    float high;
+    // World heights it tints between, such as a layer of pipes seen with `terrain_set_xray`; all
+    // heights when they are equal.
+    float bottom;
+    float top;
+} AckeeOverlayDesc;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5979,6 +6135,77 @@ typedef struct {
                            uint32_t point_count,
                            float width,
                            bool on);
+    // Builds a road through `points` (ABI 1.62) and answers its entity, zeroed where it cannot be
+    // built. `section` is what it looks like cut across, from left to right: lanes, kerbs,
+    // ditches, a railway's ballast. Each strip wears one of `materials`, by its slot. Where it is
+    // near the ground its sides go down into it, and ground that stands higher beside it is held
+    // back by a wall; over `bridge_above` metres up it is a deck on supports. It has the query
+    // term `"Road"`. Despawning the entity removes it. Nothing for fewer than 2 points or more
+    // than 4096, a bend tighter than the road is wide, a section that is not left to right, and a
+    // path that leaves the world's bounds.
+    AckeeEntity (*road_build)(void *host,
+                              const AckeeRoadPoint *points,
+                              uint32_t point_count,
+                              const AckeeRoadSectionPoint *section,
+                              uint32_t section_count,
+                              const uint32_t *materials,
+                              uint32_t material_count,
+                              const AckeeRoadDesc *desc);
+    // Builds a junction between the nearest ends of 2 to 16 `roads` (ABI 1.62) and answers its
+    // entity, zeroed where there is none to build. It paves from the strips whose slot is
+    // `surface_slot` in each road, and takes the strips outside those round its corners.
+    // `materials` are the paving's, the edges' and the stop lines', which are `line_width` metres
+    // wide across each road's mouth, none at 0.
+    AckeeEntity (*road_junction_build)(void *host,
+                                       const AckeeEntity *roads,
+                                       uint32_t road_count,
+                                       const uint32_t *materials,
+                                       uint32_t material_count,
+                                       uint32_t surface_slot,
+                                       float line_width,
+                                       uint32_t flags);
+    // Lays a heightmap image on the ground (ABI 1.62): PNG, TIFF, EXR or RAW, a path in the
+    // assets. True when any ground changed; false for a file that cannot be read, which is
+    // logged.
+    bool (*terrain_import_heightmap)(void *host,
+                                     const char *path,
+                                     size_t path_len,
+                                     const AckeeHeightmapDesc *desc);
+    // Looks over ground to build on (ABI 1.62) and fills in `out`. True when nothing stands
+    // against it. It changes nothing.
+    bool (*terrain_buildable)(void *host, const AckeeGroundArea *area, AckeeGroundReport *out);
+    // Levels an area to the world height `height` (ABI 1.62), easing back to the ground round it
+    // over `falloff` metres. `flags`: `ACKEE_TERRAIN_CLEAR_*`. True when any ground changed.
+    bool (*terrain_level_area)(void *host,
+                               const AckeeGroundArea *area,
+                               float height,
+                               float falloff,
+                               uint32_t flags);
+    // Gives the data overlay `name` its grid (ABI 1.62): a value to a cell, `columns` along X and
+    // then the next row along Z. A value's colour is found between `colors`, spread evenly from
+    // `low` to `high`, and one that is not a number leaves its cell as it is. It is seen once
+    // `overlay_show` shows it. False for a grid and a count of values that differ, no colours, or
+    // more than 2048 cells a side.
+    bool (*overlay_set)(void *host,
+                        const char *name,
+                        size_t name_len,
+                        const AckeeOverlayDesc *desc,
+                        const float *values,
+                        uint32_t value_count,
+                        const AckeeColor *colors,
+                        uint32_t color_count);
+    // Tints the world with one overlay (ABI 1.62), `opacity` 0 to 1, in place of the one shown
+    // before; an empty name shows none. False for a name that has no grid.
+    bool (*overlay_show)(void *host, const char *name, size_t name_len, float opacity);
+    // Forgets an overlay (ABI 1.62). False for a name that has none.
+    bool (*overlay_remove)(void *host, const char *name, size_t name_len);
+    // Says which part of the world gameplay may change (ABI 1.62), by X and Z; `y` is not read.
+    // Terraforming stops at its edge, and a road, a tunnel or poured water that starts or passes
+    // outside is refused. Call it again to make it larger. With a `max` that is not past `min` the
+    // world has no bounds, as it starts.
+    bool (*world_set_bounds)(void *host, AckeeVec3 min, AckeeVec3 max);
+    // The world's bounds (ABI 1.62). False when it has none.
+    bool (*world_bounds)(void *host, AckeeVec3 *min, AckeeVec3 *max);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -6462,6 +6689,26 @@ typedef struct {
     // Where it meets open air: two for a hill passed through.
     uint32_t openings;
 } AckeeTunnelData;
+
+// A road as a query column holds it (ABI 1.62): the query term `"Road"`, on the entity
+// `road_build` answers. The engine's to write.
+typedef struct {
+    float length;
+    float width;
+    // Metres of it that are decks.
+    float raised;
+    // The steepest it climbs, as a rise over a run.
+    float grade;
+} AckeeRoadData;
+
+// A junction as a query column holds it (ABI 1.62): the query term `"RoadJunction"`, on the
+// entity `road_junction_build` answers. The engine's to write.
+typedef struct {
+    // Metres from its middle to the furthest of it.
+    float reach;
+    // How many roads meet in it.
+    uint32_t roads;
+} AckeeRoadJunctionData;
 
 // A body of water as a query column holds it (ABI 1.61): the query term `"WaterBody"`. Writing
 // `level` puts it there, and `target` and `rate` send it on its way; `color` and `clarity` are

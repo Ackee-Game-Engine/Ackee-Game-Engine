@@ -44,6 +44,11 @@ pub struct NavigationDesc {
     pub detail_max_error: f32,
     /// A flying agent's grid cell, in metres.
     pub fly_cell_size: f32,
+    /// Bakes again, while the game runs, around ground that is dug or raised, runtime meshes
+    /// with a collider that come and go, and (with a `water` area) water that rises or drains
+    /// (ADR 0162). Off, gameplay asks for what it changed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub follow_edits: bool,
 }
 
 impl Default for NavigationDesc {
@@ -63,6 +68,7 @@ impl Default for NavigationDesc {
             detail_sample_dist: 1.8,
             detail_max_error: 0.2,
             fly_cell_size: 1.0,
+            follow_edits: false,
         }
     }
 }

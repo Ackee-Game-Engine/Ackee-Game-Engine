@@ -36,6 +36,7 @@ pub mod volume;
 pub mod water;
 pub mod weather;
 pub mod weather_map;
+pub mod world_edits;
 pub mod world_origin;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
@@ -186,6 +187,11 @@ pub enum SkyRequest {
 /// slot's file there). The engine inserts it at startup; ABI 1.49's `save_delete` reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveDir(pub std::path::PathBuf);
+
+/// The directory asset paths are relative to. The engine inserts it at startup; ABI 1.62's
+/// `terrain_import_heightmap` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetRoot(pub std::path::PathBuf);
 
 /// A change to what is playing, asked for by gameplay and applied by the engine at the end of
 /// the frame (Phase 21).

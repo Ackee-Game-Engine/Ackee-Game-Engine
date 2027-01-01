@@ -73,13 +73,24 @@ pub use api_online::LobbySearchResults;
 pub use api_storefront::TestState;
 mod api_components;
 mod api_events;
+mod api_ground;
 mod api_rules;
 mod api_sky;
 mod api_terraform;
 mod api_terrain;
 mod api_terrain_gen;
+pub use api_ground::WorldBounds;
+mod api_overlays;
+pub use api_overlays::{Overlay, Overlays};
+mod api_roads;
+pub use api_roads::{
+    RoadData, RoadJunctionData, Roads, clear_roads, load_junction, load_road, save_roads,
+    update_roads,
+};
 mod api_tunnels;
-pub use api_tunnels::{TunnelData, Tunnels, update_tunnels};
+pub use api_tunnels::{
+    TunnelData, Tunnels, clear_tunnels, load_tunnel, save_tunnels, update_tunnels,
+};
 mod api_text;
 mod api_time;
 mod api_two_d;
@@ -93,7 +104,8 @@ mod api_vehicles;
 mod api_water;
 mod api_water_bodies;
 pub use api_water_bodies::{
-    SheetOf, WaterBodies, WaterBodyData, update_water_bodies, water_ground_changed,
+    SheetOf, WaterBodies, WaterBodyData, clear_poured_water, load_placed_water, load_poured_water,
+    save_placed_water, save_poured_water, update_water_bodies, water_ground_changed,
 };
 mod api_weather;
 mod api_weather_map;

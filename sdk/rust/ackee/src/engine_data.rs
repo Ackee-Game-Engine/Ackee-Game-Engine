@@ -115,6 +115,30 @@ engine_data! {
 }
 
 engine_data! {
+    /// A road (`AckeeRoadData`, ABI 1.62), on the entity [`Context::road_build`] answers. The
+    /// engine's to write.
+    Road = "engine.Road" as AckeeRoadData {
+        length: f32,
+        width: f32,
+        /// Metres of it that are decks.
+        raised: f32,
+        /// The steepest it climbs, as a rise over a run.
+        grade: f32,
+    }
+}
+
+engine_data! {
+    /// A junction (`AckeeRoadJunctionData`, ABI 1.62), on the entity
+    /// [`Context::road_junction_build`] answers. The engine's to write.
+    RoadJunction = "engine.RoadJunction" as AckeeRoadJunctionData {
+        /// Metres from its middle to the furthest of it.
+        reach: f32,
+        /// How many roads meet in it.
+        roads: u32,
+    }
+}
+
+engine_data! {
     /// A tunnel (`AckeeTunnelData`, ABI 1.60), on the entity [`Context::terrain_tunnel_create`]
     /// answers. Write `radius` to build it again at that radius.
     Tunnel = "engine.Tunnel" as AckeeTunnelData {

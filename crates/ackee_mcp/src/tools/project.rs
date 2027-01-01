@@ -259,6 +259,7 @@ fn set_settings(shared: &Shared, args: &Args) -> Result<ToolOutput, ToolError> {
                             scene: scene.into(),
                             input: None,
                             save_version: 0,
+                            save_world_edits: false,
                         })
                     }
                 },

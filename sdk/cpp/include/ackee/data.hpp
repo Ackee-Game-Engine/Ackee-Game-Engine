@@ -189,6 +189,29 @@ struct Camera {
 static_assert(sizeof(Camera) == sizeof(AckeeCameraData));
 static_assert(offsetof(Camera, active) == offsetof(AckeeCameraData, active));
 
+/// A road (`AckeeRoadData`, ABI 1.62), on the entity `road_build` answers. The engine's to write.
+struct Road {
+    float length = 0.0f;
+    float width = 0.0f;
+    /// Metres of it that are decks.
+    float raised = 0.0f;
+    /// The steepest it climbs, as a rise over a run.
+    float grade = 0.0f;
+};
+static_assert(sizeof(Road) == sizeof(AckeeRoadData));
+static_assert(offsetof(Road, grade) == offsetof(AckeeRoadData, grade));
+
+/// A junction (`AckeeRoadJunctionData`, ABI 1.62), on the entity `road_junction_build` answers. The
+/// engine's to write.
+struct RoadJunction {
+    /// Metres from its middle to the furthest of it.
+    float reach = 0.0f;
+    /// How many roads meet in it.
+    std::uint32_t roads = 0;
+};
+static_assert(sizeof(RoadJunction) == sizeof(AckeeRoadJunctionData));
+static_assert(offsetof(RoadJunction, roads) == offsetof(AckeeRoadJunctionData, roads));
+
 /// A tunnel (`AckeeTunnelData`, ABI 1.60), on the entity `terrain_tunnel_create` answers. Write
 /// `radius` to build it again at that radius.
 struct Tunnel {
@@ -255,6 +278,8 @@ ACKEE_DETAIL_ENGINE_TERM(PointLight, "engine.PointLight")
 ACKEE_DETAIL_ENGINE_TERM(SpotLight, "engine.SpotLight")
 ACKEE_DETAIL_ENGINE_TERM(DirectionalLight, "engine.DirectionalLight")
 ACKEE_DETAIL_ENGINE_TERM(Camera, "engine.Camera")
+ACKEE_DETAIL_ENGINE_TERM(Road, "engine.Road")
+ACKEE_DETAIL_ENGINE_TERM(RoadJunction, "engine.RoadJunction")
 ACKEE_DETAIL_ENGINE_TERM(Tunnel, "engine.Tunnel")
 ACKEE_DETAIL_ENGINE_TERM(WaterBody, "engine.WaterBody")
 #undef ACKEE_DETAIL_ENGINE_TERM

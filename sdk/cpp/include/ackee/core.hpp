@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -1379,6 +1380,146 @@ enum class TerrainClear : std::uint32_t {
 constexpr TerrainClear operator|(TerrainClear a, TerrainClear b) {
     return static_cast<TerrainClear>(static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
 }
+
+/// A point a road goes through (ABI 1.62, `Component::road_build`).
+struct RoadPoint {
+    Vec3 position;
+    /// How far its right side is turned up, in radians.
+    float bank = 0.0f;
+};
+
+/// A point of a road cut across: metres from the middle, metres over the path, and which of the
+/// materials the strip from there to the next point wears.
+struct RoadSectionPoint {
+    float offset = 0.0f;
+    float height = 0.0f;
+    std::uint32_t slot = 0;
+};
+
+/// What a road looks like cut across, and what holds it up and back (ABI 1.62).
+struct RoadProfile {
+    /// From left to right.
+    std::vector<RoadSectionPoint> section;
+    /// By slot; the engine's plain ones where there are fewer, or where one is 0.
+    std::vector<MaterialRef> materials;
+    /// The slot of its sides, walls, underside and supports.
+    std::uint32_t structure = 1;
+    /// How thick a deck is.
+    float deck = 0.8f;
+    /// Metres over the ground past which the road is a deck.
+    float bridge_above = 3.0f;
+    /// Metres under the ground past which the hill is left as it is, for a tunnel.
+    float buried_below = 8.0f;
+    /// Metres between supports; none at 0.
+    float support_spacing = 24.0f;
+    float support_width = 1.5f;
+    /// Level the ground under it first, `shoulder` metres past its edges and easing out over
+    /// `falloff`, and clear its trees and grass.
+    bool level_ground = true;
+    float shoulder = 1.5f;
+    float falloff = 8.0f;
+    bool collider = true;
+
+    /// A flat road: its surface is slot 0 and its structure slot 1.
+    [[nodiscard]] static RoadProfile flat(float width) {
+        RoadProfile profile;
+        profile.section = {{-width * 0.5f, 0.0f, 0}, {width * 0.5f, 0.0f, 0}};
+        return profile;
+    }
+    /// A road between raised edges `edge` metres wide and `kerb` high: its surface is slot 0, its
+    /// edges slot 1 and its structure slot 2.
+    [[nodiscard]] static RoadProfile kerbed(float width, float edge, float kerb) {
+        const float half = width * 0.5f;
+        RoadProfile profile;
+        profile.section = {{-half - edge, kerb, 1}, {-half, kerb, 1}, {-half, 0.0f, 0},
+                           {half, 0.0f, 1},         {half, kerb, 1},  {half + edge, kerb, 1}};
+        profile.structure = 2;
+        return profile;
+    }
+};
+
+/// A rectangle of ground (ABI 1.62, `Component::terrain_buildable`).
+struct GroundArea {
+    /// Its middle; `y` is not read.
+    Vec3 center;
+    /// Metres along its own X and Z.
+    Vec2 size;
+    /// Its turn about Y, in radians.
+    float yaw = 0.0f;
+    /// The steepest that is not too steep, in radians: 15 degrees.
+    float max_slope = 0.2617994f;
+    /// How high over its highest ground it must be clear of `blockers`; not looked at when 0.
+    float clearance = 3.0f;
+    LayerMask blockers = LayerMask{0xffffffffu};
+    /// A thing that does not block it, such as the one being placed.
+    std::optional<Entity> ignore = std::nullopt;
+};
+
+/// What `Component::terrain_buildable` found (ABI 1.62).
+struct GroundReport {
+    bool off_terrain = false;
+    bool too_steep = false;
+    bool under_water = false;
+    bool over_hole = false;
+    bool out_of_bounds = false;
+    /// Something that stands in it.
+    std::optional<Entity> blocked_by;
+    /// World heights of its ground.
+    float lowest = 0.0f;
+    float highest = 0.0f;
+    float mean = 0.0f;
+    /// Its steepest, in radians.
+    float slope = 0.0f;
+
+    /// Nothing stands against building on it.
+    [[nodiscard]] bool is_clear() const {
+        return !(off_terrain || too_steep || under_water || over_hole || out_of_bounds || blocked_by);
+    }
+};
+
+/// Where a heightmap goes (ABI 1.62, `Component::terrain_import_heightmap`).
+struct HeightmapPlacement {
+    /// Its middle. `y` is the height ground at the image's sea level gets.
+    Vec3 center;
+    /// Metres it covers along X and Z.
+    Vec2 size;
+    /// Metres from the image's darkest to its brightest.
+    float scale = 1.0f;
+    /// The value, 0 (darkest) to 1 (brightest), that is sea level.
+    float sea_level = 0.0f;
+    /// Metres at its edge over which it eases into the ground that is there.
+    float falloff = 0.0f;
+    TerrainClear clear = TerrainClear::None;
+    /// A RAW file's width and height; square when 0.
+    std::uint32_t raw_width = 0;
+    std::uint32_t raw_height = 0;
+    /// The values of a float image that are darkest and brightest.
+    float range_low = 0.0f;
+    float range_high = 1.0f;
+};
+
+/// A grid of a game's values over the world (ABI 1.62, `Component::overlay_set`).
+struct OverlayGrid {
+    /// Cells along X and Z.
+    std::uint32_t columns = 0;
+    std::uint32_t rows = 0;
+    /// The corner with the least X and Z; `y` is not read.
+    Vec3 origin;
+    /// Metres along a cell's side.
+    float cell = 1.0f;
+    /// A value to a cell, along X and then Z; not a number for a cell left as it is.
+    std::span<const float> values;
+    /// The colours from `low` to `high`, evenly spaced, 1 to 64 of them.
+    std::span<const Color> colors;
+    float low = 0.0f;
+    float high = 1.0f;
+    /// Blend values between cells.
+    bool smooth = false;
+    /// The world heights it tints between, such as a layer of pipes seen with `terrain_set_xray`;
+    /// all heights when they are equal.
+    float bottom = 0.0f;
+    float top = 0.0f;
+};
 
 /// A circular sculpt of the ground (ABI 1.55, `Component::terrain_sculpt`).
 struct Sculpt {
@@ -7265,8 +7406,8 @@ protected:
     // ----- ABI 1.55: runtime terraforming (ADR 0155) -----------------------------------------
     //
     // The ground changed while the game runs: at once for `terrain_height_at`, at the end of
-    // the frame for drawing, colliders and grass. Not saved: a game does it again after
-    // loading. The Rust SDK's calls, answer for answer; nothing on a host older than 1.55.
+    // the frame for drawing, colliders and grass. Saved where the project sets `[game]
+    // save_world_edits`; elsewhere a game does it again. The Rust SDK's calls, answer for answer; nothing on a host older than 1.55.
 
     [[nodiscard]] bool has_terraforming() const { return api().abi_minor >= ACKEE_TERRAFORM_MINOR; }
     /// Sculpts the ground in a circle; true when ground changed.
@@ -7427,6 +7568,191 @@ protected:
             raw.push_back(AckeeVec3{p.x, p.y, p.z});
         }
         return api().water_keep_out(context().host, raw.data(), count(raw), width, on);
+    }
+
+    // ----- ABI 1.62: building on a large world (ADR 0162) -------------------------------------
+    //
+    // The Rust SDK's calls, answer for answer; nothing on a host older than 1.62.
+
+    [[nodiscard]] bool has_world_building() const { return api().abi_minor >= ACKEE_WORLD_EDITING_MINOR; }
+    /// Builds a road through `points`, a smooth curve, on the ground as it is or, with
+    /// `level_ground`, on a bed it makes first. Near the ground its sides go down into it and
+    /// higher ground beside it is held back by a wall; further up than `bridge_above` it is a deck
+    /// on supports. None for fewer than 2 points or more than 4,096, a bend tighter than it is wide,
+    /// a section that is not from left to right, and a path that leaves the world's bounds.
+    std::optional<Entity> road_build(std::span<const RoadPoint> points, const RoadProfile& profile) {
+        if (!has_world_building()) {
+            return std::nullopt;
+        }
+        std::vector<AckeeRoadPoint> path;
+        path.reserve(points.size());
+        for (const RoadPoint& p : points) {
+            path.push_back(AckeeRoadPoint{{p.position.x, p.position.y, p.position.z}, p.bank});
+        }
+        std::vector<AckeeRoadSectionPoint> section;
+        section.reserve(profile.section.size());
+        for (const RoadSectionPoint& p : profile.section) {
+            section.push_back(AckeeRoadSectionPoint{p.offset, p.height, p.slot});
+        }
+        const std::vector<std::uint32_t> ids = material_ids(profile.materials);
+        const AckeeRoadDesc desc{static_cast<std::uint32_t>(sizeof(AckeeRoadDesc)),
+                                 road_flags(profile.collider, profile.level_ground),
+                                 profile.structure,
+                                 profile.deck,
+                                 profile.bridge_above,
+                                 profile.buried_below,
+                                 profile.support_spacing,
+                                 profile.support_width,
+                                 profile.shoulder,
+                                 profile.falloff};
+        return built(api().road_build(context().host, path.data(), count(path), section.data(),
+                                      count(section), ids.data(), count(ids), &desc));
+    }
+    /// Joins the nearest ends of 2 to 16 roads that stop short of each other, paving from the strips
+    /// whose slot is `surface`. `materials`: the paving's, the edges' and the stop lines', which are
+    /// `line` metres wide, none at 0.
+    std::optional<Entity> road_junction_build(std::span<const Entity> roads,
+                                              std::span<const MaterialRef> materials = {},
+                                              std::uint32_t surface = 0, float line = 0.3f,
+                                              bool level_ground = true) {
+        if (!has_world_building()) {
+            return std::nullopt;
+        }
+        std::vector<AckeeEntity> raw;
+        raw.reserve(roads.size());
+        for (const Entity& road : roads) {
+            raw.push_back(road.raw());
+        }
+        const std::vector<std::uint32_t> ids = material_ids(materials);
+        return built(api().road_junction_build(context().host, raw.data(), count(raw), ids.data(),
+                                               count(ids), surface, line, road_flags(true, level_ground)));
+    }
+    /// Lays a heightmap image on the ground: a PNG, TIFF, EXR or RAW file among the assets.
+    bool terrain_import_heightmap(std::string_view path, const HeightmapPlacement& at) {
+        const AckeeHeightmapDesc desc{static_cast<std::uint32_t>(sizeof(AckeeHeightmapDesc)),
+                                      static_cast<std::uint32_t>(at.clear),
+                                      {at.center.x, at.center.y, at.center.z},
+                                      {at.size.x, at.size.y},
+                                      at.scale,
+                                      at.sea_level,
+                                      at.falloff,
+                                      at.raw_width,
+                                      at.raw_height,
+                                      at.range_low,
+                                      at.range_high};
+        return has_world_building() &&
+               api().terrain_import_heightmap(context().host, path.data(), path.size(), &desc);
+    }
+    /// Looks over ground to build on. It changes nothing. None for an area with no size or a value
+    /// that is not finite.
+    [[nodiscard]] std::optional<GroundReport> terrain_buildable(const GroundArea& area) const {
+        const bool sound = std::isfinite(area.size.x) && std::isfinite(area.size.y) &&
+                           area.size.x > 0.0f && area.size.y > 0.0f && std::isfinite(area.center.x) &&
+                           std::isfinite(area.center.z) && std::isfinite(area.yaw) &&
+                           std::isfinite(area.max_slope) && std::isfinite(area.clearance);
+        if (!has_world_building() || !sound) {
+            return std::nullopt;
+        }
+        AckeeGroundReport out{};
+        out.flags = ACKEE_GROUND_OFF_TERRAIN;
+        const AckeeGroundArea desc = raw_area(area);
+        static_cast<void>(api().terrain_buildable(context().host, &desc, &out));
+        const auto has = [&](std::uint32_t flag) { return (out.flags & flag) != 0; };
+        GroundReport report;
+        report.off_terrain = has(ACKEE_GROUND_OFF_TERRAIN);
+        report.too_steep = has(ACKEE_GROUND_STEEP);
+        report.under_water = has(ACKEE_GROUND_UNDER_WATER);
+        report.over_hole = has(ACKEE_GROUND_HOLE);
+        report.out_of_bounds = has(ACKEE_GROUND_OUT_OF_BOUNDS);
+        report.blocked_by = built(out.blocked_by);
+        report.lowest = out.lowest;
+        report.highest = out.highest;
+        report.mean = out.mean;
+        report.slope = out.slope;
+        return report;
+    }
+    /// Levels an area to the world height `height`, easing back to the ground round it over
+    /// `falloff` metres. True when any ground changed.
+    bool terrain_level_area(const GroundArea& area, float height, float falloff,
+                            TerrainClear clear = TerrainClear::All) {
+        const AckeeGroundArea desc = raw_area(area);
+        return has_world_building() && api().terrain_level_area(context().host, &desc, height, falloff,
+                                                               static_cast<std::uint32_t>(clear));
+    }
+    /// Gives the overlay `name` its grid. It is seen once `overlay_show` shows it.
+    bool overlay_set(std::string_view name, const OverlayGrid& grid) {
+        if (!has_world_building()) {
+            return false;
+        }
+        const AckeeOverlayDesc desc{static_cast<std::uint32_t>(sizeof(AckeeOverlayDesc)),
+                                    grid.smooth ? static_cast<std::uint32_t>(ACKEE_OVERLAY_SMOOTH) : 0u,
+                                    grid.columns,
+                                    grid.rows,
+                                    {grid.origin.x, grid.origin.y, grid.origin.z},
+                                    grid.cell,
+                                    grid.low,
+                                    grid.high,
+                                    grid.bottom,
+                                    grid.top};
+        std::vector<AckeeColor> colors;
+        colors.reserve(grid.colors.size());
+        for (const Color& c : grid.colors) {
+            colors.push_back(AckeeColor{c.r, c.g, c.b, c.a});
+        }
+        return api().overlay_set(context().host, name.data(), name.size(), &desc, grid.values.data(),
+                                 static_cast<std::uint32_t>(grid.values.size()), colors.data(),
+                                 count(colors));
+    }
+    /// Tints the world with one overlay, `opacity` 0 to 1, in place of the one shown before; an empty
+    /// name shows none.
+    bool overlay_show(std::string_view name, float opacity = 0.6f) {
+        return has_world_building() &&
+               api().overlay_show(context().host, name.data(), name.size(), opacity);
+    }
+    /// Forgets an overlay.
+    bool overlay_remove(std::string_view name) {
+        return has_world_building() && api().overlay_remove(context().host, name.data(), name.size());
+    }
+    /// Draws an overlay's scale on the screen this frame: its colours along `rect`, with what its two
+    /// ends mean under them.
+    void overlay_legend(Rect rect, std::span<const Color> colors, std::string_view low,
+                        std::string_view high) {
+        if (colors.empty()) {
+            return;
+        }
+        if (colors.size() == 1) {
+            ui_rect(rect, colors[0]);
+        }
+        const float width = rect.width / static_cast<float>(colors.size() > 1 ? colors.size() - 1 : 1);
+        for (std::size_t i = 0; i + 1 < colors.size(); ++i) {
+            Rect part = rect;
+            part.x = rect.x + width * static_cast<float>(i);
+            part.width = width;
+            ui_linear_gradient(part, 0.0f, colors[i], colors[i + 1]);
+        }
+        const float size = rect.height > 12.0f ? rect.height : 12.0f;
+        const float y = rect.y + rect.height + 4.0f;
+        ui_text(Vec2{rect.x, y}, size, low, Color::white(), Align::Left);
+        ui_text(Vec2{rect.x + rect.width, y}, size, high, Color::white(), Align::Right);
+    }
+    /// Says which part of the world gameplay may change, by the X and Z of two corners: terraforming
+    /// stops at its edge, and a road, a tunnel or poured water outside it is refused. Call it again
+    /// to let the world grow.
+    bool world_set_bounds(Vec3 min, Vec3 max) {
+        return has_world_building() &&
+               api().world_set_bounds(context().host, AckeeVec3{min.x, min.y, min.z},
+                                      AckeeVec3{max.x, max.y, max.z});
+    }
+    /// Lets gameplay change all of the world, as it starts.
+    bool world_clear_bounds() { return world_set_bounds(Vec3{}, Vec3{}); }
+    /// The world's bounds, the least corner and the most; none where it has none.
+    [[nodiscard]] std::optional<std::pair<Vec3, Vec3>> world_bounds() const {
+        AckeeVec3 min{};
+        AckeeVec3 max{};
+        if (!has_world_building() || !api().world_bounds(context().host, &min, &max)) {
+            return std::nullopt;
+        }
+        return std::pair{Vec3{min.x, min.y, min.z}, Vec3{max.x, max.y, max.z}};
     }
 
     [[nodiscard]] bool has_rules() const { return api().abi_minor >= ACKEE_RULES_MINOR; }
@@ -8567,6 +8893,24 @@ private:
         return list.size() > std::numeric_limits<std::uint32_t>::max()
                    ? std::numeric_limits<std::uint32_t>::max()
                    : static_cast<std::uint32_t>(list.size());
+    }
+    [[nodiscard]] static std::optional<Entity> built(AckeeEntity raw) {
+        const Entity entity{raw};
+        return entity == Entity{} ? std::nullopt : std::optional{entity};
+    }
+    [[nodiscard]] static std::uint32_t road_flags(bool collider, bool level_ground) {
+        return (collider ? 0u : static_cast<std::uint32_t>(ACKEE_ROAD_NO_COLLIDER)) |
+               (level_ground ? static_cast<std::uint32_t>(ACKEE_ROAD_LEVEL_GROUND) : 0u);
+    }
+    [[nodiscard]] static AckeeGroundArea raw_area(const GroundArea& area) {
+        return AckeeGroundArea{static_cast<std::uint32_t>(sizeof(AckeeGroundArea)),
+                               area.blockers.bits,
+                               {area.center.x, area.center.y, area.center.z},
+                               area.yaw,
+                               {area.size.x, area.size.y},
+                               area.max_slope,
+                               area.clearance,
+                               area.ignore ? area.ignore->raw() : AckeeEntity{}};
     }
     [[nodiscard]] static std::vector<std::uint32_t> material_ids(std::span<const MaterialRef> materials) {
         std::vector<std::uint32_t> ids;

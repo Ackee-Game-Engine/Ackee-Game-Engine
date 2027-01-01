@@ -15,6 +15,16 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Large editable worlds (ABI 1.62): `road_build` sweeps a road of any section along a curve, with
+  decks, supports and walls where the ground asks for them, and `road_junction_build` joins roads.
+  `terrain_buildable` says what stands against building on a piece of ground, `terrain_level_area`
+  levels it, and `terrain_import_heightmap` lays a heightmap file on the land. `overlay_set` and
+  `overlay_show` colour the world by a game's own numbers. `world_set_bounds` keeps gameplay's
+  changes inside an area. `[game] save_world_edits` keeps changed ground, tunnels, roads and water
+  in save slots, and `follow_edits` in a scene's navigation has it follow them. See
+  `samples/roads_rust` and `samples/roads_cpp`
+  ([Gameplay API](docs/book/src/gameplay-api.md#roads-and-junctions)).
+
 - Water that moves (ABI 1.61): `water_fill` pours water onto a terrain, where it finds its own
   outline, rises at the rate asked for, runs into ground dug beside it and is parted by a dam.
   `water_set_level` raises and drains any body but a river, a scene's included, and the rest
@@ -126,6 +136,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Changed
 
+- A frame with tens of thousands of placed meshes takes the processor about 40% less time
+  ([perf.md](docs/perf.md)).
 - The engine is open source under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`),
   replacing the Ackee Engine License 1.0 and its royalty. The copyright holder is Ackee
   Technologies LLC.

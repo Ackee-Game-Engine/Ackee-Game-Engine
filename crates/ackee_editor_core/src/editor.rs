@@ -1505,13 +1505,12 @@ impl Editor {
         }
         .insert_resources(&mut self.world);
         // The project's `[game] save_version`, as a packaged game writes it.
-        let version = self
-            .project
-            .as_ref()
-            .and_then(|p| p.manifest.game.as_ref())
-            .map_or(0, |game| game.save_version);
-        self.world
-            .insert_resource(ackee_engine::game::SaveSettings { version });
+        let game = (self.project.as_ref()).and_then(|p| p.manifest.game.as_ref());
+        let saves = ackee_engine::game::SaveSettings {
+            version: game.map_or(0, |game| game.save_version),
+            world_edits: game.is_some_and(|game| game.save_world_edits),
+        };
+        self.world.insert_resource(saves);
         let stream_over = self
             .project
             .as_ref()

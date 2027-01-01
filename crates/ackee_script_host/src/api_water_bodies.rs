@@ -18,6 +18,7 @@ use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity, World};
 use ackee_physics::WaterBodyComponent;
 use ackee_scene::hierarchy::world_transform;
+use ackee_scene::world_edits::{PlacedWaterDesc, PouredWaterDesc, WaterLookDesc, runs_of};
 use ackee_script_api::*;
 use ackee_terrain::{CELL_RESOLUTION, Terrain, TerrainLayout, TerrainStream, TileData, TileRect};
 use ackee_water::pool::{Corner, Ground, Land, Pool};
@@ -364,6 +365,8 @@ fn pour(
         standing.data,
     ));
     standing.entity = entity;
+    // Measured as it is first shown: water there at once never moves to be.
+    standing.measured = MEASURE_EVERY - 1;
     bodies.poured += 1;
     standing.poured = Some(Poured {
         terrain,
@@ -563,6 +566,7 @@ pub(crate) fn water_fill(
         .iter()
         .all(|v| v.is_finite())
         || rate < 0.0
+        || !crate::api_ground::may_edit(world, point.x, point.z)
     {
         return AckeeEntity::default();
     }
@@ -1137,6 +1141,178 @@ fn take_in(world: &mut World, bodies: &mut WaterBodies) {
     }
 }
 
+/// A body's look and inflows, `by` from the space they are saved in.
+fn save_look(body: &WaterBody, by: Vec3) -> WaterLookDesc {
+    WaterLookDesc {
+        absorption: body.absorption,
+        scattering: body.scattering,
+        inflows: (body.inflows.iter())
+            .map(|i| {
+                let point = (Vec3::from(i.point) + by).to_array();
+                (point, i.direction, i.speed, i.width)
+            })
+            .collect(),
+    }
+}
+
+fn load_look(body: &mut WaterBody, saved: &WaterLookDesc, by: Vec3) {
+    body.absorption = saved.absorption;
+    body.scattering = saved.scattering;
+    body.inflows = (saved.inflows.iter())
+        .take(MAX_INFLOWS)
+        .map(|&(point, direction, speed, width)| Inflow {
+            point: (Vec3::from(point) - by).to_array(),
+            direction,
+            speed,
+            width,
+        })
+        .collect();
+}
+
+/// What a save keeps of the water the scene placed (ADR 0162). `id` names its entity.
+pub fn save_placed_water(
+    world: &World,
+    id: impl Fn(Entity) -> Option<u64>,
+) -> Vec<PlacedWaterDesc> {
+    let bodies = world.resource::<WaterBodies>();
+    let mut all: Vec<PlacedWaterDesc> = world
+        .query_ref::<(Entity, &WaterBodyComponent)>()
+        .filter_map(|(entity, water)| {
+            let water = &water.body;
+            let standing = bodies.and_then(|all| all.by.get(&entity.to_bits()));
+            if standing.is_some_and(|s| s.poured.is_some()) || world.has::<SheetOf>(entity) {
+                return None;
+            }
+            Some(PlacedWaterDesc {
+                water: id(entity)?,
+                level: water.level,
+                target: standing.map_or(water.level, |s| s.wanted),
+                rate: standing.map_or(0.0, |s| s.rate),
+                look: save_look(water, Vec3::ZERO),
+                dry: (water.dry.as_deref()).map_or_else(Vec::new, |mask| runs_of(mask.cells())),
+                removing: standing.is_some_and(|s| s.removing),
+            })
+        })
+        .collect();
+    all.sort_by_key(|water| water.water);
+    all
+}
+
+/// Puts water the scene placed back as it was saved.
+pub fn load_placed_water(world: &mut World, entity: Entity, saved: &PlacedWaterDesc) -> bool {
+    let river = slopes(world, entity);
+    let Some(water) = world.get_mut::<WaterBodyComponent>(entity) else {
+        return false;
+    };
+    load_look(&mut water.body, &saved.look, Vec3::ZERO);
+    if river {
+        return true;
+    }
+    water.body.level = saved.level;
+    let cells = (saved.dry.iter())
+        .flat_map(|&(x, z, count)| (0..count.min(1 << 20) as i32).map(move |i| (x + i, z)));
+    water.body.dry = (!saved.dry.is_empty()).then(|| DryMask::of_cells(cells).into());
+    if saved.level != saved.target || saved.removing {
+        with_bodies(world, |world, bodies| {
+            if know(world, bodies, entity) {
+                let key = entity.to_bits();
+                send(world, bodies, key, saved.target, saved.rate);
+                if let Some(standing) = bodies.by.get_mut(&key) {
+                    standing.removing = saved.removing;
+                }
+            }
+        });
+    }
+    true
+}
+
+/// What a save keeps of the water poured onto terrains, in the order it was (ADR 0162). `id`
+/// names a terrain.
+pub fn save_poured_water(
+    world: &World,
+    id: impl Fn(Entity) -> Option<u64>,
+) -> Vec<PouredWaterDesc> {
+    let Some(bodies) = world.resource::<WaterBodies>() else {
+        return Vec::new();
+    };
+    let mut all: Vec<(u64, PouredWaterDesc)> = (bodies.by.values())
+        .filter_map(|standing| {
+            let poured = standing.poured.as_ref()?;
+            let pool = &poured.pool;
+            let water = world.get::<WaterBodyComponent>(standing.entity)?;
+            let by = origin_of(world, standing.entity)? - origin_of(world, poured.terrain)?;
+            // Where it was poured in may have run dry, or been built up, since.
+            let wet = pool.wet().find(|(at, _)| *at == pool.source());
+            let lowest = || {
+                pool.wet()
+                    .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+            };
+            let source = wet.or_else(lowest).map_or(pool.source(), |(at, _)| at);
+            Some((
+                poured.born,
+                PouredWaterDesc {
+                    terrain: id(poured.terrain)?,
+                    source,
+                    level: pool.level(),
+                    target: pool.goal(),
+                    rate: pool.rate(),
+                    look: save_look(&water.body, by),
+                    removing: standing.removing,
+                },
+            ))
+        })
+        .collect();
+    all.sort_by_key(|(born, _)| *born);
+    all.into_iter().map(|(_, water)| water).collect()
+}
+
+/// Pours saved water onto `terrain` again, at the level it had, and sends it on its way.
+pub fn load_poured_water(
+    world: &mut World,
+    terrain: Entity,
+    saved: &PouredWaterDesc,
+) -> Option<Entity> {
+    with_bodies(world, |world, bodies| {
+        let origin = origin_of(world, terrain)?;
+        let seas = seas(world, bodies, origin);
+        let stream = world.get::<TerrainStream>(terrain)?;
+        let mut land = TerrainLand::new(stream, &seas);
+        // At once to the level it had; one that had only begun starts again.
+        let pool = match Pool::new(&mut land, saved.source, saved.level, 0.0) {
+            Some(mut pool) => {
+                pool.advance(0.0);
+                pool.set_level(&mut land, saved.target, saved.rate);
+                pool
+            }
+            None => Pool::new(&mut land, saved.source, saved.target, saved.rate)?,
+        };
+        let entity = pour(world, bodies, terrain, pool, still_water())?;
+        let by = origin_of(world, entity)? - origin;
+        if let Some(water) = world.get_mut::<WaterBodyComponent>(entity) {
+            load_look(&mut water.body, &saved.look, by);
+        }
+        let key = entity.to_bits();
+        if let Some(standing) = bodies.by.get_mut(&key) {
+            standing.removing = saved.removing;
+        }
+        show(world, bodies, key);
+        Some(entity)
+    })
+}
+
+/// Despawns poured water, whose terrains are going, and forgets the rest.
+pub fn clear_poured_water(world: &mut World) {
+    let Some(bodies) = world.remove_resource::<WaterBodies>() else {
+        return;
+    };
+    for standing in bodies.by.into_values() {
+        if standing.poured.is_some() {
+            clear_sheets(world, &standing);
+            world.despawn(standing.entity);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1265,6 +1441,15 @@ mod tests {
         assert!((1200.0..1700.0).contains(&data.area), "{data:?}");
         assert_eq!(game.over(100.0, 100.0), Some(entity));
         assert_eq!(game.over(160.0, 100.0), None);
+    }
+
+    #[test]
+    fn water_there_at_once_has_its_area_at_once() {
+        let mut game = Game::new();
+        game.level(&[at(100.0, 20.0, 100.0)], 40.0);
+        let body = game.fill(100.0, 100.0, 25.0, 0.0);
+        let data = game.world.get::<WaterBodyData>(from_abi_entity(body));
+        assert!(data.is_some_and(|d| d.area > 1000.0), "{data:?}");
     }
 
     #[test]

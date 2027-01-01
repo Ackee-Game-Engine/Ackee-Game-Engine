@@ -170,6 +170,30 @@ impl DryMask {
         self.tiles.is_empty()
     }
 
+    /// Its cells, in no order.
+    pub fn cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.tiles.iter().flat_map(|(&(i, j), rows)| {
+            rows.iter().enumerate().flat_map(move |(row, bits)| {
+                (0..TILE)
+                    .filter(move |column| bits >> column & 1 == 1)
+                    .map(move |column| (i * TILE + column, j * TILE + row as i32))
+            })
+        })
+    }
+
+    /// The mask of these cells.
+    pub fn of_cells(cells: impl IntoIterator<Item = (i32, i32)>) -> Self {
+        let mut mask = Self::default();
+        for (i, j) in cells {
+            let rows = mask
+                .tiles
+                .entry((i.div_euclid(TILE), j.div_euclid(TILE)))
+                .or_insert([0; TILE as usize]);
+            rows[j.rem_euclid(TILE) as usize] |= 1 << i.rem_euclid(TILE);
+        }
+        mask
+    }
+
     pub fn contains(&self, x: f32, z: f32) -> bool {
         self.get(
             libm::floorf(x / DRY_CELL) as i32,

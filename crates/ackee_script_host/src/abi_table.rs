@@ -1096,4 +1096,24 @@ ackee_abi_core::abi_table! {
         host => crate::api_water_bodies::water_body_at;
     water_keep_out(points: StrictSlice<AckeeVec3, u32>, width: f32, on: bool) -> bool = false;
         host => crate::api_water_bodies::water_keep_out;
+    road_build(points: StrictSlice<AckeeRoadPoint, u32>, section: StrictSlice<AckeeRoadSectionPoint, u32>, materials: StrictSlice<u32, u32>, desc: SizedIn<AckeeRoadDesc>) -> AckeeEntity = AckeeEntity::default();
+        host => crate::api_roads::road_build;
+    road_junction_build(roads: StrictSlice<AckeeEntity, u32>, materials: StrictSlice<u32, u32>, surface_slot: u32, line_width: f32, flags: u32) -> AckeeEntity = AckeeEntity::default();
+        host => crate::api_roads::road_junction_build;
+    terrain_import_heightmap(path: Str, desc: SizedIn<AckeeHeightmapDesc>) -> bool = false;
+        host => crate::api_ground::terrain_import_heightmap;
+    terrain_buildable(area: SizedIn<AckeeGroundArea>, out: OptOut<AckeeGroundReport>) -> bool = false;
+        host => crate::api_ground::terrain_buildable;
+    terrain_level_area(area: SizedIn<AckeeGroundArea>, height: f32, falloff: f32, flags: u32) -> bool = false;
+        host => crate::api_ground::terrain_level_area;
+    overlay_set(name: Str, desc: SizedIn<AckeeOverlayDesc>, values: StrictSlice<f32, u32>, colors: StrictSlice<AckeeColor, u32>) -> bool = false;
+        host => crate::api_overlays::overlay_set;
+    overlay_show(name: Str, opacity: f32) -> bool = false;
+        host => crate::api_overlays::overlay_show;
+    overlay_remove(name: Str) -> bool = false;
+        host => crate::api_overlays::overlay_remove;
+    world_set_bounds(min: AckeeVec3, max: AckeeVec3) -> bool = false;
+        host => crate::api_ground::world_set_bounds;
+    world_bounds(min: OptOut<AckeeVec3>, max: OptOut<AckeeVec3>) -> bool = false;
+        host => crate::api_ground::world_bounds;
 }

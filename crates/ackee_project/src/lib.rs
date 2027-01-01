@@ -959,6 +959,10 @@ pub struct GameSection {
     /// can migrate or refuse a slot from an older version (Phase 39a).
     #[serde(default)]
     pub save_version: u32,
+    /// Whether save slots keep the changes the game made to the ground: terrain, tunnels and
+    /// water (ADR 0162). Off, a game makes them again itself after a load.
+    #[serde(default)]
+    pub save_world_edits: bool,
 }
 
 /// `[audio]`.

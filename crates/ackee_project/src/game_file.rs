@@ -196,6 +196,9 @@ pub struct GameFileGame {
     /// The project's `[game] save_version`, written into every save slot.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub save_version: u32,
+    /// The project's `[game] save_world_edits`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub save_world_edits: bool,
     /// The project's `[audio] stream_over_kb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_over_kb: Option<u32>,
@@ -375,6 +378,7 @@ mod tests {
                 telemetry_endpoint: None,
                 game_asks_consent: false,
                 save_version: 3,
+                save_world_edits: true,
                 stream_over_kb: Some(512),
                 audio: Default::default(),
             },
@@ -605,6 +609,7 @@ build_id = "blaster-20261026T120000"
 telemetry_endpoint = "https://example.invalid/t"
 game_asks_consent = true
 save_version = 3
+save_world_edits = true
 stream_over_kb = 512
 
 [[game.graphs]]

@@ -875,6 +875,7 @@ dependencies = [
  "ackee_terrain",
  "ackee_water",
  "libloading",
+ "libm",
  "pollster",
  "probe_rust",
  "ron",
@@ -938,6 +939,7 @@ dependencies = [
  "ackee_core",
  "ackee_ecs",
  "ackee_vfs",
+ "libm",
  "ron",
  "serde",
 ]
@@ -5914,6 +5916,13 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roads_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

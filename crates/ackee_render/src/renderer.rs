@@ -1726,6 +1726,47 @@ struct Draw {
 /// the rooms culled it.
 type MeshEntry = (Option<Entity>, Mat4, MeshRenderer, f32, bool);
 
+/// `draws` sorted by `key`, those with equal keys in the order they came, and how many of them
+/// the GPU culls for itself. A frame has few keys and, in a world a game has built up, tens of
+/// thousands of draws, each far larger than its key (ADR 0162): the keys are sorted and each draw
+/// is copied once.
+fn in_batches<K: Ord + Copy + std::hash::Hash>(
+    draws: &[Draw],
+    key: impl Fn(&Draw) -> K,
+) -> (Vec<Draw>, usize) {
+    let mut batches: std::collections::HashMap<K, u32, crate::rooms::EntityHashing> =
+        Default::default();
+    let mut counts: Vec<(K, usize)> = Vec::new();
+    let of: Vec<u32> = draws
+        .iter()
+        .map(|draw| {
+            let key = key(draw);
+            let batch = *batches.entry(key).or_insert_with(|| {
+                counts.push((key, 0));
+                counts.len() as u32 - 1
+            });
+            counts[batch as usize].1 += 1;
+            batch
+        })
+        .collect();
+    let mut sorted: Vec<u32> = (0..counts.len() as u32).collect();
+    sorted.sort_unstable_by_key(|&batch| counts[batch as usize].0);
+    let mut next = vec![0usize; counts.len()];
+    let mut at = 0;
+    for &batch in &sorted {
+        next[batch as usize] = at;
+        at += counts[batch as usize].1;
+    }
+    let mut order = vec![0u32; draws.len()];
+    for (i, &batch) in of.iter().enumerate() {
+        order[next[batch as usize]] = i as u32;
+        next[batch as usize] += 1;
+    }
+    let sorted: Vec<Draw> = order.iter().map(|&i| draws[i as usize]).collect();
+    let driven = sorted.iter().filter(|draw| draw.driven).count();
+    (sorted, driven)
+}
+
 /// Static meshes a task of extraction's walk takes on the worker pool.
 const EXTRACT_CHUNK: usize = 256;
 
@@ -1911,6 +1952,8 @@ pub(crate) struct FrameSettings {
     terrain_xray: f32,
     /// Places under the ground the sky does not light ([`crate::shelters`]).
     shelters: Vec<crate::Shelter>,
+    /// The data overlay laid over the world ([`crate::world_overlay`]).
+    world_overlay: Option<crate::WorldOverlay>,
     /// How each foliage set sways ([`Renderer::set_foliage_wind`]).
     foliage_sway: crate::foliage::FoliageSways,
     /// The material parameters' values; their slots stay with their names.
@@ -4515,6 +4558,10 @@ pub(crate) struct RenderFrame {
     terrain_xray: f32,
     /// Places under the ground the sky does not light ([`crate::shelters`]).
     shelters: Vec<crate::Shelter>,
+    /// The data overlay laid over the world ([`crate::world_overlay`]), and its pass, built the
+    /// first frame that shows one.
+    world_overlay: Option<crate::WorldOverlay>,
+    world_overlay_gpu: Option<crate::world_overlay::WorldOverlayGpu>,
     /// The spot and point shadow layers' matrices, for the forward shader.
     local_shadow_matrices: wgpu::Buffer,
     /// Image-based lighting and the skybox.
@@ -5860,6 +5907,7 @@ impl Renderer {
             previous_wind_seconds: 0.0,
             terrain_xray: 0.0,
             shelters: Vec::new(),
+            world_overlay: None,
             foliage_sway: Default::default(),
             parameters: crate::parameters::UNSET_PARAMETERS,
             material_time: 0.0,
@@ -6071,6 +6119,8 @@ impl Renderer {
                 previous_wind_seconds: 0.0,
                 terrain_xray: 0.0,
                 shelters: Vec::new(),
+                world_overlay: None,
+                world_overlay_gpu: None,
                 local_shadow_matrices,
                 environment,
                 light_probes,
@@ -7706,6 +7756,7 @@ impl RenderFrame {
         // draws outlines.
         self.outline_gpu = None;
         self.highlight_gpu = None;
+        self.world_overlay_gpu = None;
         self.deferred_gpu = None;
         self.deferred_failed = false;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -8454,6 +8505,11 @@ impl Renderer {
             true => amount.clamp(0.0, 1.0),
             false => 0.0,
         };
+    }
+
+    /// The data overlay laid over the world ([`crate::world_overlay`]), or none.
+    pub fn set_world_overlay(&mut self, overlay: Option<crate::WorldOverlay>) {
+        self.assets.settings.world_overlay = overlay.filter(|overlay| overlay.is_sound());
     }
 
     /// The insides of tunnels this frame: the sky does not light them, and its rain and snow do
@@ -9623,6 +9679,52 @@ impl RenderFrame {
                 // The pre-pass's opacity marks (its scatter target's alpha): where a surface
                 // under an appearance override is dithered.
                 self.screen_space.scatter_view(),
+            );
+        }
+    }
+
+    /// The data overlay's pass for this frame: its pipeline the first time it is wanted, its
+    /// uniform, its grid and its bind group over the pre-pass's depth.
+    fn prepare_world_overlay(&mut self, view_proj: Mat4) {
+        let Some(overlay) = &self.world_overlay else {
+            return;
+        };
+        if self.world_overlay_gpu.is_none() {
+            let defines = shader_defines(&self.caps);
+            let source = match self.shader_sources.build("world_overlay.wgsl", &defines) {
+                Ok(source) => source,
+                Err(error) => {
+                    tracing::error!(%error, "the overlay shader does not build");
+                    return;
+                }
+            };
+            let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
+            self.world_overlay_gpu = Some(crate::world_overlay::WorldOverlayGpu::new(
+                &self.device,
+                &source,
+                cache,
+            ));
+        }
+        let post = &self.post;
+        let uniform = crate::world_overlay::WorldOverlayUniform::new(
+            overlay,
+            view_proj,
+            |colour| {
+                crate::toon::ink_before_tonemap(colour, post.settings.tonemapping, &post.grading)
+            },
+            post.settings.exposure.is_metered(),
+            (post.settings.exposure).multiplier(self.frame_camera_physical.as_ref()),
+            (self.width, self.height),
+        );
+        if let Some(gpu) = self.world_overlay_gpu.as_mut() {
+            gpu.prepare(
+                &self.device,
+                &self.queue,
+                overlay,
+                &uniform,
+                self.screen_space.generation,
+                self.screen_space.depth_view(),
+                &post.exposure.result_view,
             );
         }
     }
@@ -13880,6 +13982,7 @@ impl RenderFrame {
             previous_wind_seconds,
             terrain_xray,
             shelters,
+            world_overlay,
             foliage_sway,
             parameters,
             material_time,
@@ -13951,6 +14054,7 @@ impl RenderFrame {
         self.previous_wind_seconds = previous_wind_seconds;
         self.terrain_xray = terrain_xray;
         self.shelters = shelters;
+        self.world_overlay = world_overlay;
         self.foliage_sway = foliage_sway;
         self.parameters.set_values(&parameters);
         self.parameters.set_time(material_time);
@@ -16240,6 +16344,8 @@ impl RenderFrame {
         let highlight_frame = !content.highlights.is_empty()
             && camera.perspective
             && self.debug_view == DebugView::None;
+        // A data overlay finds the ground by the pre-pass's depth. Not in a debug view.
+        let overlay_frame = self.world_overlay.is_some() && self.debug_view == DebugView::None;
         // The deferred pipeline (ADR 0069), as far as it can be decided this early: what was
         // asked for, on a tier and a camera and in a view that can take it. A frame that asks
         // draws the pre-pass, whose depth the G-buffer is drawn over.
@@ -16279,6 +16385,7 @@ impl RenderFrame {
             || generating
             || outline_frame.is_some()
             || highlight_frame
+            || overlay_frame
             // Soft particles read the pre-pass's depth (Phase 41b), and so does the compute
             // pass's depth collision (Phase 41c).
             || content.particles.iter().any(|e| e.desc.soft > 0.0)
@@ -16657,6 +16764,9 @@ impl RenderFrame {
         // pipeline the first time a frame asks for one.
         if let Some(settings) = outline_frame {
             self.prepare_outline(&settings, camera.projection, view_proj);
+        }
+        if overlay_frame {
+            self.prepare_world_overlay(view_proj);
         }
         if self.environment.present() {
             self.environment.prepare_sky(
@@ -17046,8 +17156,11 @@ impl RenderFrame {
         //
         // Collected rather than left lazy: posing reaches into the arena and the skinning pass
         // below, which it cannot do while an iterator still holds the pools they sit beside.
-        let mut unskinned_slots: std::collections::HashMap<Entity, u32> =
-            std::collections::HashMap::new();
+        let mut unskinned_slots: std::collections::HashMap<
+            Entity,
+            u32,
+            crate::rooms::EntityHashing,
+        > = std::collections::HashMap::with_capacity_and_hasher(visible.len(), Default::default());
         // The eight shapes each vertex-path draw carries, and last frame's eight beside them:
         // a face that is only morphing has motion of its own and nothing else in the frame
         // records it. One block a draw rather than one an entity, because a head and its lashes
@@ -17250,10 +17363,10 @@ impl RenderFrame {
                 && ((skin.is_some() && (self.gpu_skinning || ray_traced))
                     || (morphing && (self.gpu_skinning || ray_traced || !vertex_morphing))
                     || simulated_cloth.is_some());
-            let source = self
-                .geometry
-                .as_ref()
-                .and_then(|arena| arena.placement(mesh).vertices);
+            // Looked up only for a draw that has or may be given a copy: most have neither.
+            let source = (wants_copy || skin.is_some() || morphing)
+                .then(|| self.geometry.as_ref()?.placement(mesh).vertices)
+                .flatten();
             let posed_key = entity.map(|e| (e, slot));
             let posed = match (wants_copy, source, posed_key) {
                 (true, Some(source), Some(key)) if self.skinning.is_some() => {
@@ -17485,7 +17598,10 @@ impl RenderFrame {
             // shadow on the far wall is a shadow of something that is not there, and a gun in
             // the rain occlusion map is a roof that follows the player about.
             let casts = desc.cast_shadows && !desc.view_model;
-            if !shadow_views.is_empty() && !transparent_template && casts {
+            // One the GPU culls is no cascade's to walk past, and where the cascades are the only
+            // shadow views, nobody's.
+            let walked = !driven || shadow_views.len() > cascades.len();
+            if walked && !shadow_views.is_empty() && !transparent_template && casts {
                 shadow_candidates.push((draw, bounds));
             }
             if coloured_shadows && transparent_template && casts && !shadow_views.is_empty() {
@@ -17495,8 +17611,11 @@ impl RenderFrame {
         let handle_order = |material: Handle<Material>, mesh: Handle<GpuMesh>| {
             (material.to_bits(), mesh.to_bits())
         };
-        opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
-        reflection_draws.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
+        // What the GPU culls for itself first, for the partition below.
+        let (opaque, meshlet_count) = in_batches(&opaque, |d| {
+            (!d.driven, d.key.order(), handle_order(d.material, d.mesh))
+        });
+        reflection_draws.sort_by_cached_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
         drop(cpu_scope);
         cpu_scope = ackee_core::profile::scope("render shadow lists");
@@ -17556,7 +17675,7 @@ impl RenderFrame {
                     })
                     .map(|(d, _)| *d)
                     .collect();
-                casters.sort_by_key(|d| {
+                casters.sort_by_cached_key(|d| {
                     let material = if d.shadow_mode() != 0 {
                         d.material.to_bits()
                     } else {
@@ -17640,14 +17759,11 @@ impl RenderFrame {
         // What the GPU can cull for itself goes first, so the rest of the frame is a run the
         // vertex path batches as it always did and the object buffer holds both in one list.
         //
-        // The partition is stable and the list is already sorted by `(key, material, mesh)`,
-        // of which a bucket is a prefix — so a bucket's draws come out as a contiguous run
-        // and its block of the visible list is a prefix sum.
-        let (driven, on_foot): (Vec<Draw>, Vec<Draw>) =
-            opaque.into_iter().partition(|draw| draw.driven);
-        let meshlet_count = driven.len();
+        // The list is already sorted by that and then `(key, material, mesh)`, of which a bucket
+        // is a prefix — so a bucket's draws come out as a contiguous run and its block of the
+        // visible list is a prefix sum.
         let mut meshlet_buckets: Vec<(PipelineKey, Handle<Material>)> = Vec::new();
-        let meshlet_draws: Vec<MeshletDraw> = driven
+        let meshlet_draws: Vec<MeshletDraw> = opaque[..meshlet_count]
             .iter()
             .enumerate()
             .map(|(object, draw)| {
@@ -17687,11 +17803,8 @@ impl RenderFrame {
                 }
             })
             .collect();
-        let forward: Vec<Draw> = driven
-            .into_iter()
-            .chain(on_foot)
-            .chain(transparent.into_iter().map(|(_, draw)| draw))
-            .collect();
+        let mut forward = opaque;
+        forward.extend(transparent.into_iter().map(|(_, draw)| draw));
         // The coloured shadow layer's casters, per cascade, each carrying the object slot it
         // will be uploaded into: after the forward draws and the depth casters, in the order
         // the cascades are drawn.
@@ -19449,6 +19562,7 @@ impl RenderFrame {
             ref dynamic,
             ref outline_gpu,
             ref highlight_gpu,
+            ref world_overlay_gpu,
             ref deferred_gpu,
             ref material_graphs,
             ..
@@ -21658,6 +21772,16 @@ impl RenderFrame {
                     hair.record_resolve(ctx.encoder, ctx.view(hdr));
                 },
             );
+        }
+        // The data overlay (world_overlay.rs, ADR 0162): over the scene and the water on it, and
+        // before the temporal filter, which resolves the edges of its cells.
+        let overlay_pass = (world_overlay_gpu.as_ref())
+            .filter(|_| overlay_frame)
+            .zip(motion_targets);
+        if let Some((gpu, (scene_depth, ..))) = overlay_pass {
+            graph.add_pass("world overlay", &[hdr, scene_depth], &[hdr], move |ctx| {
+                gpu.record(ctx.encoder, &post.hdr_view);
+            });
         }
         // Highlights (highlight.rs, ADR 0153): lines over the scene and everything that blends
         // on it, so glass, smoke and rain do not hide a mark the game made, and before the

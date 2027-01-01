@@ -219,7 +219,7 @@ fn link_kind(kind: NavLinkKindDesc) -> LinkKind {
 
 /// Whether an entity's collider stands still: no body, or a fixed one, on it or above it, and
 /// no character controller (which makes it kinematic).
-fn is_static(world: &World, entity: Entity) -> bool {
+pub(crate) fn is_static(world: &World, entity: Entity) -> bool {
     let mut current = Some(entity);
     while let Some(e) = current {
         if world.has::<ackee_physics::CharacterController>(e) {
@@ -537,8 +537,40 @@ fn collider_chunk(world: &World, entity: Entity, shape: &ShapeDesc) -> Option<Ch
     (!chunk.triangles.is_empty()).then_some(chunk)
 }
 
-/// A terrain's surface inside the bounds, sampled on its own grid (no finer than half a metre).
-fn terrain_chunk(world: &mut World, entity: Entity, bounds: Option<(Vec3, Vec3)>) -> Option<Chunk> {
+/// A terrain's tiles as the game now has them: what it changed over what the files hold.
+struct LiveTiles<'a> {
+    asset: &'a ackee_terrain::TerrainAsset,
+    changed: BTreeMap<(u32, u32), Arc<ackee_terrain::TileData>>,
+}
+
+impl ackee_terrain::TileSource for LiveTiles<'_> {
+    fn tiles(&self) -> (u32, u32) {
+        self.asset.manifest.tiles
+    }
+
+    fn tile(&self, x: u32, z: u32) -> Option<&ackee_terrain::TileData> {
+        match self.changed.get(&(x, z)) {
+            Some(tile) => Some(tile),
+            None => ackee_terrain::TileSource::tile(self.asset, x, z),
+        }
+    }
+}
+
+/// Whether the game changed any of a terrain's ground.
+fn is_edited(world: &World, terrain: Entity) -> bool {
+    world
+        .get::<ackee_terrain::TerrainStream>(terrain)
+        .is_some_and(|stream| stream.0.changed_tiles().next().is_some())
+}
+
+/// A terrain's surface inside the bounds, sampled on its own grid (no finer than half a metre):
+/// all of it, or the cells that reach into `reach`.
+fn terrain_chunk(
+    world: &mut World,
+    entity: Entity,
+    bounds: Option<(Vec3, Vec3)>,
+    reach: Option<(Vec3, Vec3)>,
+) -> Option<Chunk> {
     let terrain = world.get::<ackee_terrain::Terrain>(entity)?.clone();
     let origin = world_transform(world, entity)?.translation;
     if world.resource::<NavTerrainCache>().is_none() {
@@ -562,7 +594,17 @@ fn terrain_chunk(world: &mut World, entity: Entity, bounds: Option<(Vec3, Vec3)>
         },
     };
     let layout = terrain.layout(&asset.manifest);
-    let query = ackee_terrain::TerrainQuery::new(layout, asset.as_ref());
+    let live = LiveTiles {
+        asset: &asset,
+        changed: world
+            .get::<ackee_terrain::TerrainStream>(entity)
+            .map(|stream| {
+                let changed = stream.0.changed_tiles();
+                changed.map(|(tile, data)| (tile, data.clone())).collect()
+            })
+            .unwrap_or_default(),
+    };
+    let query = ackee_terrain::TerrainQuery::new(layout, &live);
     let [width, depth] = layout.extent();
     let step = layout.cell_size().max(0.5);
     let (mut x0, mut z0) = (-width * 0.5, -depth * 0.5);
@@ -578,12 +620,33 @@ fn terrain_chunk(world: &mut World, entity: Entity, bounds: Option<(Vec3, Vec3)>
     }
     let nx = ((x1 - x0) / step).ceil() as u32 + 1;
     let nz = ((z1 - z0) / step).ceil() as u32 + 1;
+    // The part in reach is on the same grid as the whole.
+    let span = |from: f32, n: u32, lo: f32, hi: f32| {
+        let first = ((lo - from) / step).floor().clamp(0.0, (n - 1) as f32) as u32;
+        let last = ((hi - from) / step).ceil().clamp(0.0, (n - 1) as f32) as u32;
+        first..last + 1
+    };
+    let (columns, rows) = match reach {
+        Some((min, max)) => (
+            span(x0, nx, min.x - origin.x, max.x - origin.x),
+            span(z0, nz, min.z - origin.z, max.z - origin.z),
+        ),
+        None => (0..nx, 0..nz),
+    };
+    let (x_limit, z_limit) = (x1, z1);
+    let part = (
+        x0 + columns.start as f32 * step,
+        z0 + rows.start as f32 * step,
+        (x0 + (columns.end - 1) as f32 * step).min(x1),
+        (z0 + (rows.end - 1) as f32 * step).min(z1),
+    );
+    let (nx, nz) = (columns.len() as u32, rows.len() as u32);
     let mut v = Vec::with_capacity((nx * nz) as usize);
     let mut valid = Vec::with_capacity((nx * nz) as usize);
-    for r in 0..nz {
-        for c in 0..nx {
-            let x = (x0 + c as f32 * step).min(x1);
-            let z = (z0 + r as f32 * step).min(z1);
+    for r in rows {
+        for c in columns.clone() {
+            let x = (x0 + c as f32 * step).min(x_limit);
+            let z = (z0 + r as f32 * step).min(z_limit);
             let h = query.height_at(x, z);
             valid.push(h.is_some());
             v.push(origin + Vec3::new(x, h.unwrap_or(0.0), z));
@@ -602,15 +665,7 @@ fn terrain_chunk(world: &mut World, entity: Entity, bounds: Option<(Vec3, Vec3)>
     }
     let mut chunk = Chunk::default();
     chunk.add_surface(&v, &t);
-    tree_obstacles(
-        world,
-        &asset,
-        layout,
-        &query,
-        origin,
-        (x0, z0, x1, z1),
-        &mut chunk,
-    );
+    tree_obstacles(world, &live, layout, &query, origin, part, &mut chunk);
     (!chunk.triangles.is_empty()).then_some(chunk)
 }
 
@@ -618,13 +673,14 @@ fn terrain_chunk(world: &mut World, entity: Entity, bounds: Option<(Vec3, Vec3)>
 /// has a collider, as solid prisms standing on the ground, so the navmesh goes around them.
 fn tree_obstacles(
     world: &World,
-    asset: &ackee_terrain::TerrainAsset,
+    live: &LiveTiles<'_>,
     layout: ackee_terrain::TerrainLayout,
-    query: &ackee_terrain::TerrainQuery<'_, ackee_terrain::TerrainAsset>,
+    query: &ackee_terrain::TerrainQuery<'_, LiveTiles<'_>>,
     origin: Vec3,
     (x0, z0, x1, z1): (f32, f32, f32, f32),
     chunk: &mut Chunk,
 ) {
+    let asset = live.asset;
     if asset.manifest.trees.is_empty() {
         return;
     }
@@ -637,7 +693,17 @@ fn tree_obstacles(
     let cell = layout.cell_size();
     let tile = cell * ackee_terrain::CELL_RESOLUTION as f32;
     for (tx, tz) in asset.manifest.tile_coords() {
-        for tree in asset.tile(tx, tz).trees() {
+        let (left, near) = (
+            -width * 0.5 + tx as f32 * tile,
+            -depth * 0.5 + tz as f32 * tile,
+        );
+        if left > x1 || left + tile < x0 || near > z1 || near + tile < z0 {
+            continue;
+        }
+        let Some(data) = ackee_terrain::TileSource::tile(live, tx, tz) else {
+            continue;
+        };
+        for tree in data.trees() {
             let Some(Some(layer)) = foliage.trees.get(usize::from(tree.layer)) else {
                 continue;
             };
@@ -714,7 +780,11 @@ pub fn collect_input_in(
         if !is_static(world, entity) {
             continue;
         }
-        let made_from = format!("{:?} {shape:?}", world_transform(world, entity));
+        // A runtime mesh is another mesh when it is dressed again.
+        let dressed = world
+            .get::<ackee_script_host::RuntimeMeshOf>(entity)
+            .and_then(|worn| worn.dressed);
+        let made_from = format!("{:?} {shape:?} {dressed:?}", world_transform(world, entity));
         take(
             world,
             &mut cache,
@@ -727,7 +797,18 @@ pub fn collect_input_in(
         .query_ref::<(Entity, &ackee_terrain::Terrain)>()
         .map(|(e, _)| e)
         .collect();
+    // Ground the game changed is read again each time, and only as much as is asked for.
+    let mut edited: Vec<(u64, Chunk, (Vec3, Vec3))> = Vec::new();
     for entity in terrains {
+        if is_edited(world, entity) {
+            let chunk = terrain_chunk(world, entity, explicit, reach);
+            edited.extend(
+                chunk
+                    .map(|c| (c.key(), c.bounds(), c))
+                    .map(|(k, b, c)| (k, c, b)),
+            );
+            continue;
+        }
         let made_from = format!(
             "{:?} {:?} {explicit:?}",
             world.get::<ackee_terrain::Terrain>(entity),
@@ -738,7 +819,7 @@ pub fn collect_input_in(
             &mut cache,
             entity,
             made_from,
-            &|world: &mut World| terrain_chunk(world, entity, explicit),
+            &|world: &mut World| terrain_chunk(world, entity, explicit, None),
         );
     }
     // What no longer stands is let go.
@@ -755,6 +836,7 @@ pub fn collect_input_in(
     let mut keyed: Vec<(u64, &Chunk, (Vec3, Vec3))> = order
         .iter()
         .filter_map(|id| cache.0.get(id).and_then(|c| c.chunk.as_ref()))
+        .chain(&edited)
         .map(|(key, chunk, bounds)| (*key, chunk, *bounds))
         // Outside explicit bounds a chunk only costs time.
         .filter(|(_, _, bounds)| explicit.is_none_or(|b| overlaps(*bounds, b)))
@@ -885,6 +967,7 @@ pub fn build_navigation(world: &mut World, desc: Option<&NavigationDesc>, nav_fi
         world.remove_resource::<NavWorld>();
         world.remove_resource::<NavigationSettings>();
         world.remove_resource::<NavLoadInfo>();
+        crate::nav_follow::start(world);
         return;
     };
     if world.resource::<DeferNavigation>().is_some() {
@@ -929,6 +1012,7 @@ pub fn build_navigation(world: &mut World, desc: Option<&NavigationDesc>, nav_fi
     world.insert_resource(NavWorld::new(data, filters(desc), area_names(desc)));
     world.insert_resource(NavigationSettings(desc.clone()));
     world.insert_resource(NavLoadInfo { origin, millis });
+    crate::nav_follow::start(world);
 }
 
 /// Serves the rebuilds gameplay asked for this frame. Runs in `PostUpdate`, after the frame's

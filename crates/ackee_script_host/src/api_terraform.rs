@@ -8,6 +8,7 @@
 //! the end of the frame.
 
 use crate::api::HostState;
+use crate::api_ground::WorldBounds;
 
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
@@ -21,7 +22,7 @@ use ackee_terrain::{Terrain, TerrainStream, TerrainStreamer};
 /// The most points [`terrain_flatten_path`] takes.
 pub const MAX_PATH_POINTS: usize = 4096;
 
-fn clearing(flags: u32) -> Clearing {
+pub(crate) fn clearing(flags: u32) -> Clearing {
     Clearing {
         trees: flags & ACKEE_TERRAIN_CLEAR_TREES != 0,
         grass: flags & ACKEE_TERRAIN_CLEAR_GRASS != 0,
@@ -43,7 +44,7 @@ pub(crate) fn note(world: &mut World, entity: Entity, changed: &Changed) {
 
 /// Runs `edit` on every streamed terrain, given the terrain's entity position, and notes what
 /// it changed. Whether anything did.
-fn edit_terrains(
+pub(crate) fn edit_terrains(
     world: &mut World,
     mut edit: impl FnMut(&mut TerrainStreamer, Vec3) -> Changed,
 ) -> bool {
@@ -54,12 +55,22 @@ fn edit_terrains(
         .into_iter()
         .filter_map(|entity| Some((entity, world_transform(world, entity)?.translation)))
         .collect();
+    let bounds = world
+        .resource::<WorldBounds>()
+        .map(|bounds| bounds.corners(world));
     let mut any = false;
     for (entity, origin) in terrains {
         let Some(stream) = world.get_mut::<TerrainStream>(entity) else {
             continue;
         };
+        // Only what gameplay asks for stays within the world's bounds: the engine's own upkeep,
+        // such as filling a tunnel that goes, does not.
+        let (x, z) = (f64::from(origin.x), f64::from(origin.z));
+        stream
+            .0
+            .set_edit_area(bounds.map(|(lo, hi)| ((lo.0 - x, lo.1 - z), (hi.0 - x, hi.1 - z))));
         let changed = edit(&mut stream.0, origin);
+        stream.0.set_edit_area(None);
         if changed.is_empty() {
             continue;
         }

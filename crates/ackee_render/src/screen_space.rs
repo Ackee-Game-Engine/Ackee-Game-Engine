@@ -152,7 +152,7 @@ struct TaaParams {
 /// Last frame's transforms, for motion vectors.
 #[derive(Debug, Default)]
 pub(crate) struct MotionHistory {
-    pub models: HashMap<Entity, Mat4>,
+    pub models: HashMap<Entity, Mat4, crate::rooms::EntityHashing>,
     pub joints: HashMap<Entity, std::sync::Arc<[Mat4]>>,
     /// The eight shapes each vertex-path draw wore, keyed by entity and draw. A face that is
     /// only morphing moves without its matrix or its palette changing at all, so this is the

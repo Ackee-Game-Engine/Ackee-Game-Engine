@@ -252,6 +252,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/meshlet_draw.wesl"),
     ),
     ("highlight.wesl", include_str!("shaders/highlight.wesl")),
+    (
+        "world_overlay.wesl",
+        include_str!("shaders/world_overlay.wesl"),
+    ),
     ("motion.wesl", include_str!("shaders/motion.wesl")),
     ("outline.wesl", include_str!("shaders/outline.wesl")),
     ("overlay.wesl", include_str!("shaders/overlay.wesl")),

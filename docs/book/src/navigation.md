@@ -37,6 +37,7 @@ environment: (
 | `min_region_area`, `merge_region_area` | 6, 36 m² | Islands smaller than the first are dropped; regions smaller than the second merge |
 | `max_edge_len`, `max_edge_error` | 12 m, 1.3 cells | How walls are simplified |
 | `detail_sample_dist`, `detail_max_error` | 1.8 m, 0.2 m | How closely heights follow the floor |
+| `follow_edits` | `false` | Bakes the tiles over ground, tunnels, roads and water that the game changes, without `nav_rebuild` |
 | `fly_cell_size` | 1 m | A flyer's grid cell (at least twice its radius) |
 
 **What is baked** is every collider that does not move: no body, or a fixed one, and no
@@ -112,6 +113,11 @@ ctx.nav_rebuild(gate_min, gate_max);
 The request is served once the frame's despawns are done and before the next frame: the tiles
 in the box are rebaked for every agent type, and the navigation's version goes up. A path found
 before can be checked with `nav_path_stale`, which is true only when a tile under it changed.
+
+With `follow_edits: true` in the section, changes the game makes with the
+[terraforming, tunnel, road and water calls](gameplay-api.md#roads-and-junctions) ask for
+themselves, once they have rested for a few frames. Ground raised above the navigation's `bounds`
+isn't baked, so leave them room.
 
 A lift whose car is on another floor is a link switched off (`nav_set_link_enabled`), not a
 rebuild.

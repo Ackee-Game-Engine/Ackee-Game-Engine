@@ -89,6 +89,7 @@ pub mod memory_report;
 pub mod mix_desk;
 pub mod movie;
 pub mod music;
+pub mod nav_follow;
 pub mod navigation;
 pub mod netplay;
 pub mod painted_foliage;
@@ -150,6 +151,7 @@ pub mod weather_map;
 pub mod weather_sounds;
 pub mod wind;
 pub mod wind_volume;
+pub mod world_edits;
 pub mod world_grid;
 pub mod world_origin;
 

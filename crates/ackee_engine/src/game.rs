@@ -66,6 +66,8 @@ impl GameAssets {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SaveSettings {
     pub version: u32,
+    /// `[game] save_world_edits` (ADR 0162): slots keep the changes made to the ground.
+    pub world_edits: bool,
 }
 
 /// The status line set by gameplay code (shown in the window title).
@@ -289,6 +291,8 @@ pub mod labels {
     /// Update: keeps tunnels as their entities say: fills a despawned one's openings, builds
     /// one again at a new radius, and says where their insides are for the lighting.
     pub const TERRAIN_TUNNELS: &str = "terrain.tunnels";
+    /// Update: frees what roads and junctions whose entity has gone were made of.
+    pub const WORLD_ROADS: &str = "world.roads";
     /// Update: gives the GPU, physics and foliage the terrain tiles gameplay changed.
     pub const TERRAIN_EDITS: &str = "terrain edits";
     /// Update: skeletal animation, sprite animation and particles.
@@ -1093,6 +1097,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // Roads (ABI 1.62): after the requests that despawn them.
+            system(|world: &mut World| ackee_script_host::update_roads(world))
+                .label(WORLD_ROADS)
+                .after(ENGINE_REQUESTS)
+                .before(RUNTIME_MESHES),
+        )
+        .add_system(
+            Stage::Update,
             // Runtime meshes gameplay made or changed this frame are uploaded, every one at
             // once, and the entities wearing them dressed (ABI 1.54): after the requests, so a
             // mesh made beside a prefab spawn is drawn in the same frame as it.
@@ -1310,6 +1322,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     schedule.add_system(
         Stage::PostUpdate,
         system(|world: &mut World| {
+            crate::nav_follow::follow(world);
             crate::navigation::serve_rebuilds(world);
         })
         .label(NAVIGATION)
@@ -1549,6 +1562,7 @@ impl GamePlugin {
         world.insert_resource(save_peeker(self.assets.clone()));
         // Where ABI 1.49's `save_delete` finds the slots it deletes.
         world.insert_resource(ackee_scene::SaveDir(self.assets.save_dir.clone()));
+        world.insert_resource(ackee_scene::AssetRoot(self.assets.root.clone()));
         let settings = load_player_settings(&self.assets);
         apply_privacy(&settings);
         world.insert_resource(settings);
@@ -2560,6 +2574,10 @@ pub fn spawn_scene(
         })
         .collect();
     finish_entity_refs(world);
+    // The changes a save kept of the ground (ADR 0162), before anything asks where it is.
+    if let Some(edits) = &scene.world_edits {
+        crate::world_edits::restore(world, edits);
+    }
     // Module resources the scene or save sets (Phase 26), once its entities can be named. A
     // persistent one keeps its value over a scene change; only the first scene of a run, or a
     // save, sets it (Phase 87d).
@@ -3350,6 +3368,8 @@ pub fn clear_scene(world: &mut World) {
     // The rules the scene switched go back as they were (ADR 0156).
     crate::rules::undo_scene(world);
     crate::data_rules::clear(world);
+    // The tunnels and water its terrains had (ADR 0162).
+    crate::world_edits::clear(world);
 }
 
 /// The scalability settings the player chose in an earlier run (`scalability.<name>` in
@@ -7915,6 +7935,8 @@ pub fn capture_scene(world: &World) -> SceneFile {
         // The rules gameplay switched (ADR 0156).
         rules: crate::rules::capture(world),
         rules_file: crate::data_rules::scene_path(world),
+        // The ground as the game left it (ADR 0162).
+        world_edits: crate::world_edits::capture(world),
     }
 }
 

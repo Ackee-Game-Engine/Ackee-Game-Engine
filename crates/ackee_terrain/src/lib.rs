@@ -26,6 +26,7 @@ pub mod foliage;
 pub mod lod;
 pub mod manifest;
 pub mod material;
+pub mod road;
 pub mod stack;
 pub mod streaming;
 pub mod tile;

@@ -144,7 +144,7 @@ ctx.terrain_flatten_path(&profile, road_width + 2.0, 14.0, TerrainClear::ALL);
 
 `samples/terraform_rust` does this across the island of the terrain sample, flattens a building plot beside the road and raises a mound over a second.
 
-Changes last while the game runs, through a tile streaming out and back in. They are written neither to the terrain's files nor to a save slot. A game that saves keeps what it did (its roads, its plots, the landscaping steps it took) and does it again after loading. The same edits on the same terrain give the same ground, so a replay or a lockstep game agrees too. Each frame's edits rebuild the colliders of the tiles they touched and regrow those tiles' grass and trees. The sample's whole road (900 metres, 38 wide with its shoulders, on a terrain of 1-metre cells), with its painted verges and plot, took about 40 ms of one frame in a debug build; its mound, sculpted every frame for a second, added about 2 to 3 ms a frame. Navigation baked ahead of time (`ackee nav bake`) does not follow the new ground: bake it again after shaping a level, or keep agents off ground the game changes. In a networked game, every machine must make the same edits: the server's gameplay, or each client's, as with runtime meshes.
+Changes last while the game runs, through a tile streaming out and back in. They are never written to the terrain's files. A project can have them in its save slots ([Saving what was built](#saving-what-was-built)); one that doesn't keeps what it did (its roads, its plots, the landscaping steps it took) and does it again after loading. The same edits on the same terrain give the same ground, so a replay or a lockstep game agrees too. Each frame's edits rebuild the colliders of the tiles they touched and regrow those tiles' grass and trees. The sample's whole road (900 metres, 38 wide with its shoulders, on a terrain of 1-metre cells), with its painted verges and plot, took about 40 ms of one frame in a debug build; its mound, sculpted every frame for a second, added about 2 to 3 ms a frame. Navigation baked ahead of time (`ackee nav bake`) does not follow the new ground: bake it again after shaping a level, or keep agents off ground the game changes. In a networked game, every machine must make the same edits: the server's gameplay, or each client's, as with runtime meshes.
 
 ### Holes and tunnels
 
@@ -173,7 +173,7 @@ Where a hill rises gently the tube breaks the surface over a long way, and that 
 | `terrain_is_hole_at(x, z)` | Whether a point is over a hole, where `terrain_height_at` has nothing but the map goes on |
 | `terrain_set_xray(amount)` | Shows what is under the ground: 0 is a solid ground, 1 none. Trees and grass hide from one half on |
 
-Holes and tunnels aren't saved, as the changes above aren't. `samples/tunnels_rust` takes a road through the island's highest hill, with X for the underground view and R to remove the tunnel and build it again.
+Holes and tunnels are saved where the project asks for it ([Saving what was built](#saving-what-was-built)). `samples/tunnels_rust` takes a road through the island's highest hill, with X for the underground view and R to remove the tunnel and build it again.
 
 ### Filling and draining water
 
@@ -216,9 +216,76 @@ fn splash(events: Events) {
 }
 ```
 
-`water_height_at` and the calls beside it answer for poured water from the next fixed step; buoyancy and swimming work in it too. Ground that water leaves stays dark and dries as it does after rain, in a scene with weather. Pouring a body, and changing the ground under it, costs by its area: about 40 ms for a square kilometre of 1-metre cells in a development build. A body covers at most about a million cells. None of it is saved: keep what you poured and pour it again after loading. In a networked game every machine must make the same calls.
+`water_height_at` and the calls beside it answer for poured water from the next fixed step; buoyancy and swimming work in it too. Ground that water leaves stays dark and dries as it does after rain, in a scene with weather. Pouring a body, and changing the ground under it, costs by its area: about 40 ms for a square kilometre of 1-metre cells in a development build. A body covers at most about a million cells. It is saved where the project asks for it ([Saving what was built](#saving-what-was-built)); otherwise keep what you poured and pour it again after loading. In a networked game every machine must make the same calls.
 
 `samples/canal_rust` digs a dock at the island's shore and lets the sea in, with F to drain and fill it and M to muddy it.
+
+### Roads and junctions
+
+Since ABI 1.62 ([ADR 0162](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0162-large-editable-worlds.md)) a game can build roads along a curve. Give it the points and what the road looks like cut across:
+
+```rust
+let profile = RoadProfile::kerbed(8.0, 1.5, 0.15); // 8 m wide, edges 1.5 m wide and 15 cm high
+let road = ctx.road_build(&[a.into(), b.into(), c.into()], &profile);
+```
+
+```cpp
+const auto profile = ackee::RoadProfile::kerbed(8.0f, 1.5f, 0.15f);
+const std::array<ackee::RoadPoint, 3> points{{{a}, {b}, {c}}};
+const auto road = road_build(points, profile);
+```
+
+`RoadProfile::flat` is a plain strip, and `section` takes any shape from left to right: a railway bed, a canal towpath, a street with a middle strip. Each strip names one of the `materials`. A point's `bank` tilts the road there.
+
+What holds it up follows from the ground. Near it, the road has sides that go down into it and a wall where it cuts a slope. More than `bridge_above` over it, it is a deck on supports every `support_spacing` metres. More than `buried_below` under it, the hill is left alone, for a [tunnel](#holes-and-tunnels) along the same points. With `level_ground`, which the profiles set, the ground under it is levelled first and cleared of trees.
+
+`road_junction_build` joins roads that stop short of each other:
+
+```rust
+let junction = ctx.road_junction_build(&[north, east, west], &[], 0, 0.4, true);
+```
+
+It takes 2 to 16 roads, paves between the strips whose slot is given (0 here), carries the edges round the corners and draws stop lines. Leave about the road's own width between an end and the middle.
+
+Roads and junctions are entities, found with the query terms [`Road` and `RoadJunction`](data-and-systems.md#engine-components). Despawn one to remove it; the levelled ground stays. A road doesn't follow later changes to the ground under it.
+
+### Ground to build on
+
+```rust
+let plot = GroundArea::new(center, Vec2::new(16.0, 14.0), yaw);
+if let Some(ground) = ctx.terrain_buildable(&plot) && ground.is_clear() {
+    ctx.terrain_level_area(&plot, ground.mean, 5.0, TerrainClear::ALL);
+}
+```
+
+`terrain_buildable` changes nothing. Its report says everything that stands against building there: `off_terrain`, `too_steep`, `under_water`, `over_hole`, `out_of_bounds`, and `blocked_by`, something that stands in the way. It also has the ground's lowest, highest and mean height and its steepest slope. Colliders are seen from the tick after they are made.
+
+`terrain_import_heightmap` lays a PNG, TIFF, EXR or RAW file from the assets on the ground: say where its middle is, the metres it covers, the metres from its darkest to its brightest, and which value is sea level.
+
+### Data overlays
+
+An overlay colours the world by a grid of your own numbers: noise, water supply, land value.
+
+```rust
+ctx.overlay_set("noise", &OverlayGrid {
+    columns: 64, rows: 64, origin, cell: 8.0,
+    values: &levels, colors: &[GREEN, YELLOW, RED],
+    low: 30.0, high: 90.0, smooth: true, heights: None,
+});
+ctx.overlay_show(Some("noise"), 0.6);
+```
+
+A cell whose value is not a number is left as it is. One overlay shows at a time, and `overlay_show(None, 0.0)` (an empty name in C++) hides it. `heights` limits it to a band of world heights, for pipes seen with `terrain_set_xray`. `overlay_legend` draws the colours with a label at each end; call it each frame the overlay is up. Ground and what stands on it are tinted alike.
+
+### World bounds
+
+`world_set_bounds` says which part of the world gameplay may change. Terraforming stops at the edge, and a road, a tunnel or poured water outside is refused. Call it again with a larger area to let the world grow. `world_bounds` reads it back.
+
+### Saving what was built
+
+Set `save_world_edits = true` under `[game]` in `ackee.toml`, and `save_game` keeps the changed ground, holes, tunnels, roads, junctions, poured water, moved water levels, kept-off strips and the world's bounds. Loading puts them back before the scene's components start. Only what changed is written. Overlays aren't kept: set them again from your own numbers. In a component, don't build again what the save already holds: check a saved property or global first.
+
+`samples/roads_rust` and `samples/roads_cpp` build three roads, a bridge and a junction on the island and level plots beside them, with O for an overlay of how steep the ground is.
 
 ## Game state
 

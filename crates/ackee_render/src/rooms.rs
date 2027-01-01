@@ -1206,10 +1206,10 @@ pub struct Member {
 }
 
 /// A hash for entities, which are already well-spread numbers: one multiply rather than SipHash.
-type EntityHashing = std::hash::BuildHasherDefault<EntityHasher>;
+pub(crate) type EntityHashing = std::hash::BuildHasherDefault<EntityHasher>;
 
 #[derive(Debug, Default)]
-struct EntityHasher(u64);
+pub(crate) struct EntityHasher(u64);
 
 impl std::hash::Hasher for EntityHasher {
     fn write(&mut self, bytes: &[u8]) {

@@ -103,6 +103,8 @@ struct Args {
     game_asks_consent: bool,
     /// `[game] save_version`, written into every save slot.
     save_version: u32,
+    /// `[game] save_world_edits`.
+    save_world_edits: bool,
     /// `[audio] stream_over_kb`.
     stream_over_kb: Option<u32>,
     /// `[audio]`'s buses, ducking, snapshots and master dynamics (Phase 40a).
@@ -485,6 +487,8 @@ fn parse_args() -> Result<Args, String> {
                 args.ui = Some(manifest.ui);
                 args.debug = Some(manifest.debug);
                 args.save_version = manifest.game.as_ref().map_or(0, |g| g.save_version);
+                args.save_world_edits =
+                    (manifest.game.as_ref()).is_some_and(|g| g.save_world_edits);
                 args.stream_over_kb = manifest.audio.stream_over_kb;
                 args.audio_mix = manifest.audio.clone();
                 args.texture_groups = manifest.texture_groups.clone();
@@ -602,6 +606,7 @@ fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
     }
     args.game_asks_consent |= config.game.game_asks_consent;
     args.save_version = config.game.save_version;
+    args.save_world_edits = config.game.save_world_edits;
     args.stream_over_kb = config.game.stream_over_kb;
     args.audio_mix = config.game.audio.clone();
     args.texture_groups = config.texture_groups.clone();
@@ -1698,6 +1703,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             app.world_mut()
                 .insert_resource(ackee_engine::game::SaveSettings {
                     version: args.save_version,
+                    world_edits: args.save_world_edits,
                 });
             ackee_engine::rules::start_off(app.world_mut(), &args.rules.disabled);
             // The store's services (Phase 44b): Steam for a game with an app id, where the shim

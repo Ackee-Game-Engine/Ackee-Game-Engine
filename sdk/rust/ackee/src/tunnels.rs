@@ -9,8 +9,8 @@
 //! - [`Context::terrain_set_xray`] shows what is under the ground.
 //!
 //! As with the other terraforming calls, height queries answer with the new ground at once,
-//! drawing and colliders follow at the end of the frame, and nothing is saved: a game keeps the
-//! paths it dug and digs them again after loading. On an older host every call answers `false`
+//! drawing and colliders follow at the end of the frame. Saves keep them where the project sets
+//! `[game] save_world_edits`; elsewhere a game keeps the paths it dug and digs them again. On an older host every call answers `false`
 //! or `None` and does nothing.
 
 use ackee_script_api::*;

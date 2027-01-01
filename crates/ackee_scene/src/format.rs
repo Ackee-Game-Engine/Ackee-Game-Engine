@@ -65,6 +65,9 @@ pub struct SceneFile {
     /// relative to the asset directory. They run while the scene is loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules_file: Option<String>,
+    /// What a save keeps of the changes made to the ground (ADR 0162).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_edits: Option<Box<crate::world_edits::WorldEditsDesc>>,
 }
 
 /// A sub-level of a persistent scene.
@@ -6463,6 +6466,7 @@ impl SceneFile {
             resources: self.resources.clone(),
             rules: self.rules.clone(),
             rules_file: self.rules_file.clone(),
+            world_edits: self.world_edits.clone(),
         }
     }
 }

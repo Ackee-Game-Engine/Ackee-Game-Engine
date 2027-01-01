@@ -132,6 +132,7 @@ mod water_bodies;
 mod weather;
 mod weather_map;
 pub mod widgets;
+mod world_building;
 mod world_origin;
 
 use std::ffi::CStr;
@@ -160,8 +161,8 @@ pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use engine_data::{
-    Camera, ComponentField, ComponentSchema, DirectionalLight, InWater, PointLight, SpotLight,
-    Tunnel, Velocity, WaterBody,
+    Camera, ComponentField, ComponentSchema, DirectionalLight, InWater, PointLight, Road,
+    RoadJunction, SpotLight, Tunnel, Velocity, WaterBody,
 };
 pub use far_field::GridCell;
 pub use functions::{OwnedValue, RuleFunction};
@@ -219,6 +220,9 @@ pub use ui_designer::LayoutHandle;
 pub use vehicles::{VehicleInput, VehicleState, VehicleWheel};
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 pub use weather_map::{PrecipitationKind, Season, SeasonInfo, Storm, StormCell, WeatherSample};
+pub use world_building::{
+    GroundArea, GroundReport, HeightmapPlacement, OverlayGrid, RoadPoint, RoadProfile,
+};
 pub use world_origin::WorldOrigin;
 
 /// Raw C ABI types, for advanced use.
@@ -245,10 +249,14 @@ pub mod prelude {
         Query, Res, ResMut, Resource, SystemCtx, With, Without, rule_function, system,
     };
     pub use crate::{
-        Camera, DirectionalLight, InWater, PointLight, SpotLight, Tunnel, Velocity, WaterBody,
+        Camera, DirectionalLight, InWater, PointLight, Road, RoadJunction, SpotLight, Tunnel,
+        Velocity, WaterBody,
     };
     pub use crate::{
         ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent, WaterEvent,
+    };
+    pub use crate::{
+        GroundArea, GroundReport, HeightmapPlacement, OverlayGrid, RoadPoint, RoadProfile,
     };
     pub use crate::{MaterialRef, MeshData, MeshFlags, MeshHandle, RuntimeMaterial, Submesh};
     pub use crate::{Sculpt, SculptTool, TerrainClear};

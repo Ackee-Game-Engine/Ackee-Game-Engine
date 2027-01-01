@@ -501,6 +501,8 @@ pub(crate) fn game_file(project: &Project, parts: GameParts) -> GameFile {
                 .game
                 .as_ref()
                 .map_or(0, |game| game.save_version),
+            save_world_edits: (project.manifest.game.as_ref())
+                .is_some_and(|game| game.save_world_edits),
             stream_over_kb: project.manifest.audio.stream_over_kb,
             audio: project.manifest.audio.clone(),
         },

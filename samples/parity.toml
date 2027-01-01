@@ -114,6 +114,12 @@ simulate_frames = 480
 package = true
 
 [[sample]]
+# ABI 1.62: three roads, a bridge and their junction built on the island, and plots levelled
+# beside them. The globals record their lengths and the deck's height over the ground.
+name = "roads"
+frames = 240
+
+[[sample]]
 # The reflections showroom. The denoiser accumulates over frames, so the screenshot is taken
 # well past the start: at 300 the camera is a fifth of the way round the hall, the water is
 # near full and the robot is part way along.

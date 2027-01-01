@@ -1,0 +1,18 @@
+[package]
+name = "roads_rust"
+description = "ABI 1.62's sample: roads, a junction and a bridge on the island, plots levelled beside them, and an overlay of how steep the ground is."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

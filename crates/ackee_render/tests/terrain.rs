@@ -1413,3 +1413,61 @@ fn a_decal_normal_map_leans_the_ground_along_the_layers_axes() {
     let away = brightness(toward_neg_z, from_pos_z);
     assert!(lit > away + 30, "green: {away} < {lit}");
 }
+
+/// A data overlay (ABI 1.62) colours the cells that have a value, in the colours it was given
+/// whatever the exposure, and nothing else.
+#[test]
+fn an_overlay_tints_the_ground_by_its_cells() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| 0);
+    let camera = Transform::from_xyz(0.0, 40.0, 0.1).looking_at(Vec3::ZERO, Vec3::Y);
+    let mut world = world_with(camera);
+    place(&mut renderer, &mut world, &asset, 128.0, 20.0, Vec3::ZERO);
+    let mut settings = renderer.post_settings();
+    settings.bloom_intensity = 0.0;
+    renderer.set_post_settings(settings);
+    let mut shot = |overlay: Option<ackee_render::WorldOverlay>, name: &str| {
+        renderer.set_world_overlay(overlay);
+        renderer.render_world(&world).unwrap();
+        let image = renderer.read_pixels().unwrap();
+        save(&image, name);
+        image
+    };
+    let bare = shot(None, "terrain_overlay_none.png");
+    // Left of the middle low, right of it high, and the far half with no value.
+    let overlay = ackee_render::WorldOverlay {
+        columns: 2,
+        rows: 2,
+        origin: [-20.0, -20.0],
+        cell: 20.0,
+        smooth: false,
+        heights: None,
+        opacity: 1.0,
+        values: std::sync::Arc::new(vec![-1.0, -1.0, 0.0, 1.0]),
+        colors: vec![[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+    };
+    let tinted = shot(Some(overlay.clone()), "terrain_overlay.png");
+    let pixel = |image: &ImageData, x: u32, y: u32| {
+        let i = ((y * WIDTH + x) * 4) as usize;
+        [0, 1, 2].map(|c| image.rgba8[i + c])
+    };
+    let (w, h) = (WIDTH / 2, HEIGHT / 2);
+    let (near, far) = (h + HEIGHT / 6, h - HEIGHT / 6);
+    let [r, _, b] = pixel(&tinted, w - 20, near);
+    assert!(r > 200 && b < 60, "low is red: {r} {b}");
+    let [r, _, b] = pixel(&tinted, w + 20, near);
+    assert!(b > 200 && r < 60, "high is blue: {r} {b}");
+    for (x, y) in [(w - 20, far), (w + 20, far), (4, near)] {
+        assert_eq!(pixel(&tinted, x, y), pixel(&bare, x, y), "at {x}, {y}");
+    }
+    let above = shot(
+        Some(ackee_render::WorldOverlay {
+            heights: Some((5.0, 10.0)),
+            ..overlay
+        }),
+        "terrain_overlay_heights.png",
+    );
+    assert_eq!(pixel(&above, w - 20, near), pixel(&bare, w - 20, near));
+}

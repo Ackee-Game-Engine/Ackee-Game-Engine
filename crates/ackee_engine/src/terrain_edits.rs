@@ -11,7 +11,7 @@
 use ackee_ecs::{Entity, World};
 use ackee_physics::Physics;
 use ackee_render::{Renderer, TerrainRenderer};
-use ackee_script_host::Tunnels;
+use ackee_script_host::{Overlays, Tunnels};
 use ackee_terrain::edit::{TerrainEdits, TerrainXray};
 
 use crate::terrain_streaming::TerrainStream;
@@ -63,6 +63,8 @@ pub fn apply_terrain_edits(world: &mut World) {
             .map(|&(_, tile, rect)| (tile, rect))
             .collect();
         ackee_script_host::water_ground_changed(world, entity, &here);
+        // And the navigation, where it follows the ground (ADR 0162).
+        crate::nav_follow::ground_changed(world, entity, here.iter().copied());
         crate::terrain_foliage::regrow_tiles(world, entity, &tiles);
     }
 }
@@ -90,6 +92,37 @@ pub fn feed_underground(world: &mut World) {
     if let Some(renderer) = world.resource_mut::<Renderer>() {
         renderer.set_terrain_xray(xray.0);
         renderer.set_shelters(shelters);
+    }
+    feed_overlay(world);
+}
+
+/// Gives the renderer the data overlay gameplay shows (ABI 1.62, ADR 0162), or none.
+fn feed_overlay(world: &mut World) {
+    let origin = world
+        .resource::<crate::world_origin::WorldOrigin>()
+        .map_or([0.0; 3], |origin| origin.offset);
+    let overlay = world.resource::<Overlays>().and_then(|all| {
+        let (overlay, opacity) = all.shown()?;
+        Some(ackee_render::WorldOverlay {
+            columns: overlay.columns,
+            rows: overlay.rows,
+            origin: [
+                (overlay.origin[0] - origin[0]) as f32,
+                (overlay.origin[1] - origin[2]) as f32,
+            ],
+            cell: overlay.cell,
+            smooth: overlay.smooth,
+            heights: (overlay.top > overlay.bottom).then_some((
+                (overlay.bottom - origin[1]) as f32,
+                (overlay.top - origin[1]) as f32,
+            )),
+            opacity,
+            values: overlay.values.clone(),
+            colors: overlay.colors.clone(),
+        })
+    });
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        renderer.set_world_overlay(overlay);
     }
 }
 

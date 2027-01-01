@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.61**). A module records the version it was built
+The API version is `major.minor` (currently **1.62**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -46,8 +46,8 @@ asserts at compile time that 1.22's entries begin where 1.21's table ended
 (`ACKEE_API_1_52_SIZE`), 1.54's where 1.53's ended (`ACKEE_API_1_53_SIZE`), 1.55's where 1.54's
 ended (`ACKEE_API_1_54_SIZE`), 1.56's where 1.55's ended (`ACKEE_API_1_55_SIZE`), 1.57's where
 1.56's ended (`ACKEE_API_1_56_SIZE`), 1.58's where 1.57's ended (`ACKEE_API_1_57_SIZE`), 1.59's where
-1.58's ended (`ACKEE_API_1_58_SIZE`), 1.60's where 1.59's ended (`ACKEE_API_1_59_SIZE`), and 1.61's
-where 1.60's ended (`ACKEE_API_1_60_SIZE`).
+1.58's ended (`ACKEE_API_1_58_SIZE`), 1.60's where 1.59's ended (`ACKEE_API_1_59_SIZE`), 1.61's
+where 1.60's ended (`ACKEE_API_1_60_SIZE`), and 1.62's where 1.61's ended (`ACKEE_API_1_61_SIZE`).
 
 Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
 that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
@@ -136,6 +136,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.59 | Rules declared in data (`ACKEE_RULE_FUNCTIONS_MINOR`, [ADR 0159](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0159-rules-in-data.md)), one call after `system_event`. `AckeeModuleExt` grows from 112 to 128 bytes with `function_count`, `function_size` and `functions`: the module's own `AckeeFunctionInfo`s, which a scene's rules file calls as `module.name`. `invoke` gets a null object and a context whose entity is the one the rule is for, and `system_event` gives the event behind the call. A module built against the shorter struct offers none. `system_delta` gives the time step of the running system or rule; it is at `ACKEE_API_1_58_SIZE` (4,896 bytes). The SDKs add `#[rule_function]` and `module!`'s `functions:` in Rust, `ACKEE_RULE_FUNCTION` in C++, and `events()` and `delta_seconds()` in a function called for a rule. The call is not for graphs, whose functions a rule can call. See [Data and systems](../data-and-systems.md#rules-in-a-file). |
 | 1.60 | Holes, tunnels and the underground view (`ACKEE_TUNNELS_MINOR`, [ADR 0160](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0160-tunnels.md)), six calls after `system_delta`, at `ACKEE_API_1_59_SIZE` (4,904 bytes). `terrain_cut_holes` and `terrain_fill_holes` take a circle; `terrain_is_hole_at` tells a hole from a point off the terrain. `terrain_tunnel_create` takes the path of a floor, a radius, up to three materials and flags (`ACKEE_TUNNEL_NO_COLLIDER`) and answers an entity, zeroed when no hill is on the path; `terrain_tunnel_remove` takes it back. `terrain_set_xray` fades the ground. The query term `"Tunnel"` is an `AckeeTunnelData` (16 bytes). The calls are not for graphs. See [Gameplay API](../gameplay-api.md#holes-and-tunnels). |
 | 1.61 | Water poured, raised and drained (`ACKEE_WATER_BODIES_MINOR`, [ADR 0161](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0161-the-illusion-of-water.md)), nine calls after `terrain_set_xray`, at `ACKEE_API_1_60_SIZE` (4,952 bytes). `water_fill` answers an entity, zeroed when there is nothing to fill; `water_set_level`, `water_level_of`, `water_set_look`, `water_add_inflow`, `water_clear_inflows` and `water_remove` take one, a scene's water too, and answer false for an entity that is no water. `water_body_at` finds the body over a point. `water_keep_out` keeps oceans off a path. The query terms are `"WaterBody"`, an `AckeeWaterBodyData` (32 bytes), and `"InWater"`, an `AckeeInWaterData` (16 bytes, read only); `water.Enter` and `water.Exit` carry an `AckeeWaterEventData`. The calls are not for graphs. See [Gameplay API](../gameplay-api.md#filling-and-draining-water). |
+| 1.62 | Building on a large world (`ACKEE_WORLD_EDITING_MINOR`, [ADR 0162](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0162-large-editable-worlds.md)), ten calls after `water_keep_out`, at `ACKEE_API_1_61_SIZE` (5,024 bytes). `road_build` takes an `AckeeRoadDesc`, an `AckeeRoadPoint` array and an `AckeeRoadSectionPoint` array, and `road_junction_build` the roads; both answer an entity, zeroed when there is none. `terrain_import_heightmap` takes an `AckeeHeightmapDesc`. `terrain_buildable` and `terrain_level_area` take an `AckeeGroundArea`, and the first fills an `AckeeGroundReport`, whose `ACKEE_GROUND_*` flags say what stands against building. `overlay_set` copies its values and colours; `overlay_show` with an empty name shows none. `world_set_bounds` with a greatest corner not past the least lifts the bounds. The query terms are `"Road"`, an `AckeeRoadData`, and `"RoadJunction"`, an `AckeeRoadJunctionData`, both read only. The calls are not for graphs. See [Gameplay API](../gameplay-api.md#roads-and-junctions). |
 
 ### Engine events are polled, not delivered
 

@@ -407,12 +407,25 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("water_remove", WATER_BODIES),
     ("water_body_at", WATER_BODIES),
     ("water_keep_out", WATER_BODIES),
+    ("road_build", TERRAFORMING),
+    ("road_junction_build", TERRAFORMING),
+    ("terrain_import_heightmap", TERRAFORMING),
+    ("terrain_buildable", TERRAFORMING),
+    ("terrain_level_area", TERRAFORMING),
+    ("overlay_set", OVERLAYS),
+    ("overlay_show", OVERLAYS),
+    ("overlay_remove", OVERLAYS),
+    ("world_set_bounds", TERRAFORMING),
+    ("world_bounds", TERRAFORMING),
     (
         "system_delta",
         "a graph's Tick events carry their own time step",
     ),
 ];
 
+/// Why the ABI 1.62 overlay calls have no node.
+const OVERLAYS: &str = "an overlay's grid is an array of thousands of numbers that code fills in; \
+     nodes for showing one by name are a follow-up";
 /// Why the ABI 1.58 calls a triggered system reads have no node.
 const SYSTEM_EVENTS: &str = "what fired a system is read inside that system's run; a graph hears \
      of it through its event nodes";

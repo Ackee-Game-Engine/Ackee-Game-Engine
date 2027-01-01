@@ -50,12 +50,23 @@ impl Heightmap {
         size: Option<(u32, u32)>,
         range: Option<(f32, f32)>,
     ) -> Result<Self, String> {
+        let bytes =
+            ackee_vfs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+        Self::from_bytes(path, bytes, size, range)
+    }
+
+    /// [`Heightmap::read`] of a file's bytes; `path` says by its extension what they are.
+    pub fn from_bytes(
+        path: &Path,
+        bytes: Vec<u8>,
+        size: Option<(u32, u32)>,
+        range: Option<(f32, f32)>,
+    ) -> Result<Self, String> {
         let err = |e: &dyn std::fmt::Display| format!("cannot read `{}`: {e}", path.display());
         let (lo, hi) = range.unwrap_or((0.0, 1.0));
         let normalize = |v: f32| ((v - lo) / (hi - lo).max(1e-12)).clamp(0.0, 1.0);
         match extension(path).as_str() {
             "raw" | "r16" | "r32" => {
-                let bytes = std::fs::read(path).map_err(|e| err(&e))?;
                 let wide = extension(path) == "r32";
                 let per = if wide { 4 } else { 2 };
                 let count = bytes.len() / per;
@@ -102,7 +113,6 @@ impl Heightmap {
                 })
             }
             "tif" | "tiff" => {
-                let bytes = std::fs::read(path).map_err(|e| err(&e))?;
                 let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(bytes))
                     .map_err(|e| err(&e))?;
                 let (width, height) = decoder.dimensions().map_err(|e| err(&e))?;
@@ -148,7 +158,11 @@ impl Heightmap {
                 })
             }
             _ => {
-                let image = image::open(path).map_err(|e| err(&e))?;
+                let image = match image::ImageFormat::from_path(path) {
+                    Ok(format) => image::load_from_memory_with_format(&bytes, format),
+                    Err(_) => image::load_from_memory(&bytes),
+                }
+                .map_err(|e| err(&e))?;
                 let float = matches!(
                     image.color(),
                     image::ColorType::Rgb32F | image::ColorType::Rgba32F
@@ -185,6 +199,13 @@ impl Heightmap {
             data: self.data.clone(),
         };
         crate::graph::bilinear(&field, x, z)
+    }
+
+    /// A function that samples it across, 0 to 1 along each side.
+    pub fn sampler(&self) -> impl Fn(f32, f32) -> f32 + use<> {
+        let field = self.as_field();
+        let (across, down) = ((self.width - 1) as f32, (self.height - 1) as f32);
+        move |u, v| crate::graph::bilinear(&field, u * across, v * down)
     }
 
     fn as_field(&self) -> Field {

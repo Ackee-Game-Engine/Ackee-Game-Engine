@@ -24,7 +24,9 @@ use ackee_ecs::{Component, Entity, World};
 use ackee_physics::{Physics, RigidBody};
 use ackee_render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_script_api::*;
-use ackee_script_host::{EngineField as F, EngineTerm, TunnelData, WaterBodyData};
+use ackee_script_host::{
+    EngineField as F, EngineTerm, RoadData, RoadJunctionData, TunnelData, WaterBodyData,
+};
 use std::mem::offset_of;
 
 use crate::schedule::{Schedule, Stage, system};
@@ -449,7 +451,7 @@ macro_rules! term {
 }
 
 /// The query terms this module adds, with their schemas.
-pub fn engine_terms() -> [EngineTerm; 8] {
+pub fn engine_terms() -> [EngineTerm; 10] {
     const V3: u32 = ACKEE_PROPERTY_VEC3;
     const F32: u32 = ACKEE_PROPERTY_F32;
     const U32: u32 = ACKEE_PROPERTY_U32;
@@ -521,6 +523,25 @@ pub fn engine_terms() -> [EngineTerm; 8] {
                 F::new("near", F32, offset_of!(CameraData, near)),
                 F::new("far", F32, offset_of!(CameraData, far)),
                 F::new("active", U32, offset_of!(CameraData, active)),
+            ]
+        ),
+        // Made and kept by the script host's roads (ABI 1.62, ADR 0162).
+        term!(
+            "Road",
+            RoadData,
+            &[
+                F::new("length", F32, offset_of!(RoadData, length)),
+                F::new("width", F32, offset_of!(RoadData, width)),
+                F::new("raised", F32, offset_of!(RoadData, raised)),
+                F::new("grade", F32, offset_of!(RoadData, grade)),
+            ]
+        ),
+        term!(
+            "RoadJunction",
+            RoadJunctionData,
+            &[
+                F::new("reach", F32, offset_of!(RoadJunctionData, reach)),
+                F::new("roads", U32, offset_of!(RoadJunctionData, roads)),
             ]
         ),
         // Made and kept by the script host's tunnels (ABI 1.60, ADR 0160).

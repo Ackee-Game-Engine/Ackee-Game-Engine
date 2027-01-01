@@ -355,7 +355,7 @@ pub(crate) struct GeometryArena {
     /// and whether that has been said yet.
     unplaced: u32,
     /// Where each placed mesh sits.
-    placements: HashMap<Handle<GpuMesh>, MeshPlacement>,
+    placements: HashMap<Handle<GpuMesh>, MeshPlacement, crate::rooms::EntityHashing>,
     /// The meshes past the ceiling, in buffers of their own (Phase 33a).
     overflow: HashMap<Handle<GpuMesh>, Overflow>,
 }
@@ -458,7 +458,7 @@ impl GeometryArena {
             ),
             generation: 0,
             unplaced: 0,
-            placements: HashMap::new(),
+            placements: HashMap::default(),
             overflow: HashMap::new(),
         }
     }

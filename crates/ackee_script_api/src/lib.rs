@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 61;
+pub const ACKEE_API_VERSION_MINOR: u32 = 62;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -502,6 +502,29 @@ pub const ACKEE_TUNNEL_NO_COLLIDER: u32 = 1;
 /// The first minor version with water that is poured, raised, drained and changed while the game
 /// runs (ABI 1.61, ADR 0161): [`AckeeApi::water_fill`] to [`AckeeApi::water_keep_out`].
 pub const ACKEE_WATER_BODIES_MINOR: u32 = 61;
+/// The first minor version with roads and junctions, heightmaps laid on a running terrain, checks
+/// of ground to build on, data overlays and the world's bounds (ABI 1.62, ADR 0162):
+/// [`AckeeApi::road_build`] to [`AckeeApi::world_bounds`].
+pub const ACKEE_WORLD_EDITING_MINOR: u32 = 62;
+/// [`AckeeRoadDesc::flags`] and [`AckeeApi::road_junction_build`]'s flags: it has no collider.
+pub const ACKEE_ROAD_NO_COLLIDER: u32 = 1 << 0;
+/// [`AckeeRoadDesc::flags`] and [`AckeeApi::road_junction_build`]'s flags: the ground under it is
+/// levelled first, and its trees and grass cleared.
+pub const ACKEE_ROAD_LEVEL_GROUND: u32 = 1 << 1;
+/// [`AckeeGroundReport::flags`]: some of the area is off every terrain.
+pub const ACKEE_GROUND_OFF_TERRAIN: u32 = 1 << 0;
+/// [`AckeeGroundReport::flags`]: some of it is steeper than `max_slope`.
+pub const ACKEE_GROUND_STEEP: u32 = 1 << 1;
+/// [`AckeeGroundReport::flags`]: some of it is under water.
+pub const ACKEE_GROUND_UNDER_WATER: u32 = 1 << 2;
+/// [`AckeeGroundReport::flags`]: some of it is a hole.
+pub const ACKEE_GROUND_HOLE: u32 = 1 << 3;
+/// [`AckeeGroundReport::flags`]: a solid collider stands in it.
+pub const ACKEE_GROUND_BLOCKED: u32 = 1 << 4;
+/// [`AckeeGroundReport::flags`]: some of it is outside the world's bounds.
+pub const ACKEE_GROUND_OUT_OF_BOUNDS: u32 = 1 << 5;
+/// [`AckeeOverlayDesc::flags`]: values are blended between cells, not one colour to a cell.
+pub const ACKEE_OVERLAY_SMOOTH: u32 = 1 << 0;
 /// The most bytes [`AckeeApi::event_send`] carries.
 pub const ACKEE_EVENT_MAX_DATA: u32 = 4096;
 /// [`AckeeComponentSchema::flags`]: systems may write it.
@@ -6382,6 +6405,103 @@ pub struct AckeeApi {
         width: f32,
         on: bool,
     ) -> bool,
+
+    // ----- ABI 1.62: large worlds a game edits (ADR 0162). ------------------------------------
+    //
+    // `ACKEE_WORLD_EDITING_MINOR`.
+    /// Builds a road through `points` (ABI 1.62) and answers its entity, zeroed where it cannot be
+    /// built. `section` is what it looks like cut across, from left to right: lanes, kerbs,
+    /// ditches, a railway's ballast. Each strip wears one of `materials`, by its slot. Where it is
+    /// near the ground its sides go down into it, and ground that stands higher beside it is held
+    /// back by a wall; over `bridge_above` metres up it is a deck on supports. It has the query
+    /// term `"Road"`. Despawning the entity removes it. Nothing for fewer than 2 points or more
+    /// than 4096, a bend tighter than the road is wide, a section that is not left to right, and a
+    /// path that leaves the world's bounds.
+    pub road_build: unsafe extern "C" fn(
+        host: *mut c_void,
+        points: *const AckeeRoadPoint,
+        point_count: u32,
+        section: *const AckeeRoadSectionPoint,
+        section_count: u32,
+        materials: *const u32,
+        material_count: u32,
+        desc: *const AckeeRoadDesc,
+    ) -> AckeeEntity,
+    /// Builds a junction between the nearest ends of 2 to 16 `roads` (ABI 1.62) and answers its
+    /// entity, zeroed where there is none to build. It paves from the strips whose slot is
+    /// `surface_slot` in each road, and takes the strips outside those round its corners.
+    /// `materials` are the paving's, the edges' and the stop lines', which are `line_width` metres
+    /// wide across each road's mouth, none at 0.
+    pub road_junction_build: unsafe extern "C" fn(
+        host: *mut c_void,
+        roads: *const AckeeEntity,
+        road_count: u32,
+        materials: *const u32,
+        material_count: u32,
+        surface_slot: u32,
+        line_width: f32,
+        flags: u32,
+    ) -> AckeeEntity,
+    /// Lays a heightmap image on the ground (ABI 1.62): PNG, TIFF, EXR or RAW, a path in the
+    /// assets. True when any ground changed; false for a file that cannot be read, which is
+    /// logged.
+    pub terrain_import_heightmap: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        path_len: usize,
+        desc: *const AckeeHeightmapDesc,
+    ) -> bool,
+    /// Looks over ground to build on (ABI 1.62) and fills in `out`. True when nothing stands
+    /// against it. It changes nothing.
+    pub terrain_buildable: unsafe extern "C" fn(
+        host: *mut c_void,
+        area: *const AckeeGroundArea,
+        out: *mut AckeeGroundReport,
+    ) -> bool,
+    /// Levels an area to the world height `height` (ABI 1.62), easing back to the ground round it
+    /// over `falloff` metres. `flags`: `ACKEE_TERRAIN_CLEAR_*`. True when any ground changed.
+    pub terrain_level_area: unsafe extern "C" fn(
+        host: *mut c_void,
+        area: *const AckeeGroundArea,
+        height: f32,
+        falloff: f32,
+        flags: u32,
+    ) -> bool,
+    /// Gives the data overlay `name` its grid (ABI 1.62): a value to a cell, `columns` along X and
+    /// then the next row along Z. A value's colour is found between `colors`, spread evenly from
+    /// `low` to `high`, and one that is not a number leaves its cell as it is. It is seen once
+    /// `overlay_show` shows it. False for a grid and a count of values that differ, no colours, or
+    /// more than 2048 cells a side.
+    pub overlay_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_len: usize,
+        desc: *const AckeeOverlayDesc,
+        values: *const f32,
+        value_count: u32,
+        colors: *const AckeeColor,
+        color_count: u32,
+    ) -> bool,
+    /// Tints the world with one overlay (ABI 1.62), `opacity` 0 to 1, in place of the one shown
+    /// before; an empty name shows none. False for a name that has no grid.
+    pub overlay_show: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_len: usize,
+        opacity: f32,
+    ) -> bool,
+    /// Forgets an overlay (ABI 1.62). False for a name that has none.
+    pub overlay_remove:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, name_len: usize) -> bool,
+    /// Says which part of the world gameplay may change (ABI 1.62), by X and Z; `y` is not read.
+    /// Terraforming stops at its edge, and a road, a tunnel or poured water that starts or passes
+    /// outside is refused. Call it again to make it larger. With a `max` that is not past `min` the
+    /// world has no bounds, as it starts.
+    pub world_set_bounds:
+        unsafe extern "C" fn(host: *mut c_void, min: AckeeVec3, max: AckeeVec3) -> bool,
+    /// The world's bounds (ABI 1.62). False when it has none.
+    pub world_bounds:
+        unsafe extern "C" fn(host: *mut c_void, min: *mut AckeeVec3, max: *mut AckeeVec3) -> bool,
 }
 
 /// One thing that fired a triggered system ([`AckeeApi::system_event`], ABI 1.58).
@@ -6480,6 +6600,164 @@ pub struct AckeeTunnelData {
     pub length: f32,
     /// Where it meets open air: two for a hill passed through.
     pub openings: u32,
+}
+
+/// A point a road goes through ([`AckeeApi::road_build`], ABI 1.62).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeRoadPoint {
+    /// The middle of the road, at the height its section measures from.
+    pub position: AckeeVec3,
+    /// How far its right side is turned up, in radians.
+    pub bank: f32,
+}
+
+/// A point of a road cut across ([`AckeeApi::road_build`], ABI 1.62).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeRoadSectionPoint {
+    /// Metres to the right of the middle; each point's is no less than the one's before it.
+    pub offset: f32,
+    /// Metres over the path.
+    pub height: f32,
+    /// Which of the road's materials the strip from here to the next point wears, 0 to 31.
+    pub slot: u32,
+}
+
+/// What holds a road up and back ([`AckeeApi::road_build`], ABI 1.62). A versioned struct, so set
+/// `struct_size` to `sizeof(AckeeRoadDesc)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeRoadDesc {
+    pub struct_size: u32,
+    /// `ACKEE_ROAD_*`.
+    pub flags: u32,
+    /// The slot of its sides, walls, underside and supports.
+    pub structure_slot: u32,
+    /// How thick a deck is, in metres.
+    pub deck: f32,
+    /// Metres over the ground past which it is a deck.
+    pub bridge_above: f32,
+    /// Metres under the ground past which the hill is left as it is, for a tunnel.
+    pub buried_below: f32,
+    /// Metres between supports; none at 0.
+    pub support_spacing: f32,
+    pub support_width: f32,
+    /// Metres of ground beside it that are levelled with it, and over which that eases out.
+    pub shoulder: f32,
+    pub falloff: f32,
+}
+
+/// A road as a query column holds it (ABI 1.62): the query term `"Road"`, on the entity
+/// `road_build` answers. The engine's to write.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeRoadData {
+    pub length: f32,
+    pub width: f32,
+    /// Metres of it that are decks.
+    pub raised: f32,
+    /// The steepest it climbs, as a rise over a run.
+    pub grade: f32,
+}
+
+/// A junction as a query column holds it (ABI 1.62): the query term `"RoadJunction"`, on the
+/// entity `road_junction_build` answers. The engine's to write.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeRoadJunctionData {
+    /// Metres from its middle to the furthest of it.
+    pub reach: f32,
+    /// How many roads meet in it.
+    pub roads: u32,
+}
+
+/// Where a heightmap goes ([`AckeeApi::terrain_import_heightmap`], ABI 1.62). A versioned struct,
+/// so set `struct_size` to `sizeof(AckeeHeightmapDesc)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeHeightmapDesc {
+    pub struct_size: u32,
+    /// `ACKEE_TERRAIN_CLEAR_*`: what is cleared under it.
+    pub flags: u32,
+    /// Its middle in the world. `y` is the height ground at the image's sea level gets.
+    pub center: AckeeVec3,
+    /// Metres it covers along X and Z.
+    pub size: AckeeVec2,
+    /// Metres from the image's darkest to its brightest.
+    pub scale: f32,
+    /// The value, 0 (darkest) to 1 (brightest), that is sea level.
+    pub sea_level: f32,
+    /// Metres at its edge over which it eases into the ground that is there.
+    pub falloff: f32,
+    /// A RAW file's width and height; square when 0.
+    pub raw_width: u32,
+    pub raw_height: u32,
+    /// The values of a float image that are darkest and brightest; 0 to 1 when they are equal.
+    pub range_low: f32,
+    pub range_high: f32,
+}
+
+/// A rectangle of ground ([`AckeeApi::terrain_buildable`], [`AckeeApi::terrain_level_area`], ABI
+/// 1.62). A versioned struct, so set `struct_size` to `sizeof(AckeeGroundArea)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeGroundArea {
+    pub struct_size: u32,
+    /// The layers whose colliders block it.
+    pub layer_mask: u32,
+    /// Its middle in the world; `y` is not read.
+    pub center: AckeeVec3,
+    /// Its turn about Y, in radians.
+    pub yaw: f32,
+    /// Metres along its own X and Z.
+    pub size: AckeeVec2,
+    /// The steepest that is not too steep, in radians.
+    pub max_slope: f32,
+    /// How high over its highest ground it must be clear; not looked at when 0.
+    pub clearance: f32,
+    /// A thing that does not block it, such as the one being placed; zeroed for none.
+    pub ignore: AckeeEntity,
+}
+
+/// What [`AckeeApi::terrain_buildable`] found (ABI 1.62).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeGroundReport {
+    /// What stands against it, `ACKEE_GROUND_*`; 0 for nothing.
+    pub flags: u32,
+    /// World heights of its ground.
+    pub lowest: f32,
+    pub highest: f32,
+    pub mean: f32,
+    /// Its steepest, in radians.
+    pub slope: f32,
+    /// Something that blocks it; zeroed for nothing.
+    pub blocked_by: AckeeEntity,
+}
+
+/// Where a data overlay lies and how its values are coloured ([`AckeeApi::overlay_set`], ABI
+/// 1.62). A versioned struct, so set `struct_size` to `sizeof(AckeeOverlayDesc)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeOverlayDesc {
+    pub struct_size: u32,
+    /// `ACKEE_OVERLAY_*`.
+    pub flags: u32,
+    /// Cells along X and Z.
+    pub columns: u32,
+    pub rows: u32,
+    /// The grid's corner with the least X and Z, in the world; `y` is not read.
+    pub origin: AckeeVec3,
+    /// Metres along a cell's side.
+    pub cell: f32,
+    /// The values of the first colour and the last.
+    pub low: f32,
+    pub high: f32,
+    /// World heights it tints between, such as a layer of pipes seen with `terrain_set_xray`; all
+    /// heights when they are equal.
+    pub bottom: f32,
+    pub top: f32,
 }
 
 /// A body of water as a query column holds it (ABI 1.61): the query term `"WaterBody"`. Writing
@@ -7946,7 +8224,20 @@ const _: () = {
     // ABI 1.61 (ADR 0161): nine calls, from `water_fill` to `water_keep_out`.
     assert!(std::mem::offset_of!(AckeeApi, water_fill) == ACKEE_API_1_60_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, water_keep_out) == ACKEE_API_1_60_SIZE + 8 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_60_SIZE + 9 * 8);
+    assert!(ACKEE_API_1_61_SIZE == ACKEE_API_1_60_SIZE + 9 * 8);
+    // ABI 1.62 (ADR 0162): ten calls, from `road_build` to `world_bounds`.
+    assert!(std::mem::offset_of!(AckeeApi, road_build) == ACKEE_API_1_61_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, world_bounds) == ACKEE_API_1_61_SIZE + 9 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_61_SIZE + 10 * 8);
+    assert!(size_of::<AckeeRoadPoint>() == 16);
+    assert!(size_of::<AckeeRoadSectionPoint>() == 12);
+    assert!(size_of::<AckeeRoadDesc>() == 40);
+    assert!(size_of::<AckeeRoadData>() == 16);
+    assert!(size_of::<AckeeRoadJunctionData>() == 8);
+    assert!(size_of::<AckeeHeightmapDesc>() == 56);
+    assert!(size_of::<AckeeGroundArea>() == 48);
+    assert!(size_of::<AckeeGroundReport>() == 28);
+    assert!(size_of::<AckeeOverlayDesc>() == 48);
     assert!(size_of::<AckeeWaterBodyData>() == 32);
     assert!(size_of::<AckeeInWaterData>() == 16);
     assert!(size_of::<AckeeWaterEventData>() == 8);
@@ -8227,6 +8518,10 @@ pub const ACKEE_API_1_59_SIZE: usize = 4904;
 /// The size of [`AckeeApi`] as ABI 1.60 laid it out, which is where the 1.61 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_60_SIZE: usize = 4952;
+
+/// The size of [`AckeeApi`] as ABI 1.61 laid it out, which is where the 1.62 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_61_SIZE: usize = 5024;
 
 #[cfg(test)]
 mod tests {

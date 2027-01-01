@@ -175,7 +175,10 @@ fn a_damaged_save_slot_loads_its_backup_and_its_version_is_peeked() {
     let log = ackee_engine::core::log::init_with_capture(1000);
     let mut sim = run("save_slots", false);
     sim.world_mut()
-        .insert_resource(ackee_engine::game::SaveSettings { version: 4 });
+        .insert_resource(ackee_engine::game::SaveSettings {
+            version: 4,
+            world_edits: false,
+        });
     steps(&mut sim, 2);
     for score in [1.0, 2.0] {
         set_global(&mut sim, "score", score);

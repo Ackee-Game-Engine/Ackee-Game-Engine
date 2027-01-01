@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::basin::{BedGrid, DryMask, Shared};
 use crate::waves::{WaveSettings, Waves};
 
 /// The shape of a body.
@@ -19,6 +20,101 @@ pub enum Shape {
     River { points: Vec<[f32; 3]>, width: f32 },
     /// A rectangle from `min` to `max` at the body's level: pools and canals.
     Custom { min: [f32; 2], max: [f32; 2] },
+    /// Wherever this ground is below the body's level (ABI 1.61): what filling ground makes.
+    Basin(Shared<BedGrid>),
+}
+
+/// Water pouring into a body (ABI 1.61): a pipe, a weir, a breach. It falls from `point` to the
+/// surface, foams where it lands and runs on from there.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inflow {
+    /// In the body's space.
+    pub point: [f32; 3],
+    /// Which way it comes out, of length 1.
+    pub direction: [f32; 3],
+    /// How fast, in m/s.
+    pub speed: f32,
+    /// How wide, in metres.
+    pub width: f32,
+}
+
+const GRAVITY: f32 = 9.81;
+
+impl Inflow {
+    /// Seconds it falls for before it meets water at `level`, none when it comes out under it.
+    pub fn fall(&self, level: f32) -> f32 {
+        let (up, drop) = (self.direction[1] * self.speed, self.point[1] - level);
+        if drop <= 0.0 {
+            return 0.0;
+        }
+        (up + libm::sqrtf(up * up + 2.0 * GRAVITY * drop)) / GRAVITY
+    }
+
+    /// Where it is `t` seconds after it came out.
+    pub fn at(&self, t: f32) -> [f32; 3] {
+        std::array::from_fn(|a| {
+            let straight = self.point[a] + self.direction[a] * self.speed * t;
+            if a == 1 {
+                straight - 0.5 * GRAVITY * t * t
+            } else {
+                straight
+            }
+        })
+    }
+
+    /// Which way it heads over the ground, none when it falls straight down.
+    pub fn heading(&self) -> Option<[f32; 2]> {
+        let [x, _, z] = self.direction;
+        let length = libm::sqrtf(x * x + z * z);
+        (length > 0.05).then(|| [x / length, z / length])
+    }
+
+    /// How far its current carries, in metres.
+    pub fn reach(&self) -> f32 {
+        self.width * 3.0 + self.speed * 4.0
+    }
+
+    /// The current it makes at a point of water at `level`, and how white the water is there,
+    /// 0 to 1.
+    fn effect(&self, x: f32, z: f32, level: f32) -> ([f32; 2], f32) {
+        let t = self.fall(level);
+        let [cx, _, cz] = self.at(t);
+        let (dx, dz) = (x - cx, z - cz);
+        let (reach, half) = (self.reach(), (self.width * 0.5).max(0.25));
+        let away = libm::sqrtf(dx * dx + dz * dz);
+        if away > reach + half {
+            return ([0.0; 2], 0.0);
+        }
+        let smooth = |v: f32| {
+            let v = v.clamp(0.0, 1.0);
+            v * v * (3.0 - 2.0 * v)
+        };
+        let churn = half * 1.4 + GRAVITY * t * 0.12;
+        match self.heading() {
+            Some([hx, hz]) => {
+                let (along, across) = (dx * hx + dz * hz, (dx * hz - dz * hx).abs());
+                // A jet: widening and slowing as it goes, with no more than a lip behind.
+                let wide = half + along.max(0.0) * 0.2;
+                let on = smooth(1.0 - along / reach)
+                    * smooth(1.0 + along / half)
+                    * smooth((wide * 1.5 - across) / (wide * 0.75));
+                let flow = self.speed * on;
+                let white = on * smooth(1.0 - along / (churn * 4.0));
+                let landing = smooth(1.5 - away / churn);
+                ([hx * flow, hz * flow], white.max(landing))
+            }
+            None => {
+                let on = smooth(1.0 - away / reach);
+                let flow = (self.speed * 0.3).min(2.0) * on * smooth(away / half);
+                let out = away.max(1e-3);
+                (
+                    [dx / out * flow, dz / out * flow],
+                    smooth(1.5 - away / churn),
+                )
+            }
+        }
+    }
 }
 
 fn one() -> f32 {
@@ -73,6 +169,12 @@ pub struct WaterBody {
     /// or currents in still water. Gameplay's flow and what the surface carries both read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_map: Option<FlowMap>,
+    /// Water pouring into it (ABI 1.61).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inflows: Vec<Inflow>,
+    /// Ground an ocean stays off (ABI 1.61), set while the game runs.
+    #[serde(skip)]
+    pub dry: Option<Shared<DryMask>>,
 }
 
 /// Flow an artist painted over a body (Phase 52b): cells of a grid in the body's space, each
@@ -100,6 +202,9 @@ pub struct FlowCell {
     /// 0 (the spline's flow) to 1 (the painted flow alone).
     pub weight: f32,
 }
+
+/// Optical depth at which a twentieth of the light is left.
+const CLEAR: f32 = 3.0;
 
 /// Painted weight under which a cell is let go.
 const FORGOTTEN: f32 = 0.01;
@@ -346,6 +451,27 @@ impl WaterBody {
             .expect("a water body serializes")
     }
 
+    /// Its look as a colour and how far one sees through it, in metres: what
+    /// [`WaterBody::set_look`] takes.
+    pub fn look(&self) -> ([f32; 3], f32) {
+        let colour = std::array::from_fn(|c| {
+            self.scattering[c] / (self.absorption[c] + self.scattering[c]).max(1e-4)
+        });
+        let mean = self.absorption.iter().sum::<f32>() / 3.0;
+        (colour, CLEAR / mean.max(1e-4))
+    }
+
+    /// Gives it a colour (each channel 0 to 1) and a clarity: the metres of it through which
+    /// almost nothing is seen.
+    pub fn set_look(&mut self, colour: [f32; 3], clarity: f32) {
+        let absorbed = CLEAR / clarity.clamp(0.02, 1000.0);
+        self.absorption = [absorbed; 3];
+        self.scattering = colour.map(|c| {
+            let c = c.clamp(0.0, 0.95);
+            absorbed * c / (1.0 - c)
+        });
+    }
+
     /// Its waves.
     pub fn wave_set(&self) -> Waves {
         self.waves
@@ -376,7 +502,13 @@ impl WaterBody {
     /// rest level there; `None` for an ocean, which has no edge.
     pub fn edge(&self, x: f32, z: f32) -> Option<(f32, f32)> {
         match &self.shape {
-            Shape::Ocean => None,
+            // Kept off some ground, it has an edge there and nowhere else.
+            Shape::Ocean => self
+                .dry
+                .as_ref()
+                .is_some_and(|dry| dry.contains(x, z))
+                .then_some((-1e6, self.level)),
+            Shape::Basin(bed) => Some((bed.edge(x, z, self.level), self.level)),
             Shape::Lake { shore } => {
                 let d = edge_distance(shore, x, z);
                 Some((if inside(shore, x, z) { d } else { -d }, self.level))
@@ -406,6 +538,7 @@ impl WaterBody {
         }
         match &self.shape {
             Shape::Ocean => [x, z],
+            Shape::Basin(bed) => bed.nearest_wet(x, z, self.level).unwrap_or([f32::MAX; 2]),
             Shape::Lake { shore } => {
                 let n = shore.len();
                 let mut best = ([x, z], f32::MAX);
@@ -468,6 +601,7 @@ impl WaterBody {
                 grow(&mut points.iter().map(|p| [p[0], p[2]]), width * 0.5)
             }
             Shape::Custom { min, max } => Some((*min, *max)),
+            Shape::Basin(bed) => Some((bed.min, bed.max())),
         }
     }
 
@@ -494,6 +628,24 @@ impl WaterBody {
     /// elsewhere, and where flow is painted ([`WaterBody::flow_map`]) blended toward the
     /// painting.
     pub fn flow(&self, x: f32, z: f32) -> [f32; 2] {
+        let mut flow = self.painted_flow(x, z);
+        for inflow in &self.inflows {
+            let ([ix, iz], _) = inflow.effect(x, z, self.rest_level(x, z));
+            flow = [flow[0] + ix, flow[1] + iz];
+        }
+        flow
+    }
+
+    /// How white what pours in makes the water at a point, 0 to 1.
+    pub fn churn(&self, x: f32, z: f32) -> f32 {
+        let level = self.level;
+        self.inflows
+            .iter()
+            .map(|inflow| inflow.effect(x, z, level).1)
+            .fold(0.0, f32::max)
+    }
+
+    fn painted_flow(&self, x: f32, z: f32) -> [f32; 2] {
         let spline = self.spline_flow(x, z);
         match self.flow_map.as_ref().and_then(|map| map.sample(x, z)) {
             Some((painted, weight)) => [
@@ -526,6 +678,9 @@ impl WaterBody {
     /// it leaves the ground alone: from `depth` below its level in the middle up to its level
     /// at the edge over `shore` metres, then a bank rising a metre for every two beyond.
     pub fn carve(&self, x: f32, z: f32) -> Option<(f32, f32)> {
+        if matches!(self.shape, Shape::Basin(_) | Shape::Ocean) {
+            return None;
+        }
         let (d, level) = self.edge(x, z)?;
         let s = self.shore.max(0.01);
         if d >= 0.0 {
@@ -655,5 +810,45 @@ mod tests {
         );
         // A body without a map writes no `flow_map`.
         assert!(!before.to_ron().contains("flow_map"));
+    }
+
+    #[test]
+    fn an_ocean_stays_off_ground_kept_dry() {
+        let mut sea = WaterBody::parse("(shape: Ocean, level: 2.0)").unwrap();
+        let mut dry = DryMask::default();
+        dry.stroke(&[[0.0, 0.0], [40.0, 0.0]], 5.0, true);
+        sea.dry = Some(dry.into());
+        let waves = sea.wave_set();
+        assert!(!sea.contains(20.0, 1.0) && sea.sample(&waves, 20.0, 1.0, 0.0).is_none());
+        assert!(sea.contains(20.0, 9.0) && sea.carve(20.0, 1.0).is_none());
+        assert!(!sea.to_ron().contains("dry"));
+    }
+
+    #[test]
+    fn what_pours_in_lands_foams_and_runs_on() {
+        let mut pool = WaterBody::parse(
+            "(shape: Custom(min: (-50.0, -50.0), max: (50.0, 50.0)), level: 1.0, inflows: [\
+             (point: (0.0, 6.0, 0.0), direction: (1.0, 0.0, 0.0), speed: 4.0, width: 3.0)])",
+        )
+        .unwrap();
+        let inflow = pool.inflows[0];
+        let t = inflow.fall(1.0);
+        let [x, y, _] = inflow.at(t);
+        assert!((y - 1.0).abs() < 1e-3 && (x - 4.0 * t).abs() < 1e-3);
+        assert!(pool.churn(x, 0.0) > 0.9 && pool.churn(-40.0, 0.0) == 0.0);
+        assert!(pool.flow(x + 3.0, 0.0)[0] > 1.0);
+        assert_eq!(pool.flow(x, 40.0), [0.0, 0.0]);
+        // Straight down, it runs out every way.
+        pool.inflows[0].direction = [0.0, -1.0, 0.0];
+        assert!(pool.flow(3.0, 0.0)[0] > 0.0 && pool.flow(-3.0, 0.0)[0] < 0.0);
+    }
+
+    #[test]
+    fn a_look_comes_back_as_it_was_given() {
+        let mut body = lake();
+        body.set_look([0.4, 0.3, 0.1], 0.5);
+        let (colour, clarity) = body.look();
+        assert!((clarity - 0.5).abs() < 1e-4);
+        assert!((colour[0] - 0.4).abs() < 1e-4 && (colour[2] - 0.1).abs() < 1e-4);
     }
 }

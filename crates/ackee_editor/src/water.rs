@@ -233,6 +233,12 @@ fn points_ui(ui: &mut Ui, shape: &mut Shape) {
                     .color(theme::TEXT_SECONDARY),
             );
         }
+        Shape::Basin(_) => {
+            ui.label(
+                egui::RichText::new("The ground gives it its outline.")
+                    .color(theme::TEXT_SECONDARY),
+            );
+        }
         Shape::Lake { shore } => {
             let mut remove = None;
             for (i, p) in shore.iter_mut().enumerate() {

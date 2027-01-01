@@ -56,6 +56,13 @@ pub fn apply_terrain_edits(world: &mut World) {
         }
     }
     for (entity, tiles) in by_terrain {
+        // Water poured on it follows it (ABI 1.61).
+        let here: Vec<_> = changed
+            .iter()
+            .filter(|(terrain, ..)| *terrain == entity)
+            .map(|&(_, tile, rect)| (tile, rect))
+            .collect();
+        ackee_script_host::water_ground_changed(world, entity, &here);
         crate::terrain_foliage::regrow_tiles(world, entity, &tiles);
     }
 }

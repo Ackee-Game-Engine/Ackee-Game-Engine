@@ -55,6 +55,9 @@ struct WaterUniform {
     // The FFT ocean (Full): xyz, one over each cascade's tile, metres; w, 1 when this body
     // wears it
     fft: vec4<f32>,
+    // Ground the ocean is kept off (ABI 1.61): xy, its mask's corner relative to the origin;
+    // z, metres a cell; w, 1 when there is any
+    dry: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     waves: array<WaterWave, 32>,
 }
@@ -74,6 +77,9 @@ struct WaterUniform {
 @group(1) @binding(6) var water_fft_slopes: texture_2d_array<f32>;
 @if(WATER_REFRACTION)
 @group(1) @binding(7) var water_fft_sampler: sampler;
+
+// 1 in the cells of ground the ocean is kept off.
+@group(1) @binding(8) var water_dry: texture_2d<f32>;
 
 struct WaterSurface {
     // Where the surface point starting at the sampled rest position is, relative to the origin
@@ -273,10 +279,12 @@ struct VertexOut {
     @location(2) level: f32,
     // The water's flow there, m/s
     @location(3) flow: vec2<f32>,
+    // How white what pours in makes the water, 0 to 1, or 2 for water in the air (ABI 1.61)
+    @location(4) foam: f32,
 }
 
 @vertex
-fn vs_water(@location(0) position: vec3<f32>, @location(1) flow: vec2<f32>) -> VertexOut {
+fn vs_water(@location(0) position: vec3<f32>, @location(1) flow: vec2<f32>, @location(2) foam: f32) -> VertexOut {
     var rest = position.xz;
     if water.origin.w > 0.5 {
         rest += water.snap.xy;
@@ -305,7 +313,55 @@ fn vs_water(@location(0) position: vec3<f32>, @location(1) flow: vec2<f32>) -> V
     out.rest = rest;
     out.level = position.y;
     out.flow = flow;
+    out.foam = foam;
     return out;
+}
+
+// Whether the ocean is kept off the ground there.
+fn is_dry(world_xz: vec2<f32>) -> bool {
+    if water.dry.w < 0.5 {
+        return false;
+    }
+    let cell = vec2<i32>(floor((world_xz - water.origin.xz - water.dry.xy) / water.dry.z));
+    let size = vec2<i32>(textureDimensions(water_dry));
+    if any(cell < vec2<i32>(0)) || any(cell >= size) {
+        return false;
+    }
+    return textureLoad(water_dry, cell, 0).x > 0.5;
+}
+
+// Smooth noise, 0 to 1.
+fn water_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = ripple_hash(i).x;
+    let b = ripple_hash(i + vec2<f32>(1.0, 0.0)).x;
+    let c = ripple_hash(i + vec2<f32>(0.0, 1.0)).x;
+    let d = ripple_hash(i + vec2<f32>(1.0, 1.0)).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// How white the churned water is at a point: broken up, and carried along with the flow.
+fn churned(p: vec2<f32>, flow: vec2<f32>, t: f32, foam: f32) -> f32 {
+    if foam <= 0.0 {
+        return 0.0;
+    }
+    let period = 2.0;
+    let a = fract(t / period);
+    let b = fract(t / period + 0.5);
+    let na = water_noise((p - flow * a * period) * 2.3) * 0.6 + water_noise((p - flow * a * period) * 6.1) * 0.4;
+    let nb = water_noise((p - flow * b * period) * 2.3 + 17.0) * 0.6 + water_noise((p - flow * b * period) * 6.1 + 31.0) * 0.4;
+    let n = mix(na, nb, abs(1.0 - 2.0 * a));
+    return smoothstep(1.0 - foam, 1.35 - foam * 0.6, n + 0.15 * foam);
+}
+
+// How much of a pixel of falling water is white: streaks that run down with it.
+fn falling(world: vec3<f32>, t: f32) -> f32 {
+    let across = (world.x + world.z) * 5.0;
+    let down = world.y * 0.6 + t * 4.0;
+    let n = water_noise(vec2<f32>(across, down)) * 0.6 + water_noise(vec2<f32>(across * 2.7, down * 1.9)) * 0.4;
+    return 0.35 + 0.6 * smoothstep(0.25, 0.75, n);
 }
 
 // What deep water scatters back toward the eye: the light that gets in (the sky above and
@@ -337,6 +393,9 @@ fn crest_glow(in: VertexOut, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
+    if is_dry(in.world.xz) {
+        discard;
+    }
     let surface = water_surface(in.rest);
     var n = surface.normal;
     let t = water.rain.y;
@@ -398,6 +457,14 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     let glint = light_contribution(n, v, l, frame.light_color.rgb, vec3<f32>(0.0), 0.0, WATER_ROUGHNESS, vec3<f32>(WATER_F0));
     // Crest foam where the surface folds over.
     let fold = clamp((0.75 - jacobian) * 2.5, 0.0, 1.0) * water.scattering.w;
+    // What pours in (ABI 1.61): white where it lands, and streaked on its way down.
+    let airborne = in.foam > 1.5;
+    var white = 0.0;
+    if airborne {
+        white = falling(in.world, t);
+    } else {
+        white = churned(in.rest, in.flow, t, in.foam);
+    }
 
     @if(WATER_REFRACTION)
     let uv = frag.xy * frame.screen.xy;
@@ -436,11 +503,16 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     @if(WATER_REFRACTION)
     let shore = clamp(1.0 - thickness / 0.6, 0.0, 1.0) * water.scattering.w;
     @if(WATER_REFRACTION)
-    let foam = max(max(fold, shore), ripple_foam * water.scattering.w);
+    let foam = max(max(max(fold, shore), ripple_foam * water.scattering.w), white);
     @if(WATER_REFRACTION)
     let colour = mix(refracted, reflected, fresnel) + glint;
     @if(WATER_REFRACTION)
     let lit_foam = (sh_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * max(frame.environment.x, 0.0) + frame.ambient_color.rgb + frame.light_color.rgb * max(l.y, 0.0)) * 0.8;
+    // Water in the air is thin: what is behind it shows between the streaks.
+    @if(WATER_REFRACTION)
+    if airborne {
+        return vec4<f32>(mix(textureSampleLevel(water_scene, water_sampler, uv, 0.0).rgb, lit_foam, white), 1.0);
+    }
     @if(WATER_REFRACTION)
     return vec4<f32>(mix(colour, lit_foam, foam), 1.0);
     // Without a copy of the scene, as opaque as the body's depth seen at this angle makes it.
@@ -459,9 +531,15 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     @if(!WATER_REFRACTION)
     let lit_foam = (frame.ambient_color.rgb + frame.light_color.rgb * max(l.y, 0.0)) * 0.8;
     @if(!WATER_REFRACTION)
-    let alpha = clamp(max(opacity, fresnel) + fold, 0.0, 1.0);
+    if airborne {
+        return vec4<f32>(lit_foam, white);
+    }
     @if(!WATER_REFRACTION)
-    return vec4<f32>(mix(colour, lit_foam, fold), alpha);
+    let foam = max(fold, white);
+    @if(!WATER_REFRACTION)
+    let alpha = clamp(max(opacity, fresnel) + foam, 0.0, 1.0);
+    @if(!WATER_REFRACTION)
+    return vec4<f32>(mix(colour, lit_foam, foam), alpha);
 }
 
 // Under the surface (water.rs, Phase 52d): a full-screen pass for the body the camera is in.

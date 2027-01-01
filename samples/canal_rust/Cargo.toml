@@ -1,0 +1,18 @@
+[package]
+name = "canal_rust"
+description = "ABI 1.61's sample: a canal and a dock dug at the shore, filled from the sea, drained and muddied."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

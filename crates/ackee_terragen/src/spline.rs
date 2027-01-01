@@ -431,6 +431,8 @@ impl Spline {
             absorption: [0.45, 0.09, 0.06],
             scattering: [0.02, 0.07, 0.08],
             flow_map: None,
+            inflows: Vec::new(),
+            dry: None,
         }
     }
 }

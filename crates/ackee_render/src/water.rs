@@ -38,6 +38,14 @@ pub struct WaterSurface {
     pub wind: Option<f32>,
     /// How hard rain is falling on it, 0 to 1: the rings drops make (Phase 52g).
     pub rain: f32,
+    /// How far above its mesh it is drawn: the body's level from the one the mesh was made at,
+    /// so water that rises and drains keeps its mesh (ABI 1.61).
+    pub lift: f32,
+    /// What pours into it, in the air (ABI 1.61).
+    pub falls: Option<Arc<SurfaceMesh>>,
+    /// The levels the surface's and the falls' meshes were made for.
+    made_at: [f32; 2],
+    spacing: f32,
 }
 
 impl Component for WaterSurface {}
@@ -46,15 +54,93 @@ impl WaterSurface {
     pub fn new(body: WaterBody, spacing: f32) -> Self {
         let mesh = ackee_water::mesh::surface_mesh(&body, spacing);
         let waves = body.wave_set();
-        Self {
+        let level = body.level;
+        let mut surface = Self {
             body: Arc::new(body),
             waves: Arc::new(waves),
             mesh: Arc::new(mesh),
             time: 0.0,
             wind: None,
             rain: 0.0,
+            lift: 0.0,
+            falls: None,
+            made_at: [level; 2],
+            spacing,
+        };
+        surface.place(true);
+        surface
+    }
+
+    /// Takes the body as it is now, making again only what changed of what is drawn.
+    pub fn refresh(&mut self, body: &WaterBody) {
+        if *self.body == *body {
+            return;
+        }
+        let old = std::mem::replace(&mut self.body, Arc::new(body.clone()));
+        if old.waves != body.waves {
+            self.waves = Arc::new(body.wave_set_in(self.wind));
+        }
+        let poured = old.inflows != body.inflows;
+        // Where water lands moves with the level, and the foam and the current with it.
+        let moved = !body.inflows.is_empty() && (body.level - self.made_at[0]).abs() > 0.5;
+        if old.shape != body.shape
+            || old.flow_map != body.flow_map
+            || old.flow_speed != body.flow_speed
+            || poured
+            || moved
+        {
+            self.mesh = Arc::new(ackee_water::mesh::surface_mesh(body, self.spacing));
+            self.made_at[0] = body.level;
+        }
+        self.place(poured);
+    }
+
+    fn place(&mut self, poured: bool) {
+        let level = self.body.level;
+        self.lift = match self.body.shape {
+            // Its mesh is at the heights of its spline, whatever its level.
+            Shape::River { .. } => 0.0,
+            // Its mesh is at 0.
+            Shape::Ocean => level,
+            _ => level - self.made_at[0],
+        };
+        if poured || (self.falls.is_some() && (level - self.made_at[1]).abs() > 0.1) {
+            self.falls = ackee_water::mesh::falls(&self.body, level).map(Arc::new);
+            self.made_at[1] = level;
         }
     }
+}
+
+/// A surface as the frame draws it, and what pours into it.
+pub fn draws_of(surface: &WaterSurface, origin: Vec3) -> impl Iterator<Item = WaterDraw> + use<> {
+    let falls = surface.falls.as_ref().map(|mesh| WaterDraw {
+        surface: WaterSurface {
+            mesh: mesh.clone(),
+            waves: Arc::default(),
+            lift: 0.0,
+            falls: None,
+            ..surface.clone()
+        },
+        origin,
+        falling: true,
+    });
+    let water = WaterDraw {
+        surface: surface.clone(),
+        origin,
+        falling: false,
+    };
+    std::iter::once(water).chain(falls)
+}
+
+/// Puts the lowest water first: nothing of water is in the depth buffer, so what is drawn last
+/// is what is seen where two are in line, and that is nearly always the higher.
+pub fn sort_draws(draws: &mut [WaterDraw]) {
+    draws.sort_by(|a, b| {
+        let level = |d: &WaterDraw| d.origin.y + d.surface.body.level;
+        (a.falling, level(a))
+            .partial_cmp(&(b.falling, level(b)))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 }
 
 #[repr(C)]
@@ -77,6 +163,7 @@ pub(crate) struct WaterUniform {
     detail: [f32; 4],
     ripple: [f32; 4],
     fft: [f32; 4],
+    dry: [f32; 4],
     inv_view_proj: [[f32; 4]; 4],
     waves: [WaveGpu; MAX_WAVES],
 }
@@ -92,6 +179,7 @@ impl WaterUniform {
         inv_view_proj: Mat4,
         ripple: [f32; 4],
         fft: [f32; 4],
+        dry: [f32; 4],
     ) -> Self {
         let mut waves = [WaveGpu::default(); MAX_WAVES];
         for (gpu, wave) in waves.iter_mut().zip(&surface.waves.waves) {
@@ -115,7 +203,7 @@ impl WaterUniform {
         Self {
             origin: [
                 origin.x,
-                origin.y,
+                origin.y + surface.lift,
                 origin.z,
                 if follows { 1.0 } else { 0.0 },
             ],
@@ -125,7 +213,8 @@ impl WaterUniform {
                 step,
                 surface
                     .body
-                    .rest_level(camera.x - origin.x, camera.z - origin.z),
+                    .rest_level(camera.x - origin.x, camera.z - origin.z)
+                    - surface.lift,
             ],
             absorption: [
                 body.absorption[0],
@@ -150,6 +239,7 @@ impl WaterUniform {
             detail: detail_constants(&surface.waves),
             ripple,
             fft,
+            dry,
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             waves,
         }
@@ -174,14 +264,15 @@ fn detail_constants(waves: &Waves) -> [f32; 4] {
     [(0.15 + hs * 0.5).min(1.0), direction, hs, 0.0]
 }
 
-/// A body's vertices as the pipeline reads them: position, then flow.
-fn vertex_data(mesh: &SurfaceMesh) -> Vec<[f32; 5]> {
+/// A body's vertices as the pipeline reads them: position, flow, then foam.
+fn vertex_data(mesh: &SurfaceMesh) -> Vec<[f32; 6]> {
     mesh.positions
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let f = mesh.flow.get(i).copied().unwrap_or_default();
-            [p[0], p[1], p[2], f[0], f[1]]
+            let foam = mesh.foam.get(i).copied().unwrap_or_default();
+            [p[0], p[1], p[2], f[0], f[1], foam]
         })
         .collect()
 }
@@ -760,6 +851,8 @@ impl FftOcean {
 pub struct WaterDraw {
     pub surface: WaterSurface,
     pub origin: Vec3,
+    /// Whether it is the water in the air that pours into a body, not its surface.
+    pub falling: bool,
 }
 
 /// One body's GPU side, kept between frames while its mesh is the same.
@@ -769,6 +862,47 @@ struct BodyGpu {
     indices: wgpu::Buffer,
     count: u32,
     uniform: wgpu::Buffer,
+}
+
+/// The most cells across a mask of ground kept dry is drawn with.
+const DRY_CELLS: u32 = 2048;
+
+/// Ground an ocean is kept off, as the fragment shader reads it.
+struct DryGpu {
+    mask: ackee_water::Shared<ackee_water::DryMask>,
+    view: wgpu::TextureView,
+    /// `WaterUniform::dry`.
+    place: [f32; 4],
+}
+
+fn dry_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: [u32; 2],
+    cells: &[u8],
+) -> wgpu::TextureView {
+    use wgpu::util::DeviceExt;
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("ackee water dry ground"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            cells,
+        )
+        .create_view(&Default::default())
 }
 
 /// The water pipelines and the bodies' buffers.
@@ -781,6 +915,11 @@ pub struct WaterRenderer {
     underwater: Option<usize>,
     sampler: wgpu::Sampler,
     bodies: Vec<BodyGpu>,
+    /// The dry ground of the oceans that have any, and what stands in for the rest.
+    dry: Vec<DryGpu>,
+    /// Which of `dry` each body wears.
+    dry_of: Vec<Option<usize>>,
+    no_dry: Option<wgpu::TextureView>,
     /// The lit scene, copied for refraction (Full).
     scene_copy: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// The ripple field (Full).
@@ -891,6 +1030,11 @@ impl WaterRenderer {
                 count: None,
             });
         }
+        // Ground an ocean is kept off (ABI 1.61), on both tiers, read a cell at a time.
+        entries.push(texture_entry(
+            8,
+            wgpu::TextureSampleType::Float { filterable: false },
+        ));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee water layout"),
             entries: &entries,
@@ -912,9 +1056,13 @@ impl WaterRenderer {
                 entry_point: Some("vs_water"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 20,
+                    array_stride: 24,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2],
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x2,
+                        2 => Float32,
+                    ],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -1003,6 +1151,9 @@ impl WaterRenderer {
             underwater: None,
             sampler,
             bodies: Vec::new(),
+            dry: Vec::new(),
+            dry_of: Vec::new(),
+            no_dry: None,
             scene_copy: None,
             ripples,
             ripple: [0.0; 4],
@@ -1038,7 +1189,8 @@ impl WaterRenderer {
         self.bodies.truncate(draws.len());
         self.underwater = draws
             .iter()
-            .position(|draw| camera_underwater(draw, camera));
+            .position(|draw| !draw.falling && camera_underwater(draw, camera));
+        self.prepare_dry(device, queue, draws);
         // The FFT ocean (Full): the first ocean with waves wears it, as high as the weather
         // has its swell.
         self.fft_body = None;
@@ -1048,7 +1200,7 @@ impl WaterRenderer {
                 draws.iter().enumerate().find_map(|(i, draw)| {
                     let body = &draw.surface.body;
                     let settings = body.waves.as_ref()?;
-                    if !matches!(body.shape, Shape::Ocean) {
+                    if draw.falling || !matches!(body.shape, Shape::Ocean) {
                         return None;
                     }
                     let factor = match (settings.follow_weather, draw.surface.wind) {
@@ -1076,6 +1228,7 @@ impl WaterRenderer {
                 inverse,
                 self.ripple,
                 worn,
+                self.dry_of[i].map_or([0.0; 4], |d| self.dry[d].place),
             );
             let current = self
                 .bodies
@@ -1113,6 +1266,35 @@ impl WaterRenderer {
                 }
             }
             queue.write_buffer(&self.bodies[i].uniform, 0, bytemuck::bytes_of(&uniform));
+        }
+    }
+
+    /// Uploads the masks of ground kept dry that are new, and drops those no longer worn.
+    fn prepare_dry(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, draws: &[WaterDraw]) {
+        if self.no_dry.is_none() {
+            self.no_dry = Some(dry_texture(device, queue, [1, 1], &[0]));
+        }
+        let worn = |draw: &WaterDraw| match draw.falling {
+            true => None,
+            false => draw.surface.body.dry.clone(),
+        };
+        self.dry
+            .retain(|d| draws.iter().filter_map(worn).any(|mask| mask.is(&d.mask)));
+        self.dry_of.clear();
+        for draw in draws {
+            let index = worn(draw).and_then(|mask| {
+                if let Some(known) = self.dry.iter().position(|d| d.mask.is(&mask)) {
+                    return Some(known);
+                }
+                let image = mask.image(DRY_CELLS)?;
+                self.dry.push(DryGpu {
+                    view: dry_texture(device, queue, image.size, &image.dry),
+                    place: [image.min[0], image.min[1], image.cell, 1.0],
+                    mask,
+                });
+                Some(self.dry.len() - 1)
+            });
+            self.dry_of.push(index);
         }
     }
 
@@ -1333,11 +1515,20 @@ impl WaterRenderer {
         let groups: Vec<wgpu::BindGroup> = self
             .bodies
             .iter()
-            .filter_map(|body| {
+            .zip(&self.dry_of)
+            .filter_map(|(body, dry)| {
                 let mut entries = vec![wgpu::BindGroupEntry {
                     binding: 0,
                     resource: body.uniform.as_entire_binding(),
                 }];
+                let dry = match dry {
+                    Some(index) => &self.dry[*index].view,
+                    None => self.no_dry.as_ref()?,
+                };
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(dry),
+                });
                 if self.refraction {
                     let (_, scene) = self.scene_copy.as_ref()?;
                     entries.push(wgpu::BindGroupEntry {
@@ -1446,6 +1637,7 @@ pub fn gpu_heights(
         Vec3::ZERO,
         Vec3::ZERO,
         Mat4::IDENTITY,
+        [0.0; 4],
         [0.0; 4],
         [0.0; 4],
     );

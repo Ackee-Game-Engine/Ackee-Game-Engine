@@ -91,6 +91,10 @@ mod api_data;
 mod api_far_field;
 mod api_vehicles;
 mod api_water;
+mod api_water_bodies;
+pub use api_water_bodies::{
+    SheetOf, WaterBodies, WaterBodyData, update_water_bodies, water_ground_changed,
+};
 mod api_weather;
 mod api_weather_map;
 mod api_world_origin;

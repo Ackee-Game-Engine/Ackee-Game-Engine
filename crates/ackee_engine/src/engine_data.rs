@@ -24,7 +24,7 @@ use ackee_ecs::{Component, Entity, World};
 use ackee_physics::{Physics, RigidBody};
 use ackee_render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_script_api::*;
-use ackee_script_host::{EngineField as F, EngineTerm, TunnelData};
+use ackee_script_host::{EngineField as F, EngineTerm, TunnelData, WaterBodyData};
 use std::mem::offset_of;
 
 use crate::schedule::{Schedule, Stage, system};
@@ -449,7 +449,7 @@ macro_rules! term {
 }
 
 /// The query terms this module adds, with their schemas.
-pub fn engine_terms() -> [EngineTerm; 6] {
+pub fn engine_terms() -> [EngineTerm; 8] {
     const V3: u32 = ACKEE_PROPERTY_VEC3;
     const F32: u32 = ACKEE_PROPERTY_F32;
     const U32: u32 = ACKEE_PROPERTY_U32;
@@ -534,6 +534,39 @@ pub fn engine_terms() -> [EngineTerm; 6] {
                 F::new("openings", U32, offset_of!(TunnelData, openings)),
             ]
         ),
+        // Kept by the rules `water.fill` and `water.contact` (ABI 1.61, ADR 0161).
+        term!(
+            "WaterBody",
+            WaterBodyData,
+            &[
+                F::new("level", F32, offset_of!(WaterBodyData, level)),
+                F::new("target", F32, offset_of!(WaterBodyData, target)),
+                F::new("rate", F32, offset_of!(WaterBodyData, rate)),
+                F::new("area", F32, offset_of!(WaterBodyData, area)),
+                F::new("color", V3, offset_of!(WaterBodyData, color)),
+                F::new("clarity", F32, offset_of!(WaterBodyData, clarity)),
+            ]
+        ),
+        EngineTerm {
+            writable: false,
+            ..term!(
+                "InWater",
+                crate::water::InWater,
+                &[
+                    F::new(
+                        "body",
+                        ACKEE_PROPERTY_ENTITY,
+                        offset_of!(crate::water::InWater, body)
+                    ),
+                    F::new("depth", F32, offset_of!(crate::water::InWater, depth)),
+                    F::new(
+                        "submerged",
+                        F32,
+                        offset_of!(crate::water::InWater, submerged)
+                    ),
+                ]
+            )
+        },
     ]
 }
 

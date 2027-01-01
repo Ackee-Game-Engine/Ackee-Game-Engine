@@ -28,7 +28,8 @@ pub const FLOW_MERGE: &str = "water flow";
 /// points (at their levels), a custom body's two corners. An ocean has none.
 pub fn handles(body: &WaterBody) -> Vec<Vec3> {
     match &body.shape {
-        Shape::Ocean => Vec::new(),
+        // Poured water has the outline the ground gives it.
+        Shape::Ocean | Shape::Basin(_) => Vec::new(),
         Shape::Lake { shore } => shore
             .iter()
             .map(|p| Vec3::new(p[0], body.level, p[1]))
@@ -47,7 +48,7 @@ pub fn handles(body: &WaterBody) -> Vec<Vec3> {
 pub fn move_handle(body: &WaterBody, index: usize, x: f32, z: f32) -> Option<WaterBody> {
     let mut moved = body.clone();
     match &mut moved.shape {
-        Shape::Ocean => return None,
+        Shape::Ocean | Shape::Basin(_) => return None,
         Shape::Lake { shore } => *shore.get_mut(index)? = [x, z],
         Shape::River { points, .. } => {
             let point = points.get_mut(index)?;
@@ -136,7 +137,7 @@ pub fn water_lines(origin: Vec3, body: &WaterBody) -> Vec<GizmoLine> {
         });
     };
     match &body.shape {
-        Shape::Ocean => {}
+        Shape::Ocean | Shape::Basin(_) => {}
         Shape::Lake { shore } => {
             let at = |p: [f32; 2]| Vec3::new(p[0], body.level, p[1]);
             for i in 0..shore.len() {

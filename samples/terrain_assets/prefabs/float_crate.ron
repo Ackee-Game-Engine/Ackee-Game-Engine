@@ -1,0 +1,11 @@
+// A crate that floats (samples/canal_rust): 2 metres a side, a little under half the weight of
+// the water it would displace.
+(
+    name: Some("Crate"),
+    transform: (scale: (2.0, 2.0, 2.0)),
+    mesh: Some(Cube),
+    material: Some((base_color: (0.72, 0.42, 0.16, 1.0), roughness: 0.8)),
+    rigid_body: Some((mass: Some(3200.0), linear_damping: 0.1, angular_damping: 0.3)),
+    collider: Some((shape: Cuboid(half_extents: (1.0, 1.0, 1.0)))),
+    buoyancy: Some((density: 1000.0, linear_drag: 0.8, angular_drag: 0.8)),
+)

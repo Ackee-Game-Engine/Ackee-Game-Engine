@@ -97,6 +97,7 @@ members = [
     "samples/triggers_rust",
     "samples/data_rules_rust",
     "samples/tunnels_rust",
+    "samples/canal_rust",
     "samples/fire_smoke_rust",
     "samples/panning_water_rust",
     "samples/starter_fps_rust",

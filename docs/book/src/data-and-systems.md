@@ -187,6 +187,8 @@ these can be query terms too, read or written, with the same name in both SDKs:
 | `DirectionalLight` | `color`, `intensity`, `ambient`, `temperature`, `angular_diameter`, `shadows` | the same |
 | `Camera` | `fov_y_radians`, `near`, `far` (C++: `near_plane`, `far_plane`), `active` | the same |
 | `Tunnel` (ABI 1.60) | `radius`, `height`, `length`, `openings` | `radius` |
+| `WaterBody` (ABI 1.61) | `level`, `target`, `rate`, `area`, `color`, `clarity` | all but `area` |
+| `InWater` (ABI 1.61) | `body`, `depth`, `submerged` | none |
 
 Each is the engine's copy of the runtime values of a component whose own layout isn't frozen:
 rigid bodies get a `Velocity`, lights and cameras their data component, and both go when their
@@ -198,6 +200,12 @@ that copy them are `engine data.pull`, `engine data.apply`, `engine data.velocit
 
 A `Tunnel` is on the entity `terrain_tunnel_create` answers. Writing its `radius` builds the tunnel
 again; the rule is `terrain.tunnels` ([Holes and tunnels](gameplay-api.md#holes-and-tunnels)).
+
+A `WaterBody` is on every body of water, a scene's or one a game poured. Write `target` and `rate`
+to send it to another level; the rule is `water.fill`
+([Filling and draining water](gameplay-api.md#filling-and-draining-water)). An `InWater` is on what
+has a collider while it is in water, kept by `water.contact`: `on_added = InWater` runs a system for
+what fell in, and the events `water.Enter` and `water.Exit` carry a `WaterEvent` with the body.
 
 ```rust
 #[system(stage = update, parallel)]

@@ -398,6 +398,15 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("terrain_tunnel_create", TERRAFORMING),
     ("terrain_tunnel_remove", TERRAFORMING),
     ("terrain_set_xray", TERRAFORMING),
+    ("water_fill", WATER_BODIES),
+    ("water_set_level", WATER_BODIES),
+    ("water_level_of", WATER_BODIES),
+    ("water_set_look", WATER_BODIES),
+    ("water_add_inflow", WATER_BODIES),
+    ("water_clear_inflows", WATER_BODIES),
+    ("water_remove", WATER_BODIES),
+    ("water_body_at", WATER_BODIES),
+    ("water_keep_out", WATER_BODIES),
     (
         "system_delta",
         "a graph's Tick events carry their own time step",
@@ -421,6 +430,11 @@ const TERRAFORMING: &str = "terraforming is a city builder's or a landscaping to
      written in Rust and C++: a path to level is an array of points a graph has no list for, \
      and a sculpt is a versioned settings struct; nodes for sculpting, painting, holes \
      and tunnels are a follow-up";
+
+/// Why the ABI 1.61 water calls have no node.
+const WATER_BODIES: &str = "pouring and draining water goes with terraforming, whose calls have \
+     no nodes either; a graph asks about the water there is with the Water nodes, and nodes for \
+     changing it are a follow-up";
 
 /// Why the ABI 1.54 runtime mesh calls have no node.
 const RUNTIME_MESHES: &str = "a runtime mesh is vertex and index arrays built in a loop, which \

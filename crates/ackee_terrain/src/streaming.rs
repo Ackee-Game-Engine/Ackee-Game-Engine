@@ -217,6 +217,24 @@ impl TerrainStreamer {
         self.overrides.contains_key(&(x, z))
     }
 
+    /// Tile `(x, z)` as the game now has it, loaded or not: what is asked about ground that has
+    /// not streamed in must not depend on where the camera is. Reads the tile's file where it
+    /// has to.
+    pub fn tile_wherever(&self, x: u32, z: u32) -> Option<Arc<TileData>> {
+        if let Some(data) = self.tile_data(x, z).or_else(|| self.overrides.get(&(x, z))) {
+            return Some(data.clone());
+        }
+        if !self.manifest.has_tile(x, z) {
+            return None;
+        }
+        crate::asset::load_tile(&self.path, &self.manifest, x, z)
+            .map_err(|error| {
+                ackee_core::log::warn!(%error, x, z, "cannot read a terrain tile");
+            })
+            .ok()
+            .map(Arc::new)
+    }
+
     /// Tile file reads in progress.
     pub fn pending_reads(&self) -> usize {
         self.pending.len()

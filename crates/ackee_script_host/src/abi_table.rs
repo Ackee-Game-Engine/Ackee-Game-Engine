@@ -1078,4 +1078,22 @@ ackee_abi_core::abi_table! {
         host => crate::api_tunnels::terrain_tunnel_remove;
     terrain_set_xray(amount: f32) -> bool = false;
         host => crate::api_terraform::terrain_set_xray;
+    water_fill(point: AckeeVec3, level: f32, rate: f32) -> AckeeEntity = AckeeEntity::default();
+        host => crate::api_water_bodies::water_fill;
+    water_set_level(body: AckeeEntity, level: f32, rate: f32) -> bool = false;
+        host => crate::api_water_bodies::water_set_level;
+    water_level_of(body: AckeeEntity, out: OptOut<f32>) -> bool = false;
+        host => crate::api_water_bodies::water_level_of;
+    water_set_look(body: AckeeEntity, color: AckeeColor, clarity: f32) -> bool = false;
+        host => crate::api_water_bodies::water_set_look;
+    water_add_inflow(body: AckeeEntity, point: AckeeVec3, direction: AckeeVec3, strength: f32, width: f32) -> bool = false;
+        host => crate::api_water_bodies::water_add_inflow;
+    water_clear_inflows(body: AckeeEntity) -> bool = false;
+        host => crate::api_water_bodies::water_clear_inflows;
+    water_remove(body: AckeeEntity, rate: f32) -> bool = false;
+        host => crate::api_water_bodies::water_remove;
+    water_body_at(x: f32, z: f32) -> AckeeEntity = AckeeEntity::default();
+        host => crate::api_water_bodies::water_body_at;
+    water_keep_out(points: StrictSlice<AckeeVec3, u32>, width: f32, on: bool) -> bool = false;
+        host => crate::api_water_bodies::water_keep_out;
 }

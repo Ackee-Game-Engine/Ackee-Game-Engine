@@ -128,6 +128,7 @@ mod ui;
 mod ui_designer;
 mod vehicles;
 mod water;
+mod water_bodies;
 mod weather;
 mod weather_map;
 pub mod widgets;
@@ -159,8 +160,8 @@ pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use engine_data::{
-    Camera, ComponentField, ComponentSchema, DirectionalLight, PointLight, SpotLight, Tunnel,
-    Velocity,
+    Camera, ComponentField, ComponentSchema, DirectionalLight, InWater, PointLight, SpotLight,
+    Tunnel, Velocity, WaterBody,
 };
 pub use far_field::GridCell;
 pub use functions::{OwnedValue, RuleFunction};
@@ -209,7 +210,9 @@ pub use text::Font;
 pub use text_extras::TextStyle;
 pub use time::AssetState;
 pub use transform::Transform;
-pub use triggers::{ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent};
+pub use triggers::{
+    ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent, WaterEvent,
+};
 pub use two_d::{Move2d, Skeleton2dEvent, Skeleton2dEventKind};
 pub use ui::AccessRole;
 pub use ui_designer::LayoutHandle;
@@ -241,8 +244,12 @@ pub mod prelude {
         Added, Changed, Commands, CrowdAgentData, Data, GlobalTransform, Marked, Mut, Parent,
         Query, Res, ResMut, Resource, SystemCtx, With, Without, rule_function, system,
     };
-    pub use crate::{Camera, DirectionalLight, PointLight, SpotLight, Tunnel, Velocity};
-    pub use crate::{ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent};
+    pub use crate::{
+        Camera, DirectionalLight, InWater, PointLight, SpotLight, Tunnel, Velocity, WaterBody,
+    };
+    pub use crate::{
+        ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent, WaterEvent,
+    };
     pub use crate::{MaterialRef, MeshData, MeshFlags, MeshHandle, RuntimeMaterial, Submesh};
     pub use crate::{Sculpt, SculptTool, TerrainClear};
 }

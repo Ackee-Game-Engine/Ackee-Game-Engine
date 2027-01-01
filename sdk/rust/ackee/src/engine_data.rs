@@ -23,7 +23,7 @@
 
 use ackee_script_api::*;
 
-use crate::{Context, Term, Vec3};
+use crate::{Context, Entity, Term, Vec3};
 
 macro_rules! engine_data {
     ($(#[$meta:meta])* $name:ident = $term:literal as $c:ident { $($(#[$fmeta:meta])* $field:ident: $ty:ty),* $(,)? }) => {
@@ -128,6 +128,53 @@ engine_data! {
         openings: u32,
     }
 }
+
+engine_data! {
+    /// A body of water (`AckeeWaterBodyData`, ABI 1.61), a scene's or one
+    /// [`Context::water_fill`] poured. Write `target` and `rate` to send it to another level,
+    /// `level` to put it there, `color` and `clarity` to change what it looks like.
+    WaterBody = "engine.WaterBody" as AckeeWaterBodyData {
+        /// Where its surface is now, without waves, as a world height.
+        level: f32,
+        /// The level it is on its way to.
+        target: f32,
+        /// Metres a second; at once when 0.
+        rate: f32,
+        /// Square metres under it, of poured water; the engine's to write.
+        area: f32,
+        /// Each channel 0 to 1.
+        color: Vec3,
+        /// The metres of it through which almost nothing is seen.
+        clarity: f32,
+    }
+}
+
+/// What an entity with a collider wears while it is in water (`AckeeInWaterData`, ABI 1.61). The
+/// engine adds and removes it, so a system can trigger on either; it is not for writing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct InWater {
+    /// The body of water.
+    pub body: Entity,
+    /// Metres from the surface down to the lowest of its collider.
+    pub depth: f32,
+    /// How much of its collider's height is under, 0 to 1.
+    pub submerged: f32,
+}
+
+// SAFETY: laid out as `AckeeInWaterData` (asserted below), which is plain data.
+unsafe impl Term for InWater {
+    const TERM: &'static str = "engine.InWater";
+    const WRITABLE: bool = false;
+}
+
+const _: () = {
+    assert!(size_of::<InWater>() == size_of::<AckeeInWaterData>());
+    assert!(
+        std::mem::offset_of!(InWater, submerged)
+            == std::mem::offset_of!(AckeeInWaterData, submerged)
+    );
+};
 
 /// One field of an engine component's schema.
 #[derive(Debug, Clone, PartialEq, Eq)]

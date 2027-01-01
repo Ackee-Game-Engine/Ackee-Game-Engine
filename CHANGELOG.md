@@ -15,6 +15,15 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Water that moves (ABI 1.61): `water_fill` pours water onto a terrain, where it finds its own
+  outline, rises at the rate asked for, runs into ground dug beside it and is parted by a dam.
+  `water_set_level` raises and drains any body but a river, a scene's included, and the rest
+  change its look, show water pouring in, drain it away and keep the sea off ground to be dug.
+  Bodies are entities systems query as `WaterBody`; what is in water wears `InWater`, and
+  `water.Enter` and `water.Exit` say when that changes. An ocean with a level other than 0 is now
+  drawn where its level is. See `samples/canal_rust`
+  ([Gameplay API](docs/book/src/gameplay-api.md#filling-and-draining-water)).
+
 - Tunnels (ABI 1.60): `terrain_tunnel_create` takes a path and a radius and makes a lined, solid
   tunnel wherever the path runs into a hill, with its openings cut and framed. It is an entity
   systems can query as `Tunnel`; despawning it closes the hill again. The sky does not light the

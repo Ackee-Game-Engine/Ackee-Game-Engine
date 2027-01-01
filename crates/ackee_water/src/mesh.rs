@@ -6,8 +6,11 @@
 //! - A lake is a grid over its outline, kept a cell beyond its shore so the water meets the
 //!   bank under the ground.
 //! - A river is a strip along its spline, at its level there.
+//! - A basin is a grid over the ground it may cover, coarser away from its edges, which the
+//!   ground itself hides where it is above the water.
 //! - A custom body is a grid over its rectangle.
 
+use crate::basin::BedGrid;
 use crate::body::{Shape, WaterBody, inside};
 
 /// Vertices at rest (in the body's space; an ocean's around the camera) and triangles.
@@ -17,6 +20,8 @@ pub struct SurfaceMesh {
     pub indices: Vec<u32>,
     /// The water's flow at each vertex, m/s in XZ: what a river's ripples are carried along by.
     pub flow: Vec<[f32; 2]>,
+    /// How white the water is at each vertex, 0 to 1, or 2 for water in the air; empty for none.
+    pub foam: Vec<f32>,
     /// Whether it follows the camera (an ocean).
     pub follows_camera: bool,
 }
@@ -45,13 +50,134 @@ pub fn surface_mesh(body: &WaterBody, spacing: f32) -> SurfaceMesh {
         }
         Shape::Custom { min, max } => grid(*min, *max, spacing, body.level, |_, _| true),
         Shape::River { points, width } => river(points, *width + 2.0 * spacing, spacing),
+        Shape::Basin(bed) => basin(bed, body),
     };
     mesh.flow = mesh
         .positions
         .iter()
-        .map(|p| body.flow(p[0], p[2]))
+        .map(|p| match mesh.follows_camera {
+            true => [0.0; 2],
+            false => body.flow(p[0], p[2]),
+        })
         .collect();
+    // An ocean's mesh follows the camera, so its vertices are no one place.
+    if !body.inflows.is_empty() && !mesh.follows_camera {
+        let churn = |p: &[f32; 3]| body.churn(p[0], p[2]);
+        mesh.foam = mesh.positions.iter().map(churn).collect();
+    }
     mesh
+}
+
+/// Cells along the largest square a basin is laid in.
+const LARGEST: u32 = 16;
+
+/// Squares over every cell of the ground with a corner the body may cover, as large as fits.
+/// It is flat, so squares of unlike sizes meet without a crack.
+fn basin(bed: &BedGrid, body: &WaterBody) -> SurfaceMesh {
+    let mut mesh = SurfaceMesh::default();
+    let (w, h) = (bed.size[0].saturating_sub(1), bed.size[1].saturating_sub(1));
+    let mut index = vec![u32::MAX; (bed.size[0] * bed.size[1]) as usize];
+    let mut corner = |mesh: &mut SurfaceMesh, i: u32, j: u32| {
+        let slot = &mut index[(j * bed.size[0] + i) as usize];
+        if *slot == u32::MAX {
+            *slot = mesh.positions.len() as u32;
+            mesh.positions.push([
+                bed.min[0] + i as f32 * bed.cell,
+                body.level,
+                bed.min[1] + j as f32 * bed.cell,
+            ]);
+        }
+        *slot
+    };
+    // Fine where something pours in, for its foam and its current.
+    let pours = |i: u32, j: u32, n: u32| {
+        let half = n as f32 * 0.5;
+        let at = [
+            bed.min[0] + (i as f32 + half) * bed.cell,
+            bed.min[1] + (j as f32 + half) * bed.cell,
+        ];
+        body.inflows.iter().any(|inflow| {
+            let [x, _, z] = inflow.at(inflow.fall(body.level));
+            let reach = inflow.reach() + half * 1.5 * bed.cell;
+            (x - at[0]).powi(2) + (z - at[1]).powi(2) < reach * reach
+        })
+    };
+    let mut stack: Vec<(u32, u32, u32)> = Vec::new();
+    for j in (0..h).step_by(LARGEST as usize) {
+        for i in (0..w).step_by(LARGEST as usize) {
+            stack.push((i, j, LARGEST));
+        }
+    }
+    while let Some((i, j, n)) = stack.pop() {
+        if i >= w || j >= h {
+            continue;
+        }
+        let whole = i + n <= w && j + n <= h;
+        let (mut known, mut unknown) = (false, !whole);
+        for v in j..=(j + n).min(h) {
+            for u in i..=(i + n).min(w) {
+                let here = bed.at(u, v).is_finite();
+                known |= here;
+                unknown |= !here;
+            }
+        }
+        if !known {
+            continue;
+        }
+        if n > 1 && (unknown || pours(i, j, n)) {
+            let half = n / 2;
+            for (di, dj) in [(0, 0), (half, 0), (0, half), (half, half)] {
+                stack.push((i + di, j + dj, half));
+            }
+            continue;
+        }
+        let [a, b, c, d] =
+            [(i, j), (i + n, j), (i, j + n), (i + n, j + n)].map(|(u, v)| corner(&mut mesh, u, v));
+        mesh.indices.extend_from_slice(&[a, c, b, b, c, d]);
+    }
+    mesh
+}
+
+/// What pours into a body while it is in the air: a sheet from where each comes out to just
+/// under the surface at `level`. `None` when nothing falls.
+pub fn falls(body: &WaterBody, level: f32) -> Option<SurfaceMesh> {
+    const DOWN: u32 = 16;
+    const ACROSS: u32 = 8;
+    let mut mesh = SurfaceMesh::default();
+    for inflow in &body.inflows {
+        if inflow.point[1] - level < 0.05 {
+            continue;
+        }
+        let time = inflow.fall(level - 0.15);
+        let [hx, hz] = inflow.heading().unwrap_or([1.0, 0.0]);
+        let first = mesh.positions.len() as u32;
+        for k in 0..=DOWN {
+            let t = time * k as f32 / DOWN as f32;
+            let centre = inflow.at(t);
+            let wide = inflow.width * (1.0 + 0.25 * t);
+            for m in 0..=ACROSS {
+                let s = (m as f32 / ACROSS as f32 - 0.5) * wide;
+                // Bowed, so it is not a board seen from the side.
+                let bow = (1.0 - (2.0 * s / wide).powi(2)) * 0.12 * inflow.width;
+                mesh.positions.push([
+                    centre[0] - hz * s + hx * bow,
+                    centre[1],
+                    centre[2] + hx * s + hz * bow,
+                ]);
+                mesh.flow.push([0.0, inflow.speed + 9.81 * t]);
+                mesh.foam.push(2.0);
+            }
+        }
+        for k in 0..DOWN {
+            for m in 0..ACROSS {
+                let a = first + k * (ACROSS + 1) + m;
+                let c = a + ACROSS + 1;
+                mesh.indices
+                    .extend_from_slice(&[a, c, a + 1, a + 1, c, c + 1]);
+            }
+        }
+    }
+    (!mesh.indices.is_empty()).then_some(mesh)
 }
 
 fn ocean() -> SurfaceMesh {
@@ -174,6 +300,55 @@ mod tests {
 
     fn body(shape: &str) -> WaterBody {
         WaterBody::parse(&format!("(shape: {shape}, level: 5.0)")).unwrap()
+    }
+
+    #[test]
+    fn a_basin_is_coarse_inside_fine_at_its_edge_and_covers_every_cell_once() {
+        let n = 41u32;
+        // A square of ground with a bite out of a corner.
+        let bed = (0..n * n)
+            .map(|k| match (k % n < 5, k / n < 5) {
+                (true, true) => f32::INFINITY,
+                _ => 0.0,
+            })
+            .collect();
+        let grid = BedGrid {
+            min: [-10.0, 0.0],
+            cell: 2.0,
+            size: [n, n],
+            bed,
+        };
+        let mut pool = body("Ocean");
+        pool.shape = Shape::Basin(grid.into());
+        let mesh = surface_mesh(&pool, 2.0);
+        let area = |mesh: &SurfaceMesh| -> f32 {
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+                    let (u, v) = ([b[0] - a[0], b[2] - a[2]], [c[0] - a[0], c[2] - a[2]]);
+                    (u[1] * v[0] - u[0] * v[1]) * 0.5
+                })
+                .sum()
+        };
+        // All but the 4 x 4 cells with no known corner; every triangle facing up.
+        assert_eq!(area(&mesh), (40.0 * 40.0 - 16.0) * 4.0);
+        assert!(mesh.indices.len() < 1600 * 2, "{}", mesh.indices.len());
+        assert!(mesh.foam.is_empty() && falls(&pool, 5.0).is_none());
+        pool.inflows.push(crate::Inflow {
+            point: [30.0, 9.0, 40.0],
+            direction: [0.0, 0.0, 1.0],
+            speed: 2.0,
+            width: 3.0,
+        });
+        let finer = surface_mesh(&pool, 2.0);
+        assert!(finer.indices.len() > mesh.indices.len());
+        assert_eq!(area(&finer), area(&mesh));
+        assert!(finer.foam.iter().any(|f| *f > 0.5));
+        let falls = falls(&pool, 5.0).unwrap();
+        assert!(falls.positions.iter().all(|p| p[1] > 4.8 && p[1] <= 9.0));
     }
 
     #[test]

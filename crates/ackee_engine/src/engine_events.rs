@@ -8,6 +8,7 @@
 //! | `physics.ContactForce` | each entity | `AckeeContactForceEventData` |
 //! | `physics.JointBroken` | the joint's entity | `AckeePhysicsEventData` |
 //! | `net.ClientConnected`, `net.ClientDisconnected`, `net.ClientAway`, `net.ClientRejoined` | the world | `AckeeNetEventData` |
+//! | `water.Enter`, `water.Exit` | the entity | `AckeeWaterEventData` (`water.rs`) |
 //! | `replicated.<component>.<field>` | the entity | none |
 //!
 //! An event nobody watches costs a look in the world's list of watched names.

@@ -21,7 +21,8 @@
 //! The engine raises `physics.CollisionBegin`, `physics.CollisionEnd`, `physics.TriggerEnter`,
 //! `physics.TriggerExit` and `physics.JointBroken` with a [`PhysicsEvent`],
 //! `physics.ContactForce` with a [`ContactForceEvent`], `net.ClientConnected`,
-//! `net.ClientDisconnected`, `net.ClientAway` and `net.ClientRejoined` with a [`NetEvent`], and
+//! `net.ClientDisconnected`, `net.ClientAway` and `net.ClientRejoined` with a [`NetEvent`],
+//! `water.Enter` and `water.Exit` with a [`WaterEvent`], and
 //! `replicated.<component>.<field>` for a replicated field with a `notify`.
 
 use std::marker::PhantomData;
@@ -85,6 +86,14 @@ payload! {
         client: u32,
         /// For `net.ClientRejoined`, the id it had before.
         previous: u32,
+    }
+}
+
+payload! {
+    /// What `water.Enter` and `water.Exit` carry (ABI 1.61).
+    WaterEvent as AckeeWaterEventData {
+        /// The body of water.
+        body: Entity,
     }
 }
 

@@ -204,6 +204,45 @@ struct Tunnel {
 static_assert(sizeof(Tunnel) == sizeof(AckeeTunnelData));
 static_assert(offsetof(Tunnel, openings) == offsetof(AckeeTunnelData, openings));
 
+/// A body of water (`AckeeWaterBodyData`, ABI 1.61), a scene's or one `water_fill` poured. Write
+/// `target` and `rate` to send it to another level, `level` to put it there, `color` and
+/// `clarity` to change what it looks like.
+struct WaterBody {
+    /// Where its surface is now, without waves, as a world height.
+    float level = 0.0f;
+    /// The level it is on its way to.
+    float target = 0.0f;
+    /// Metres a second; at once when 0.
+    float rate = 0.0f;
+    /// Square metres under it, of poured water; the engine's to write.
+    float area = 0.0f;
+    /// Each channel 0 to 1.
+    Vec3 color;
+    /// The metres of it through which almost nothing is seen.
+    float clarity = 0.0f;
+};
+static_assert(sizeof(WaterBody) == sizeof(AckeeWaterBodyData));
+static_assert(offsetof(WaterBody, clarity) == offsetof(AckeeWaterBodyData, clarity));
+
+/// What an entity with a collider wears while it is in water (`AckeeInWaterData`, ABI 1.61). The
+/// engine adds and removes it, so a system can trigger on either; it is not for writing.
+struct InWater {
+    /// The body of water.
+    Entity body;
+    /// Metres from the surface down to the lowest of its collider.
+    float depth = 0.0f;
+    /// How much of its collider's height is under, 0 to 1.
+    float submerged = 0.0f;
+};
+static_assert(sizeof(InWater) == sizeof(AckeeInWaterData));
+static_assert(offsetof(InWater, submerged) == offsetof(AckeeInWaterData, submerged));
+template <>
+struct TermTraits<InWater> {
+    static constexpr std::string_view name = "engine.InWater";
+    static constexpr bool writable = false;
+    static constexpr bool insertable = false;
+};
+
 #define ACKEE_DETAIL_ENGINE_TERM(Type, Name)                                                       \
     template <>                                                                                    \
     struct TermTraits<Type> {                                                                      \
@@ -217,6 +256,7 @@ ACKEE_DETAIL_ENGINE_TERM(SpotLight, "engine.SpotLight")
 ACKEE_DETAIL_ENGINE_TERM(DirectionalLight, "engine.DirectionalLight")
 ACKEE_DETAIL_ENGINE_TERM(Camera, "engine.Camera")
 ACKEE_DETAIL_ENGINE_TERM(Tunnel, "engine.Tunnel")
+ACKEE_DETAIL_ENGINE_TERM(WaterBody, "engine.WaterBody")
 #undef ACKEE_DETAIL_ENGINE_TERM
 
 namespace detail {
@@ -730,6 +770,11 @@ struct NetEvent {
 };
 static_assert(sizeof(PhysicsEvent) == sizeof(AckeePhysicsEventData));
 static_assert(sizeof(ContactForceEvent) == sizeof(AckeeContactForceEventData));
+/// What `water.Enter` and `water.Exit` carry (ABI 1.61): the body of water.
+struct WaterEvent {
+    Entity body;
+};
+static_assert(sizeof(WaterEvent) == sizeof(AckeeWaterEventData));
 static_assert(sizeof(NetEvent) == sizeof(AckeeNetEventData));
 
 /// One thing that fired a system.

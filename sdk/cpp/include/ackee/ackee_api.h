@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 60
+#define ACKEE_API_VERSION_MINOR 61
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -584,6 +584,10 @@
 
 // [`AckeeApi::terrain_tunnel_create`]'s flags: the tunnel has no collider.
 #define ACKEE_TUNNEL_NO_COLLIDER 1
+
+// The first minor version with water that is poured, raised, drained and changed while the game
+// runs (ABI 1.61, ADR 0161): [`AckeeApi::water_fill`] to [`AckeeApi::water_keep_out`].
+#define ACKEE_WATER_BODIES_MINOR 61
 
 // The most bytes [`AckeeApi::event_send`] carries.
 #define ACKEE_EVENT_MAX_DATA 4096
@@ -1774,6 +1778,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.59 laid it out, which is where the 1.60 entries begin.
 #define ACKEE_API_1_59_SIZE 4904
+
+// The size of [`AckeeApi`] as ABI 1.60 laid it out, which is where the 1.61 entries begin.
+#define ACKEE_API_1_60_SIZE 4952
 
 typedef int32_t AckeeStatus;
 
@@ -5925,6 +5932,53 @@ typedef struct {
     // (all): an underground view of tunnels and pipes. Grass and trees are hidden from one half
     // on. Only drawing changes. False for a value that is not finite.
     bool (*terrain_set_xray)(void *host, float amount);
+    // Pours water onto a terrain at a point (ABI 1.61) and answers the body's entity. It fills
+    // the ground it can run to from there, from the lowest up, at `rate` metres a second, until
+    // it stands at `level` (a world height); with a rate of 0 it is there at once. Past a ridge
+    // it tops, the next hollow fills before the whole rises on. It rises no higher than where it
+    // would run off into an ocean or other water of the scene's, and follows the ground when
+    // that is changed: what is dug beside it fills, and a dam across it parts it in two bodies.
+    // A point already under poured water answers that body, sent to `level`. Zeroed for a point
+    // off every terrain, over a hole, under water of the scene's or not below `level`, and for a
+    // value that is not finite or a negative rate.
+    AckeeEntity (*water_fill)(void *host, AckeeVec3 point, float level, float rate);
+    // Sends a body to another level at `rate` metres a second (ABI 1.61), at once with a rate of
+    // 0: a flood, a dam's reservoir, a drained dock. A body a scene placed keeps its outline. False
+    // for a river, which has no one level, an entity that is no water, a value that is not finite
+    // and a negative rate.
+    bool (*water_set_level)(void *host, AckeeEntity body, float level, float rate);
+    // The level a body stands at now, without its waves, as a world height (ABI 1.61): partway,
+    // while it fills or drains. False for a river and an entity that is no water.
+    bool (*water_level_of)(void *host, AckeeEntity body, float *out);
+    // Changes what a body looks like (ABI 1.61): its colour, each channel 0 to 1, and the metres
+    // of it through which almost nothing is seen. Mud, algae, a spill.
+    bool (*water_set_look)(void *host, AckeeEntity body, AckeeColor color, float clarity);
+    // Shows water pouring into a body at a point (ABI 1.61): it comes out `width` metres wide
+    // along `direction` at `strength` metres a second, falls to the surface, foams where it
+    // lands and makes a current that carries what floats. It adds no water. Up to 16 to a body.
+    bool (*water_add_inflow)(void *host,
+                             AckeeEntity body,
+                             AckeeVec3 point,
+                             AckeeVec3 direction,
+                             float strength,
+                             float width);
+    // Stops all that pours into a body (ABI 1.61). True when something did.
+    bool (*water_clear_inflows)(void *host, AckeeEntity body);
+    // Drains a body at `rate` metres a second and despawns it when it is dry (ABI 1.61), at once
+    // with a rate of 0.
+    bool (*water_remove)(void *host, AckeeEntity body, float rate);
+    // The body whose water is over a point (ABI 1.61), zeroed for none: how a game finds what a
+    // dam parted.
+    AckeeEntity (*water_body_at)(void *host, float x, float z);
+    // Keeps every ocean there is off a strip of ground (ABI 1.61), `width` metres wide along
+    // `points`, or with `on` false lets it back. An ocean otherwise covers all ground below its
+    // level, so a canal dug to the sea would have water before it is let in, and a dock could
+    // not be drained. `water_fill` fills such ground. True when any of it changed.
+    bool (*water_keep_out)(void *host,
+                           const AckeeVec3 *points,
+                           uint32_t point_count,
+                           float width,
+                           bool on);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -6408,6 +6462,41 @@ typedef struct {
     // Where it meets open air: two for a hill passed through.
     uint32_t openings;
 } AckeeTunnelData;
+
+// A body of water as a query column holds it (ABI 1.61): the query term `"WaterBody"`. Writing
+// `level` puts it there, and `target` and `rate` send it on its way; `color` and `clarity` are
+// what `water_set_look` takes. A river's level is not its to change.
+typedef struct {
+    // Where its surface is now, without waves, as a world height.
+    float level;
+    // The level it is on its way to.
+    float target;
+    // How fast, in metres a second; at once when 0.
+    float rate;
+    // Square metres under it, of a body `water_fill` made; the engine's to write.
+    float area;
+    // Its colour, each channel 0 to 1.
+    AckeeVec3 color;
+    // The metres of it through which almost nothing is seen.
+    float clarity;
+} AckeeWaterBodyData;
+
+// What an entity with a collider wears while it is in water (ABI 1.61): the query term
+// `"InWater"`, which the engine adds, keeps and removes, so a system can trigger on either.
+typedef struct {
+    // The body of water.
+    AckeeEntity body;
+    // Metres from the surface down to the lowest of its collider.
+    float depth;
+    // How much of its collider's height is under, 0 to 1.
+    float submerged;
+} AckeeInWaterData;
+
+// The data of `water.Enter` and `water.Exit` (ABI 1.61), raised on the entity.
+typedef struct {
+    // The body of water.
+    AckeeEntity body;
+} AckeeWaterEventData;
 
 // The data of the engine's `physics.CollisionBegin`, `physics.CollisionEnd`,
 // `physics.TriggerEnter`, `physics.TriggerExit` and `physics.JointBroken` events (ABI 1.58),

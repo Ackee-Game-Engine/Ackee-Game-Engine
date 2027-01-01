@@ -13,24 +13,52 @@ use std::sync::Arc;
 
 use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity, World};
+pub use ackee_physics::WaterBodyComponent;
 use ackee_physics::{Floating, Physics, Swimmer};
 use ackee_scene::hierarchy::world_transform;
 use ackee_scene::water::{BuoyancyDesc, SwimmerDesc, WaterBodyDesc};
 use ackee_water::{Buoyancy, WaterBody, WaterField};
 
-/// A body of water placed at its entity.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WaterBodyComponent {
-    /// The `*.water.ron`, relative to the asset root.
-    pub asset: String,
-    pub body: WaterBody,
-}
-
-impl Component for WaterBodyComponent {}
-
 /// The field last handed to the physics, to tell when it changed.
 #[derive(Debug, Clone, Default)]
 struct WaterFieldBuilt(Arc<WaterField>);
+
+/// The bodies of the field the physics has, by index in it (a hollow still filling as the body
+/// it is part of).
+#[derive(Debug, Clone, Default)]
+struct WaterFieldBodies(Vec<Entity>);
+
+/// What an entity with a collider wears while it is in water: the query term `"InWater"`
+/// (ABI 1.61, `AckeeInWaterData`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InWater {
+    pub body: ackee_script_api::AckeeEntity,
+    /// Metres from the surface down to the lowest of its collider.
+    pub depth: f32,
+    /// How much of its collider's height is under, 0 to 1.
+    pub submerged: f32,
+}
+
+impl Component for InWater {}
+
+const _: () = {
+    assert!(size_of::<InWater>() == size_of::<ackee_script_api::AckeeInWaterData>());
+    assert!(
+        std::mem::offset_of!(InWater, submerged)
+            == std::mem::offset_of!(ackee_script_api::AckeeInWaterData, submerged)
+    );
+};
+
+pub const WATER_ENTER: &str = "water.Enter";
+pub const WATER_EXIT: &str = "water.Exit";
+
+/// How deep a collider must be before it is in the water, and how far clear before it is out:
+/// a body bobbing at the surface neither enters nor leaves with every wave.
+const ENTERS_AT: f32 = 0.02;
+const LEAVES_AT: f32 = -0.05;
+/// What does not move is looked at once in this many ticks.
+const STILL_EVERY: u64 = 16;
 
 /// Reads a `water_body` section's file.
 pub fn load_body(asset_root: &Path, desc: &WaterBodyDesc) -> Result<WaterBodyComponent, String> {
@@ -116,9 +144,148 @@ pub fn sync_water(world: &mut World) {
     }
     let field = Arc::new(field);
     world.insert_resource(WaterFieldBuilt(field.clone()));
+    let mut bodies: Vec<Entity> = world
+        .query_ref::<(Entity, &WaterBodyComponent)>()
+        .map(|(entity, _)| entity)
+        .collect();
+    bodies.sort_by_key(|entity| entity.to_bits());
+    for entity in &mut bodies {
+        if let Some(sheet) = world.get::<ackee_script_host::SheetOf>(*entity) {
+            *entity = sheet.0;
+        }
+    }
+    world.insert_resource(WaterFieldBodies(bodies));
     if let Some(physics) = world.resource_mut::<Physics>() {
         physics.set_water(field);
     }
+}
+
+/// The rule `water.fill` (ABI 1.61, ADR 0161): moves every body of water on to the level it was
+/// sent to and has poured water follow the ground. A system, before [`sync_water`].
+pub fn fill_water(world: &mut World) {
+    let dt = world
+        .resource::<ackee_core::FixedTime>()
+        .map_or(0.0, |time| time.step_secs());
+    ackee_script_host::update_water_bodies(world, dt);
+}
+
+/// The rule `water.contact` (ABI 1.61): every entity whose collider is in water wears
+/// [`InWater`], and hears `water.Enter` and `water.Exit`. A system, after the physics step.
+pub fn mark_in_water(world: &mut World) {
+    let wet: std::collections::BTreeMap<u64, InWater> = world
+        .query_ref::<(Entity, &InWater)>()
+        .map(|(entity, water)| (entity.to_bits(), *water))
+        .collect();
+    let tick = world
+        .resource::<ackee_core::FixedTime>()
+        .map_or(0, |time| time.tick());
+    let Some(physics) = world.resource::<Physics>() else {
+        return;
+    };
+    let (field, time) = (physics.water_shared(), physics.water_time());
+    if field.bodies.is_empty() && wet.is_empty() {
+        return;
+    }
+    let turn = |entity: Entity| u64::from(entity.index()) % STILL_EVERY == tick % STILL_EVERY;
+    let boxes = physics.collider_boxes(|entity, moves| moves || turn(entity));
+    let mut now: Vec<(Entity, Option<InWater>)> = Vec::new();
+    for (entity, lo, hi) in boxes {
+        let was = wet.get(&entity.to_bits());
+        let found = touching(world, &field, time, lo, hi, was.is_some());
+        if found.is_some() || was.is_some() {
+            now.push((entity, found));
+        }
+    }
+    // One whose collider went is in nothing.
+    for bits in wet.keys() {
+        let entity = Entity::from_bits(*bits);
+        let known = now.iter().any(|(e, _)| *e == entity);
+        if !known
+            && let Some(physics) = world.resource::<Physics>()
+            && !physics.has_collider(entity)
+        {
+            now.push((entity, None));
+        }
+    }
+    for (entity, found) in now {
+        let was = wet.get(&entity.to_bits()).copied();
+        if was.is_some_and(|was| found.is_none_or(|now| now.body != was.body)) {
+            send_contact(world, entity, WATER_EXIT, was);
+        }
+        match (was, found) {
+            (_, None) => {
+                world.remove::<InWater>(entity);
+            }
+            (Some(was), Some(now)) if was.body == now.body => {
+                let same = (was.depth - now.depth).abs() < 0.005
+                    && (was.submerged - now.submerged).abs() < 0.005;
+                if !same && let Some(slot) = world.get_mut::<InWater>(entity) {
+                    *slot = now;
+                }
+            }
+            (_, Some(now)) => {
+                let _ = world.insert(entity, now);
+                send_contact(world, entity, WATER_ENTER, found);
+            }
+        }
+    }
+}
+
+fn send_contact(world: &mut World, entity: Entity, name: &str, water: Option<InWater>) {
+    let Some(water) = water.filter(|_| world.is_alive(entity)) else {
+        return;
+    };
+    let mut data = [0; 8];
+    data[..4].copy_from_slice(&water.body.index.to_ne_bytes());
+    data[4..].copy_from_slice(&water.body.generation.to_ne_bytes());
+    world.send_event(Some(entity), name, &data);
+}
+
+/// The water a collider's box is in: looked for over its middle and its corners.
+fn touching(
+    world: &World,
+    field: &WaterField,
+    time: f64,
+    lo: Vec3,
+    hi: Vec3,
+    was: bool,
+) -> Option<InWater> {
+    let middle = (lo + hi) * 0.5;
+    let over = [
+        (middle.x, middle.z),
+        (lo.x, lo.z),
+        (hi.x, lo.z),
+        (lo.x, hi.z),
+        (hi.x, hi.z),
+    ];
+    let deep = match was {
+        true => LEAVES_AT,
+        false => ENTERS_AT,
+    };
+    let (point, x, z) = over
+        .iter()
+        .filter_map(|&(x, z)| Some((field.at(x, z, time)?, x, z)))
+        .filter(|(point, ..)| point.height - lo.y > deep)
+        .reduce(|best, next| match next.0.height > best.0.height {
+            true => next,
+            false => best,
+        })?;
+    // In a tunnel under the bed, it is dry.
+    if ackee_script_host::terrain_sample(world, x, z).is_some_and(|ground| hi.y < ground.height) {
+        return None;
+    }
+    let body = world
+        .resource::<WaterFieldBodies>()
+        .and_then(|bodies| bodies.0.get(point.body).copied())?;
+    let depth = (point.height - lo.y).max(0.0);
+    Some(InWater {
+        body: ackee_script_api::AckeeEntity {
+            index: body.index(),
+            generation: body.generation(),
+        },
+        depth,
+        submerged: (depth / (hi.y - lo.y).max(1e-3)).min(1.0),
+    })
 }
 
 /// The water over a world point now, as the physics has it.
@@ -325,6 +492,30 @@ pub fn attach_surfaces(world: &mut World) {
     }
 }
 
+/// Has every surface follow its body: the level it stands at, the ground it has reached, its
+/// look and what pours into it.
+fn refresh_surfaces(world: &mut World) {
+    use ackee_render::water::WaterSurface;
+    let changed: Vec<(Entity, WaterBody)> = world
+        .query_ref::<(Entity, &WaterBodyComponent, &WaterSurface)>()
+        .filter(|(_, water, surface)| *surface.body != water.body)
+        .map(|(entity, water, _)| (entity, water.body.clone()))
+        .collect();
+    for (entity, body) in changed {
+        if let Some(surface) = world.get_mut::<WaterSurface>(entity) {
+            surface.refresh(&body);
+        }
+    }
+    let gone: Vec<Entity> = world
+        .query_ref::<(Entity, &WaterSurface)>()
+        .filter(|(entity, _)| !world.has::<WaterBodyComponent>(*entity))
+        .map(|(entity, _)| entity)
+        .collect();
+    for entity in gone {
+        world.remove::<WaterSurface>(entity);
+    }
+}
+
 /// Whether the listener was under water last frame, to blend the mix only on a crossing.
 #[derive(Debug, Clone, Copy, Default)]
 struct ListenerUnderwater(bool);
@@ -400,6 +591,29 @@ fn update_movers(world: &mut World) {
         }
     }
     found.sort_by_key(|(bits, _, _)| *bits);
+    // What pours in churns where it lands (ABI 1.61).
+    let mut landings: Vec<(u64, ackee_render::water::RippleMover)> = Vec::new();
+    for (entity, water) in world.query_ref::<(Entity, &WaterBodyComponent)>() {
+        let (body, Some(at)) = (&water.body, world_transform(world, entity)) else {
+            continue;
+        };
+        for inflow in &body.inflows {
+            let t = inflow.fall(body.level);
+            let down = (inflow.speed * inflow.direction[1]).abs() + 9.81 * t;
+            // It lands now here, now there, as water does.
+            let sway = ((time * 7.0).sin() * 0.3) as f32 * inflow.width;
+            let [x, _, z] = inflow.at(t);
+            landings.push((
+                entity.to_bits(),
+                ackee_render::water::RippleMover {
+                    position: at.translation + Vec3::new(x + sway, body.level, z - sway),
+                    velocity: Vec3::new(0.0, -down.min(8.0) * 0.5, 0.0),
+                    radius: (inflow.width * 0.5).clamp(0.4, 4.0),
+                },
+            ));
+        }
+    }
+    landings.sort_by_key(|(bits, _)| *bits);
     let history = world.remove_resource::<MoverHistory>().unwrap_or_default();
     let dt = (time - history.time) as f32;
     let movers = found
@@ -415,6 +629,7 @@ fn update_movers(world: &mut World) {
                 radius: *radius,
             }
         })
+        .chain(landings.into_iter().map(|(_, landing)| landing))
         .collect();
     world.insert_resource(MoverHistory {
         time,
@@ -428,6 +643,7 @@ fn update_movers(world: &mut World) {
 /// listener is under. A system, after the physics.
 pub fn update_surfaces(world: &mut World) {
     attach_surfaces(world);
+    refresh_surfaces(world);
     update_movers(world);
     update_underwater_audio(world);
     let time = world.resource::<Physics>().map_or(0.0, Physics::water_time);
@@ -485,6 +701,69 @@ mod tests {
         world
     }
 
+    /// A crate standing in a lake hears it enter when the water reaches it and leave when it
+    /// drains, once each, and wears [`InWater`] between.
+    #[test]
+    fn what_the_water_reaches_enters_it_and_leaves_it_as_it_drains() {
+        use ackee_physics::Collider;
+        let mut still = lake();
+        still.waves = None;
+        let mut world = world_with(still, Vec3::ZERO);
+        world.insert_resource(Physics::default());
+        world.insert_resource(ackee_core::FixedTime::default());
+        let stands = world.spawn_bundle((
+            Transform::from_translation(Vec3::new(10.0, 3.0, 5.0)),
+            Collider(ackee_physics::ColliderDesc {
+                shape: ackee_physics::ShapeDesc::Cuboid {
+                    half_extents: [0.5; 3],
+                },
+                ..Default::default()
+            }),
+        ));
+        for name in [WATER_ENTER, WATER_EXIT] {
+            world.log_events(name);
+        }
+        let mut stand_at = |level: f32| {
+            let lake = world
+                .query_ref::<(Entity, &WaterBodyComponent)>()
+                .map(|(entity, _)| entity)
+                .next()
+                .unwrap();
+            world
+                .get_mut::<WaterBodyComponent>(lake)
+                .unwrap()
+                .body
+                .level = level;
+            // As many ticks as what stands still may wait to be looked at.
+            for _ in 0..STILL_EVERY {
+                world
+                    .resource_mut::<ackee_core::FixedTime>()
+                    .unwrap()
+                    .begin_step();
+                sync_water(&mut world);
+                world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
+                mark_in_water(&mut world);
+            }
+            let heard: Vec<String> = world
+                .events_since(0)
+                .filter_map(|event| match &event.kind {
+                    ackee_ecs::EventKind::Event(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            (world.get::<InWater>(stands).copied(), heard)
+        };
+        assert_eq!(stand_at(2.0), (None, Vec::new()));
+        let (water, heard) = stand_at(3.0);
+        let water = water.expect("in the water");
+        assert!((water.depth - 0.5).abs() < 0.01 && (water.submerged - 0.5).abs() < 0.01);
+        assert_eq!(heard, [WATER_ENTER]);
+        assert_eq!(
+            stand_at(2.0),
+            (None, vec![WATER_ENTER.into(), WATER_EXIT.into()])
+        );
+    }
+
     #[test]
     fn a_lake_paints_the_water_area_under_itself_and_nowhere_else() {
         let world = world_with(lake(), Vec3::new(100.0, 10.0, 0.0));
@@ -509,6 +788,28 @@ mod tests {
         assert_eq!(ground_water(&field, 10.0, 5.0, 5.0), 0.0);
         // Far from any water, nothing.
         assert_eq!(ground_water(&field, 60.0, 60.0, 0.0), 0.0);
+    }
+
+    /// What poured water leaves is no longer under it, so the weather dries it.
+    #[test]
+    fn ground_that_poured_water_left_is_out_of_it() {
+        // A bed that climbs a metre for each metre along x.
+        let bed = ackee_water::BedGrid {
+            min: [0.0, 0.0],
+            cell: 1.0,
+            size: [11, 11],
+            bed: (0..121).map(|i| (i % 11) as f32).collect(),
+        };
+        let at_level = |level: f32| {
+            let mut field = WaterField::default();
+            let mut body = lake();
+            body.shape = ackee_water::Shape::Basin(bed.clone().into());
+            (body.level, body.waves) = (level, None);
+            field.add(Vec3::ZERO, body);
+            ground_water(&field, 5.0, 5.0, 5.0)
+        };
+        assert_eq!(at_level(8.0), 1.0);
+        assert_eq!(at_level(2.0), 0.0);
     }
 
     #[test]

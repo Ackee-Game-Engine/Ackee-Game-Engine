@@ -175,6 +175,51 @@ Where a hill rises gently the tube breaks the surface over a long way, and that 
 
 Holes and tunnels aren't saved, as the changes above aren't. `samples/tunnels_rust` takes a road through the island's highest hill, with X for the underground view and R to remove the tunnel and build it again.
 
+### Filling and draining water
+
+Since ABI 1.61 ([ADR 0161](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0161-the-illusion-of-water.md)) a game can pour water, raise it and let it out. Say where, how high and how fast:
+
+```rust
+let lake = ctx.water_fill(point, 24.0, 0.5); // to a height of 24 m, half a metre a second
+```
+
+```cpp
+const auto lake = water_fill(point, 24.0f, 0.5f);
+```
+
+The water runs to the lowest ground it can reach from there and rises. When it tops a ridge, the hollow beyond fills before the whole rises on. It stops at the level asked for, or where it would run off into the sea. With a rate of 0 it is there at once. The ground needs to be a terrain, and lower than the level at that point; otherwise the answer is nothing.
+
+It follows the ground. Dig beside it and it runs in; raise a dam across it and there are two bodies, each with its own level; take the dam away and they join. This isn't a simulation of a fluid: a body has one level, and nothing flows downhill where it couldn't stand.
+
+| Call | What it does |
+| --- | --- |
+| `water_set_level(body, level, rate)` | Sends a body to another level: a flood, a reservoir, a drained dock. A lake or an ocean from the scene too, which keeps its outline, but not a river |
+| `water_level_of(body)` | Where its surface is now, without waves |
+| `water_set_look(body, color, clarity)` | Its colour, and the metres of it through which almost nothing is seen: mud, algae, a spill |
+| `water_add_inflow(body, point, direction, strength, width)` | Shows water pouring in: a falling sheet, foam where it lands, and a current that carries what floats. It adds no water. Up to 16 to a body |
+| `water_clear_inflows(body)` | Stops them |
+| `water_remove(body, rate)` | Drains it and despawns it when it is dry |
+| `water_body_at(x, z)` | The body over a point, such as the far side of a dam |
+| `water_keep_out(points, width, on)` | Keeps every ocean off a strip of ground, or lets it back |
+
+An ocean covers all ground below its level, and a trench dug near the shore has the sea in it at once. Call `water_keep_out` along the trench first, dig, and then fill it with `water_fill` when the time comes. The sea ends in a straight cut there, so leave a bank standing at the mouth.
+
+Bodies are entities. Systems find them with the query term [`WaterBody`](data-and-systems.md#engine-components), and what is in water with `InWater`:
+
+```rust
+#[system(stage = update, on_event = "water.Enter")]
+fn splash(events: Events) {
+    for event in events.iter() {
+        let Some(WaterEvent { body }) = event.data() else { continue };
+        // `event.entity()` fell into `body`.
+    }
+}
+```
+
+`water_height_at` and the calls beside it answer for poured water from the next fixed step; buoyancy and swimming work in it too. Ground that water leaves stays dark and dries as it does after rain, in a scene with weather. Pouring a body, and changing the ground under it, costs by its area: about 40 ms for a square kilometre of 1-metre cells in a development build. A body covers at most about a million cells. None of it is saved: keep what you poured and pour it again after loading. In a networked game every machine must make the same calls.
+
+`samples/canal_rust` digs a dock at the island's shore and lets the sea in, with F to drain and fill it and M to muddy it.
+
 ## Game state
 
 | Rust | C++ | |

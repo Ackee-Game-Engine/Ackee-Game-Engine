@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 60;
+pub const ACKEE_API_VERSION_MINOR: u32 = 61;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -499,6 +499,9 @@ pub const ACKEE_RULE_FUNCTIONS_MINOR: u32 = 59;
 pub const ACKEE_TUNNELS_MINOR: u32 = 60;
 /// [`AckeeApi::terrain_tunnel_create`]'s flags: the tunnel has no collider.
 pub const ACKEE_TUNNEL_NO_COLLIDER: u32 = 1;
+/// The first minor version with water that is poured, raised, drained and changed while the game
+/// runs (ABI 1.61, ADR 0161): [`AckeeApi::water_fill`] to [`AckeeApi::water_keep_out`].
+pub const ACKEE_WATER_BODIES_MINOR: u32 = 61;
 /// The most bytes [`AckeeApi::event_send`] carries.
 pub const ACKEE_EVENT_MAX_DATA: u32 = 4096;
 /// [`AckeeComponentSchema::flags`]: systems may write it.
@@ -6311,6 +6314,74 @@ pub struct AckeeApi {
     /// (all): an underground view of tunnels and pipes. Grass and trees are hidden from one half
     /// on. Only drawing changes. False for a value that is not finite.
     pub terrain_set_xray: unsafe extern "C" fn(host: *mut c_void, amount: f32) -> bool,
+
+    // ----- ABI 1.61: water poured, raised, drained and changed (ADR 0161). --------------------
+    // `ACKEE_WATER_BODIES_MINOR`. A body of water is an entity, a scene's or one `water_fill`
+    // made, with the query term `"WaterBody"`. The ABI 1.35 queries answer for all of them from
+    // the next fixed step. Nothing of it is saved.
+    /// Pours water onto a terrain at a point (ABI 1.61) and answers the body's entity. It fills
+    /// the ground it can run to from there, from the lowest up, at `rate` metres a second, until
+    /// it stands at `level` (a world height); with a rate of 0 it is there at once. Past a ridge
+    /// it tops, the next hollow fills before the whole rises on. It rises no higher than where it
+    /// would run off into an ocean or other water of the scene's, and follows the ground when
+    /// that is changed: what is dug beside it fills, and a dam across it parts it in two bodies.
+    /// A point already under poured water answers that body, sent to `level`. Zeroed for a point
+    /// off every terrain, over a hole, under water of the scene's or not below `level`, and for a
+    /// value that is not finite or a negative rate.
+    pub water_fill: unsafe extern "C" fn(
+        host: *mut c_void,
+        point: AckeeVec3,
+        level: f32,
+        rate: f32,
+    ) -> AckeeEntity,
+    /// Sends a body to another level at `rate` metres a second (ABI 1.61), at once with a rate of
+    /// 0: a flood, a dam's reservoir, a drained dock. A body a scene placed keeps its outline. False
+    /// for a river, which has no one level, an entity that is no water, a value that is not finite
+    /// and a negative rate.
+    pub water_set_level:
+        unsafe extern "C" fn(host: *mut c_void, body: AckeeEntity, level: f32, rate: f32) -> bool,
+    /// The level a body stands at now, without its waves, as a world height (ABI 1.61): partway,
+    /// while it fills or drains. False for a river and an entity that is no water.
+    pub water_level_of:
+        unsafe extern "C" fn(host: *mut c_void, body: AckeeEntity, out: *mut f32) -> bool,
+    /// Changes what a body looks like (ABI 1.61): its colour, each channel 0 to 1, and the metres
+    /// of it through which almost nothing is seen. Mud, algae, a spill.
+    pub water_set_look: unsafe extern "C" fn(
+        host: *mut c_void,
+        body: AckeeEntity,
+        color: AckeeColor,
+        clarity: f32,
+    ) -> bool,
+    /// Shows water pouring into a body at a point (ABI 1.61): it comes out `width` metres wide
+    /// along `direction` at `strength` metres a second, falls to the surface, foams where it
+    /// lands and makes a current that carries what floats. It adds no water. Up to 16 to a body.
+    pub water_add_inflow: unsafe extern "C" fn(
+        host: *mut c_void,
+        body: AckeeEntity,
+        point: AckeeVec3,
+        direction: AckeeVec3,
+        strength: f32,
+        width: f32,
+    ) -> bool,
+    /// Stops all that pours into a body (ABI 1.61). True when something did.
+    pub water_clear_inflows: unsafe extern "C" fn(host: *mut c_void, body: AckeeEntity) -> bool,
+    /// Drains a body at `rate` metres a second and despawns it when it is dry (ABI 1.61), at once
+    /// with a rate of 0.
+    pub water_remove: unsafe extern "C" fn(host: *mut c_void, body: AckeeEntity, rate: f32) -> bool,
+    /// The body whose water is over a point (ABI 1.61), zeroed for none: how a game finds what a
+    /// dam parted.
+    pub water_body_at: unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32) -> AckeeEntity,
+    /// Keeps every ocean there is off a strip of ground (ABI 1.61), `width` metres wide along
+    /// `points`, or with `on` false lets it back. An ocean otherwise covers all ground below its
+    /// level, so a canal dug to the sea would have water before it is let in, and a dock could
+    /// not be drained. `water_fill` fills such ground. True when any of it changed.
+    pub water_keep_out: unsafe extern "C" fn(
+        host: *mut c_void,
+        points: *const AckeeVec3,
+        point_count: u32,
+        width: f32,
+        on: bool,
+    ) -> bool,
 }
 
 /// One thing that fired a triggered system ([`AckeeApi::system_event`], ABI 1.58).
@@ -6409,6 +6480,47 @@ pub struct AckeeTunnelData {
     pub length: f32,
     /// Where it meets open air: two for a hill passed through.
     pub openings: u32,
+}
+
+/// A body of water as a query column holds it (ABI 1.61): the query term `"WaterBody"`. Writing
+/// `level` puts it there, and `target` and `rate` send it on its way; `color` and `clarity` are
+/// what `water_set_look` takes. A river's level is not its to change.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeWaterBodyData {
+    /// Where its surface is now, without waves, as a world height.
+    pub level: f32,
+    /// The level it is on its way to.
+    pub target: f32,
+    /// How fast, in metres a second; at once when 0.
+    pub rate: f32,
+    /// Square metres under it, of a body `water_fill` made; the engine's to write.
+    pub area: f32,
+    /// Its colour, each channel 0 to 1.
+    pub color: AckeeVec3,
+    /// The metres of it through which almost nothing is seen.
+    pub clarity: f32,
+}
+
+/// What an entity with a collider wears while it is in water (ABI 1.61): the query term
+/// `"InWater"`, which the engine adds, keeps and removes, so a system can trigger on either.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeInWaterData {
+    /// The body of water.
+    pub body: AckeeEntity,
+    /// Metres from the surface down to the lowest of its collider.
+    pub depth: f32,
+    /// How much of its collider's height is under, 0 to 1.
+    pub submerged: f32,
+}
+
+/// The data of `water.Enter` and `water.Exit` (ABI 1.61), raised on the entity.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeWaterEventData {
+    /// The body of water.
+    pub body: AckeeEntity,
 }
 
 /// A point light as a query column holds it (ABI 1.57): the query term `"PointLight"`.
@@ -7830,7 +7942,14 @@ const _: () = {
     // ABI 1.60 (ADR 0160): six calls, from `terrain_cut_holes` to `terrain_set_xray`.
     assert!(std::mem::offset_of!(AckeeApi, terrain_cut_holes) == ACKEE_API_1_59_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, terrain_set_xray) == ACKEE_API_1_59_SIZE + 5 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_59_SIZE + 6 * 8);
+    assert!(ACKEE_API_1_60_SIZE == ACKEE_API_1_59_SIZE + 6 * 8);
+    // ABI 1.61 (ADR 0161): nine calls, from `water_fill` to `water_keep_out`.
+    assert!(std::mem::offset_of!(AckeeApi, water_fill) == ACKEE_API_1_60_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, water_keep_out) == ACKEE_API_1_60_SIZE + 8 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_60_SIZE + 9 * 8);
+    assert!(size_of::<AckeeWaterBodyData>() == 32);
+    assert!(size_of::<AckeeInWaterData>() == 16);
+    assert!(size_of::<AckeeWaterEventData>() == 8);
     assert!(size_of::<AckeeTunnelData>() == 16);
     assert!(size_of::<AckeeSystemEvent>() == 24);
     assert!(size_of::<AckeePhysicsEventData>() == 8);
@@ -8104,6 +8223,10 @@ pub const ACKEE_API_1_58_SIZE: usize = 4896;
 /// The size of [`AckeeApi`] as ABI 1.59 laid it out, which is where the 1.60 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_59_SIZE: usize = 4904;
+
+/// The size of [`AckeeApi`] as ABI 1.60 laid it out, which is where the 1.61 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_60_SIZE: usize = 4952;
 
 #[cfg(test)]
 mod tests {

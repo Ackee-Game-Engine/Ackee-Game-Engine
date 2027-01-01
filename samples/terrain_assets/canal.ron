@@ -1,0 +1,36 @@
+// ABI 1.61 canal sample (samples/canal_rust): the island of level.ron and a `Works` that digs a
+// canal and a dock at its west shore and lets the sea in. The camera looks along it, out to sea.
+(
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-42.0, 24.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.88), intensity: 1.3, ambient: (0.22, 0.27, 0.34))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (-712.0, 40.0, 38.0), look_at: Some((-757.0, 8.0, 0.0))),
+            camera: Some((fov_degrees: 60.0, far: 2400.0, clear_color: (0.55, 0.72, 0.9, 1.0))),
+        ),
+        (
+            name: Some("Island"),
+            terrain: Some((
+                asset: "terrain/island.terrain.ron",
+                world_size: 2000.0,
+                height_scale: 140.0,
+                friction: 0.9,
+                load_radius: 700.0,
+                tile_budget: 40,
+            )),
+        ),
+        (
+            name: Some("Sea"),
+            transform: (translation: (0.0, 12.0, 0.0)),
+            water_body: Some((asset: "water/sea.water.ron")),
+        ),
+        (
+            name: Some("Works"),
+            components: [(type: "Works")],
+        ),
+    ],
+)

@@ -58,7 +58,7 @@ use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 pub use bones::{BoneBodyDesc, BoneId, BoneJointDesc, BoneJointId};
 pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
 pub use decomposition::{DecompositionSettings, convex_decomposition};
-pub use floating::{Floating, Swimmer, WaterQuery};
+pub use floating::{Floating, Swimmer, WaterBodyComponent, WaterQuery};
 pub use joints::{Joint, JointBroken};
 pub use queries::{Contact, ContactForceEvent, ContactPoint, PendingColliders, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
@@ -1682,6 +1682,53 @@ impl Physics {
     pub fn body_pose(&self, entity: Entity) -> Option<(Vec3, Quat)> {
         let pose = self.body(entity)?.position();
         Some((pose.translation, pose.rotation))
+    }
+
+    /// Whether the entity has a collider in the simulation, its own or as part of a body.
+    pub fn has_collider(&self, entity: Entity) -> bool {
+        self.attached.contains_key(&entity)
+            || self
+                .records
+                .get(&entity)
+                .is_some_and(|record| record.collider.is_some())
+    }
+
+    /// The box round each entity's collider, in world space, and whether its body is moving, for
+    /// the entities `wanted` says yes to (told the entity and whether it moves), in entity order.
+    pub fn collider_boxes(
+        &self,
+        wanted: impl Fn(Entity, bool) -> bool,
+    ) -> Vec<(Entity, Vec3, Vec3)> {
+        let own = self
+            .records
+            .iter()
+            .filter_map(|(e, r)| Some((*e, r.body, r.collider?)));
+        let attached = self.attached.iter().filter_map(|(e, a)| {
+            let owner = self.records.get(&a.owner)?;
+            Some((*e, owner.body, a.collider))
+        });
+        let mut out: Vec<(Entity, Vec3, Vec3)> = own
+            .chain(attached)
+            .filter_map(|(entity, body, collider)| {
+                let moves = self
+                    .world
+                    .bodies
+                    .get(body)
+                    .is_some_and(|b| !b.is_fixed() && !b.is_sleeping());
+                if !wanted(entity, moves) {
+                    return None;
+                }
+                let bounds = self.world.colliders.get(collider)?.compute_aabb();
+                let (lo, hi) = (bounds.mins, bounds.maxs);
+                Some((
+                    entity,
+                    Vec3::new(lo.x, lo.y, lo.z),
+                    Vec3::new(hi.x, hi.y, hi.z),
+                ))
+            })
+            .collect();
+        out.sort_by_key(|(entity, _, _)| entity.to_bits());
+        out
     }
 
     /// The body's mass in kilograms, from its colliders' shapes and densities (or `mass`).

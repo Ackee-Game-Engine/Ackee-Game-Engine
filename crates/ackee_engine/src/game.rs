@@ -220,6 +220,14 @@ pub mod labels {
     /// Fixed update, before physics: hands the physics the water bodies when they changed
     /// (Phase 52).
     pub const WATER: &str = "water";
+    /// Fixed update, before [`WATER`]: moves each body of water to the level it was sent to,
+    /// and has poured water follow the ground (ABI 1.61).
+    pub const WATER_FILL: &str = "water.fill";
+    /// Fixed update, after [`PHYSICS`]: marks what is in water, and raises `water.Enter` and
+    /// `water.Exit` (ABI 1.61).
+    pub const WATER_CONTACT: &str = "water.contact";
+    /// Post-update: gives the renderer the water as it stands.
+    pub const WATER_SURFACE: &str = "water.surface";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
     /// Fixed update, after [`PHYSICS`]: contact forces damage destructibles, and broken ones
@@ -765,7 +773,17 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .after(RAGDOLL_DRIVE)
             .before(PHYSICS),
         )
-        .add_system(Stage::PostUpdate, system(crate::water::update_surfaces))
+        .add_system(
+            Stage::PostUpdate,
+            system(crate::water::update_surfaces).label(WATER_SURFACE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::water::fill_water)
+                .label(WATER_FILL)
+                .after(TERRAIN_COLLIDERS)
+                .before(WATER),
+        )
         .add_system(
             Stage::FixedUpdate,
             system(crate::water::sync_water)
@@ -832,6 +850,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::FixedUpdate,
             system(crate::engine_data::velocity_out)
                 .label(crate::engine_data::labels::VELOCITY_OUT)
+                .after(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::water::mark_in_water)
+                .label(WATER_CONTACT)
                 .after(PHYSICS),
         )
         .add_system(

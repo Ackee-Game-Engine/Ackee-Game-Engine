@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity};
-use ackee_water::{Buoyancy, WaterField};
+use ackee_water::{Buoyancy, WaterBody, WaterField};
 
 use crate::Physics;
 
@@ -22,6 +22,16 @@ pub struct WaterQuery {
     /// The water's velocity at the surface.
     pub flow: Vec3,
 }
+
+/// A body of water placed at its entity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterBodyComponent {
+    /// The `*.water.ron`, relative to the asset root; empty for water made by gameplay.
+    pub asset: String,
+    pub body: WaterBody,
+}
+
+impl Component for WaterBodyComponent {}
 
 /// A dynamic body that floats.
 #[derive(Debug, Clone, PartialEq)]

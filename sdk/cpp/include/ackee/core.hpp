@@ -7357,6 +7357,78 @@ protected:
         return has_tunnels() && api().terrain_set_xray(context().host, amount);
     }
 
+    // ----- ABI 1.61: water poured, raised, drained and changed (ADR 0161) ---------------------
+    //
+    // The Rust SDK's calls, answer for answer; nothing on a host older than 1.61.
+
+    [[nodiscard]] bool has_water_bodies() const { return api().abi_minor >= ACKEE_WATER_BODIES_MINOR; }
+    /// Pours water onto a terrain at `point`, rising at `rate` metres a second (at once when 0) until
+    /// it stands at the world height `level`, no higher than where it would run off into the sea. It
+    /// finds its own outline and follows the ground when that changes. In water already poured, it
+    /// sends that body to `level` and answers it. None where there is nothing to fill.
+    std::optional<Entity> water_fill(Vec3 point, float level, float rate) {
+        if (!has_water_bodies()) {
+            return std::nullopt;
+        }
+        const Entity body{api().water_fill(context().host, AckeeVec3{point.x, point.y, point.z}, level, rate)};
+        return body == Entity{} ? std::nullopt : std::optional{body};
+    }
+    /// Sends a body to another level; false for a river and an entity that is no water.
+    bool water_set_level(Entity body, float level, float rate) {
+        return has_water_bodies() && api().water_set_level(context().host, body.raw(), level, rate);
+    }
+    /// The level a body stands at now, without waves.
+    [[nodiscard]] std::optional<float> water_level_of(Entity body) const {
+        float out = 0.0f;
+        if (has_water_bodies() && api().water_level_of(context().host, body.raw(), &out)) {
+            return out;
+        }
+        return std::nullopt;
+    }
+    /// Changes what a body looks like: its colour, and the metres of it through which almost
+    /// nothing is seen.
+    bool water_set_look(Entity body, Color color, float clarity) {
+        return has_water_bodies() &&
+               api().water_set_look(context().host, body.raw(), AckeeColor{color.r, color.g, color.b, color.a},
+                                    clarity);
+    }
+    /// Shows water pouring into a body, `width` metres wide from `point` along `direction` at
+    /// `strength` metres a second. It adds no water. Up to 16 to a body.
+    bool water_add_inflow(Entity body, Vec3 point, Vec3 direction, float strength, float width) {
+        return has_water_bodies() &&
+               api().water_add_inflow(context().host, body.raw(), AckeeVec3{point.x, point.y, point.z},
+                                      AckeeVec3{direction.x, direction.y, direction.z}, strength, width);
+    }
+    /// Stops all that pours into a body. True when something did.
+    bool water_clear_inflows(Entity body) {
+        return has_water_bodies() && api().water_clear_inflows(context().host, body.raw());
+    }
+    /// Drains a body at `rate` metres a second and despawns it when it is dry, at once when 0.
+    bool water_remove(Entity body, float rate) {
+        return has_water_bodies() && api().water_remove(context().host, body.raw(), rate);
+    }
+    /// The body whose water is over a point.
+    [[nodiscard]] std::optional<Entity> water_body_at(float x, float z) const {
+        if (!has_water_bodies()) {
+            return std::nullopt;
+        }
+        const Entity body{api().water_body_at(context().host, x, z)};
+        return body == Entity{} ? std::nullopt : std::optional{body};
+    }
+    /// Keeps every ocean there is off a strip of ground `width` metres wide along `points`, or with
+    /// `on` false lets it back.
+    bool water_keep_out(std::span<const Vec3> points, float width, bool on) {
+        if (!has_water_bodies()) {
+            return false;
+        }
+        std::vector<AckeeVec3> raw;
+        raw.reserve(points.size());
+        for (const Vec3& p : points) {
+            raw.push_back(AckeeVec3{p.x, p.y, p.z});
+        }
+        return api().water_keep_out(context().host, raw.data(), count(raw), width, on);
+    }
+
     [[nodiscard]] bool has_rules() const { return api().abi_minor >= ACKEE_RULES_MINOR; }
     /// What the rule `name` (`"physics"`, `"water"`, `"my_game.steer"`) is doing.
     [[nodiscard]] RuleState rule_state(std::string_view name) const {

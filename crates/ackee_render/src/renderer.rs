@@ -14842,8 +14842,8 @@ impl Renderer {
         {
             trails.push(&renderer.trail, &renderer.desc, renderer.texture, [1.0; 4]);
         }
-        // Water (Phase 52c): every body, where its entity stands.
-        let water: Vec<crate::water::WaterDraw> = world
+        // Water (Phase 52c): every body, where its entity stands, and what pours into it.
+        let mut water: Vec<crate::water::WaterDraw> = world
             .query_ref::<(
                 Entity,
                 &crate::water::WaterSurface,
@@ -14851,14 +14851,15 @@ impl Renderer {
                 Option<&GlobalTransform>,
             )>()
             .filter(|(e, _, _, _)| !self.assets.hidden.contains(e))
-            .map(|(_, surface, local, global)| crate::water::WaterDraw {
-                surface: surface.clone(),
-                origin: global
+            .flat_map(|(_, surface, local, global)| {
+                let origin = global
                     .map(|g| g.0.translation)
                     .or(local.map(|t| t.translation))
-                    .unwrap_or(Vec3::ZERO),
+                    .unwrap_or(Vec3::ZERO);
+                crate::water::draws_of(surface, origin)
             })
             .collect();
+        crate::water::sort_draws(&mut water);
         let water_movers = world
             .resource::<crate::water::WaterMovers>()
             .map(|movers| movers.0.clone())

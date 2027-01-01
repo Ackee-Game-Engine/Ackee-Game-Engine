@@ -301,6 +301,11 @@ impl Physics {
         entities
     }
 
+    /// Whether an entity is a terrain with tile colliders.
+    pub(crate) fn is_terrain(&self, entity: Entity) -> bool {
+        self.terrain_tiles.keys().any(|(e, _)| *e == entity)
+    }
+
     /// Regroups terrain tiles after the collision layers change.
     pub(crate) fn regroup_terrain_tiles(&mut self) {
         let tiles: Vec<(Entity, ColliderHandle, String)> = self

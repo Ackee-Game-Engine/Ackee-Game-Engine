@@ -191,6 +191,12 @@ these can be query terms too, read or written, with the same name in both SDKs:
 | `InWater` (ABI 1.61) | `body`, `depth`, `submerged` | none |
 | `Road` (ABI 1.62) | `length`, `width`, `raised`, `grade` | none |
 | `RoadJunction` (ABI 1.62) | `reach`, `roads` | none |
+| `Drivetrain` (ABI 1.66) | `gearbox`, `gear`, `next_gear`, `shifting`, `rpm`, `throttle`, `clutch`, `torque` | `gearbox` |
+| `VehicleAids` (ABI 1.66) | `traction`, `antilock`, `stability`, `traction_slip`, `brake_slip` | all |
+| `VehicleDamage` (ABI 1.66) | `suspension`, `aero`, `engine`, `gearbox` | all |
+| `DrivingLine` (ABI 1.66) | `length`, `seconds`, `slowest`, `places`, `closed` | |
+| `DriverAgent` (ABI 1.66) | `line`, `skill`, `aggression`, `mistakes`, `pace`, `seed`, `distance`, `offset`, `rounds` | all but the last three |
+| `DeformableMesh` (ABI 1.66) | `harmless`, `give`, `radius`, `deepest`, `damage`, `dents`, `parts_off` | the first four |
 | `RoadNetwork` (ABI 1.65) | `reach`, `length`, `roads`, `junctions`, `lanes`, `built` | `reach` |
 | `Gate` (ABI 1.64) | `half_extents`, `group`, `order`, `flags`, `layers`, `passes`, `last` | all but `passes` and `last` |
 | `TrafficDriver` (ABI 1.63) | `lane`, `distance`, `speed`, `side`, `goal_lane`, `goal_distance`, `state`, `kinds`, `length`, `pace`, `acceleration`, `braking`, `headway`, `gap` | all but `state` |

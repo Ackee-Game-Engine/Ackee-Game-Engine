@@ -64,6 +64,11 @@ mod agents;
 mod animators;
 mod audio;
 mod building;
+mod vehicle_dynamics;
+pub use vehicle_dynamics::{
+    DeformPart, DeformableProfile, DriverStyle, LinePace, LinePlace, RoutePoint, TyreCondition,
+    VehicleControls, VehicleTyre,
+};
 mod road_networks;
 pub use road_networks::{NetworkNode, NetworkRoad};
 mod characters;
@@ -172,6 +177,9 @@ pub use engine_data::{
     RoadJunction, RoadNetwork, ScheduledRoute, SpotLight, TrafficDriver, Tunnel, Velocity,
     WaterBody,
 };
+pub use engine_data::{
+    DeformableMesh, DriverAgent, Drivetrain, DrivingLine, VehicleAids, VehicleDamage,
+};
 pub use far_field::GridCell;
 pub use functions::{OwnedValue, RuleFunction};
 pub use fx_channels::ChannelStats;
@@ -223,7 +231,8 @@ pub use traffic::{
 };
 pub use transform::Transform;
 pub use triggers::{
-    ContactForceEvent, EventData, Events, GatePass, NetEvent, PhysicsEvent, SystemEvent, WaterEvent,
+    ContactForceEvent, DeformDent, DeformPartOff, EventData, Events, GatePass, NetEvent,
+    PhysicsEvent, SystemEvent, VehicleDamaged, WaterEvent,
 };
 pub use two_d::{Move2d, Skeleton2dEvent, Skeleton2dEventKind};
 pub use ui::AccessRole;
@@ -268,6 +277,14 @@ pub mod prelude {
         WaterEvent,
     };
     pub use crate::{ContentInfo, Publishing, Visibility};
+    pub use crate::{
+        DeformDent, DeformPartOff, DeformableMesh, DriverAgent, Drivetrain, DrivingLine,
+        VehicleAids, VehicleDamage, VehicleDamaged,
+    };
+    pub use crate::{
+        DeformPart, DeformableProfile, DriverStyle, LinePace, LinePlace, RoutePoint, TyreCondition,
+        VehicleControls, VehicleTyre,
+    };
     pub use crate::{
         DriverProfile, LaneId, LanePlace, LaneProfile, LaneState, RoadLanes, Route, Timetable,
     };

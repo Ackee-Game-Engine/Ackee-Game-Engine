@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 65;
+pub const ACKEE_API_VERSION_MINOR: u32 = 66;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -546,6 +546,20 @@ pub const ACKEE_TRAFFIC_LOST: u32 = 1 << 2;
 pub const ACKEE_TRAFFIC_PHYSICAL: u32 = 1 << 3;
 /// [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
 pub const ACKEE_TRAFFIC_PULLS_OVER: u32 = 1 << 4;
+/// The first minor version with vehicle dynamics, driving lines, drivers and dents (ABI 1.66, ADR
+/// 0167): [`AckeeApi::vehicle_set_controls`] to [`AckeeApi::deform_part_off`].
+pub const ACKEE_DYNAMICS_MINOR: u32 = 66;
+/// [`AckeeVehicleControls::gear`]: whichever the gearbox chooses.
+pub const ACKEE_GEAR_ANY: i32 = i32::MIN;
+/// The wheel of [`AckeeApi::vehicle_set_tyre`] and [`AckeeApi::vehicle_tyre_set_condition`] that is
+/// every wheel.
+pub const ACKEE_ALL_WHEELS: u32 = u32::MAX;
+/// [`AckeeDrivetrainData::gearbox`]: it changes gear for itself.
+pub const ACKEE_GEARBOX_AUTOMATIC: u32 = 0;
+/// [`AckeeDrivetrainData::gearbox`]: gears are asked for, and the clutch works itself.
+pub const ACKEE_GEARBOX_SEQUENTIAL: u32 = 1;
+/// [`AckeeDrivetrainData::gearbox`]: gears are asked for with the clutch down.
+pub const ACKEE_GEARBOX_MANUAL: u32 = 2;
 /// The first minor version with networks of roads (ABI 1.65, ADR 0166):
 /// [`AckeeApi::road_network_load`] to [`AckeeApi::road_network_lanes`].
 pub const ACKEE_ROAD_NETWORKS_MINOR: u32 = 65;
@@ -6918,6 +6932,411 @@ pub struct AckeeApi {
         out: *mut u32,
         capacity: u32,
     ) -> u32,
+
+    // ----- ABI 1.66: vehicle dynamics, driving lines, drivers and dents (ADR 0167). -------------
+    //
+    // `ACKEE_DYNAMICS_MINOR`.
+    /// Sets what a vehicle with `dynamics` is asked to do from the next physics step, clutch and gears
+    /// too (ABI 1.66); it takes the place of [`AckeeApi::vehicle_set_input`]. Whether it is a vehicle.
+    pub vehicle_set_controls: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        controls: *const AckeeVehicleControls,
+    ) -> bool,
+    /// Sets how many steps a vehicle with `dynamics` is solved in to each step of the physics (ABI 1.66):
+    /// 1 to as many as make 1000 a second. Whether it is such a vehicle.
+    pub vehicle_set_substeps:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, substeps: u32) -> bool,
+    /// Puts a new tyre from a `*.tyre.ron` on a wheel, or on all of them at `ACKEE_ALL_WHEELS`
+    /// (ABI 1.66); an ordinary one for an empty name. False, with the reason in the log, where the file
+    /// cannot be used.
+    pub vehicle_set_tyre: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        wheel: u32,
+        file: *const c_char,
+        file_length: usize,
+    ) -> bool,
+    /// A wheel's tyre and brake as the last physics step left them (ABI 1.66).
+    pub vehicle_tyre: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        wheel: u32,
+        out: *mut AckeeVehicleTyre,
+    ) -> bool,
+    /// Sets how warm, how worn and how hard blown up a wheel's tyre is, or all of them at
+    /// `ACKEE_ALL_WHEELS`, from the next physics step (ABI 1.66).
+    pub vehicle_tyre_set_condition: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        wheel: u32,
+        condition: *const AckeeTyreCondition,
+    ) -> bool,
+    /// The newton-metres that turn the steering wheel to the right (ABI 1.66), which a game gives to
+    /// whatever its player steers with. 0 for what is no vehicle with `dynamics`.
+    pub vehicle_steering_force: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> f32,
+    /// Sets the angle of a wing or flap of a vehicle with `dynamics`, in degrees and within its limits
+    /// (ABI 1.66). Whether there is one with that number.
+    pub vehicle_set_aero_surface: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        surface: u32,
+        degrees: f32,
+    ) -> bool,
+    /// Finds the quickest way along a route and gives it to an entity (ABI 1.66), which has the query
+    /// term `DrivingLine` from then on. `points` are the middle of the route, the last joined to the
+    /// first where `closed`. Whether they make one: two points or more, a little apart.
+    pub driving_line_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        points: *const AckeeRoutePoint,
+        count: u32,
+        closed: bool,
+        pace: *const AckeeLinePace,
+    ) -> bool,
+    /// The place so many metres along an entity's driving line, round and round a closed one (ABI 1.66).
+    pub driving_line_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        distance: f32,
+        out: *mut AckeeLinePlace,
+    ) -> bool,
+    /// How far along an entity's driving line a point is, and how far to its right (ABI 1.66). `near`
+    /// is where it was last, so that a line that crosses itself is not mistaken; below 0 for the whole
+    /// line.
+    pub driving_line_nearest: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        position: AckeeVec3,
+        near: f32,
+        out: *mut AckeeLineNearest,
+    ) -> bool,
+    /// Has somebody drive a vehicle along the driving line of `line` from the next physics step
+    /// (ABI 1.66). The vehicle has the query term `DriverAgent` while they do. Whether both are there.
+    pub driver_agent_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        line: AckeeEntity,
+        style: *const AckeeDriverStyle,
+    ) -> bool,
+    /// Takes the driver of a vehicle away, and lets go of the pedals (ABI 1.66). Whether it had one.
+    pub driver_agent_remove: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// Lets an entity be dented by what it hits (ABI 1.66); it has the query term `DeformableMesh` from
+    /// then on. Its collider keeps its shape.
+    pub deformable_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        desc: *const AckeeDeformableDesc,
+    ) -> bool,
+    /// Makes an entity below a deformable one a part that dents with it and comes off, or breaks
+    /// (ABI 1.66). Whether it is below one that is.
+    pub deformable_add_part: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        part: AckeeEntity,
+        desc: *const AckeeDeformPartDesc,
+    ) -> bool,
+    /// Dents a deformable entity at a place in the world, `push` metres its way, within `radius`
+    /// (ABI 1.66).
+    pub deform_dent: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        position: AckeeVec3,
+        push: AckeeVec3,
+        radius: f32,
+    ) -> bool,
+    /// Takes the dents out of a deformable entity and puts back the parts that are still in the world
+    /// (ABI 1.66). Whether it is one.
+    pub deform_repair: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// Takes a part off at once, as an impact would (ABI 1.66). Whether it was one that was on.
+    pub deform_part_off: unsafe extern "C" fn(host: *mut c_void, part: AckeeEntity) -> bool,
+}
+
+/// What a vehicle is asked to do ([`AckeeApi::vehicle_set_controls`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVehicleControls {
+    /// -1 to 1. Below 0 it brakes, and then drives backwards, where no gear is asked for.
+    pub throttle: f32,
+    /// 0 to 1.
+    pub brake: f32,
+    /// -1 (left) to 1 (right).
+    pub steer: f32,
+    pub handbrake: f32,
+    /// How far down the clutch is, 0 to 1. Only a manual gearbox needs it.
+    pub clutch: f32,
+    /// -1 is reverse, 0 neutral; `ACKEE_GEAR_ANY` leaves it to the gearbox.
+    pub gear: i32,
+}
+
+/// A wheel's tyre and brake ([`AckeeApi::vehicle_tyre`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVehicleTyre {
+    /// Degrees Celsius of its tread, its body and its brake.
+    pub tread: f32,
+    pub body: f32,
+    pub brake: f32,
+    /// Kilopascals now, and when cold.
+    pub pressure: f32,
+    pub cold_pressure: f32,
+    /// From 0, new, to 1.
+    pub wear: f32,
+    /// The share of its grip it has, with the ground it is on.
+    pub grip: f32,
+    /// Newtons on it, and that the ground pushes it with forwards and to its right.
+    pub load: f32,
+    pub along: f32,
+    pub across: f32,
+    /// How much faster than the ground it turns, as a share, and the radians it slides to the right.
+    pub slip: f32,
+    pub slip_angle: f32,
+    /// How far along its curve it is: it holds the most at about 2, and slides past that.
+    pub slide: f32,
+    /// Radians a second.
+    pub spin: f32,
+    /// How badly the wheel is bent, 0 to 1.
+    pub harm: f32,
+}
+
+/// How a tyre is ([`AckeeApi::vehicle_tyre_set_condition`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTyreCondition {
+    /// Kilopascals when cold.
+    pub pressure: f32,
+    /// Degrees Celsius.
+    pub tread: f32,
+    pub body: f32,
+    /// 0 to 1.
+    pub wear: f32,
+}
+
+/// A vehicle's drive as a query's column holds it: the term `Drivetrain` (ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDrivetrainData {
+    /// `ACKEE_GEARBOX_*`. A system's to write; the rest is the engine's.
+    pub gearbox: u32,
+    pub gear: i32,
+    /// The gear it is going into, and the seconds until it is there.
+    pub next_gear: i32,
+    pub shifting: f32,
+    /// Revolutions a minute.
+    pub rpm: f32,
+    /// 0 to 1: what the engine has of the throttle, and how much of it the clutch holds.
+    pub throttle: f32,
+    pub clutch: f32,
+    /// Newton-metres through the clutch.
+    pub torque: f32,
+}
+
+/// What helps whoever drives, as a query's column holds it: the term `VehicleAids` (ABI 1.66). All of
+/// it is a system's to write.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVehicleAidsData {
+    /// Shares, 0 without it.
+    pub traction: f32,
+    pub antilock: f32,
+    pub stability: f32,
+    /// How much faster or slower than the ground a wheel may turn, as a share.
+    pub traction_slip: f32,
+    pub brake_slip: f32,
+}
+
+/// How badly a vehicle is harmed, each 0 to 1, as a query's column holds it: the term `VehicleDamage`
+/// (ABI 1.66). A system may write it: 0 is a repair.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVehicleDamageData {
+    /// The worst of its wheels; written, all of them are as bad.
+    pub suspension: f32,
+    pub aero: f32,
+    pub engine: f32,
+    pub gearbox: f32,
+}
+
+/// The data of `vehicle.Damaged`, raised on the vehicle (ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVehicleDamaged {
+    /// Where it was hit, in the world.
+    pub point: AckeeVec3,
+    /// How much that changed its speed by, metres a second, and how bad it was, 0 to 1.
+    pub change: f32,
+    pub harm: f32,
+}
+
+/// A place on the middle of a route ([`AckeeApi::driving_line_set`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeRoutePoint {
+    pub position: AckeeVec3,
+    /// Metres to its edges.
+    pub left: f32,
+    pub right: f32,
+    /// Radians its right side is turned up.
+    pub bank: f32,
+}
+
+/// What is to drive a line ([`AckeeApi::driving_line_set`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeLinePace {
+    /// The share of its weight a vehicle holds across, and how much more for each square metre a
+    /// second squared of speed.
+    pub grip: f32,
+    pub grip_by_speed: f32,
+    /// Metres a second squared it speeds up by from rest, and brakes by.
+    pub accelerate: f32,
+    pub brake: f32,
+    /// Metres a second at most.
+    pub top: f32,
+    /// Metres it keeps from the edges: half its width and a little.
+    pub margin: f32,
+}
+
+/// A place on a driving line ([`AckeeApi::driving_line_at`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeLinePlace {
+    pub position: AckeeVec3,
+    /// The way it goes.
+    pub heading: AckeeVec3,
+    /// Metres along the line.
+    pub distance: f32,
+    /// One over the radius it bends with, below 0 to the left.
+    pub bend: f32,
+    /// Metres a second, and metres a second squared it speeds up by there; below 0 it brakes.
+    pub speed: f32,
+    pub gains: f32,
+    /// Metres to the route's edges.
+    pub left: f32,
+    pub right: f32,
+}
+
+/// Where a point is by a driving line ([`AckeeApi::driving_line_nearest`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeLineNearest {
+    /// Metres along it, and to its right.
+    pub distance: f32,
+    pub offset: f32,
+}
+
+/// A driving line as a query's column holds it: the term `DrivingLine` (ABI 1.66). All of it is the
+/// engine's.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDrivingLineData {
+    /// Metres, and the seconds it takes at the line's speeds.
+    pub length: f32,
+    pub seconds: f32,
+    /// Metres a second in its slowest place.
+    pub slowest: f32,
+    pub places: u32,
+    /// 1 where its end is its beginning.
+    pub closed: u32,
+}
+
+/// How somebody drives ([`AckeeApi::driver_agent_set`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDriverStyle {
+    /// 1 drives as fast as the line says, 0 a fifth slower and less near it.
+    pub skill: f32,
+    /// How close behind and beside others they go, 0 to 1.
+    pub aggression: f32,
+    /// How often and how badly they go wrong, 0 to 1.
+    pub mistakes: f32,
+    /// Times the line's speeds.
+    pub pace: f32,
+    /// What makes their mistakes theirs.
+    pub seed: u32,
+}
+
+/// Somebody driving, as a query's column holds it: the term `DriverAgent` (ABI 1.66). Where they have
+/// come to is the engine's; the rest is a system's to write.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDriverAgentData {
+    /// The entity with the line.
+    pub line: AckeeEntity,
+    /// As [`AckeeDriverStyle`] has them.
+    pub skill: f32,
+    pub aggression: f32,
+    pub mistakes: f32,
+    pub pace: f32,
+    pub seed: u32,
+    /// Metres along the line and to its right, and the rounds made of a closed one.
+    pub distance: f32,
+    pub offset: f32,
+    pub rounds: u32,
+}
+
+/// How an entity dents ([`AckeeApi::deformable_set`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDeformableDesc {
+    /// The change of speed an impact does nothing below, metres a second.
+    pub harmless: f32,
+    /// Metres it gives for each metre a second past that.
+    pub give: f32,
+    /// How far about an impact it is dented, and how deep at most, metres.
+    pub radius: f32,
+    pub deepest: f32,
+}
+
+/// A part of a deformable entity ([`AckeeApi::deformable_add_part`], ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDeformPartDesc {
+    /// The changes of speed past the harmless one, added up, that it takes near it; any number at 0.
+    pub holds: f32,
+    /// 1 for one that breaks and is seen no more; else it comes off as a body.
+    pub glass: u32,
+    /// Half the size of that body, and its mass in kilograms. A part with a collider keeps that.
+    pub half_extents: AckeeVec3,
+    pub mass: f32,
+}
+
+/// A deformable entity as a query's column holds it: the term `DeformableMesh` (ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDeformableData {
+    /// As [`AckeeDeformableDesc`] has them. A system's to write; the rest is the engine's.
+    pub harmless: f32,
+    pub give: f32,
+    pub radius: f32,
+    pub deepest: f32,
+    /// The depth of its deepest dent as a share of `deepest`.
+    pub damage: f32,
+    pub dents: u32,
+    /// The parts that came off or broke.
+    pub parts_off: u32,
+}
+
+/// The data of `deform.Dent`, raised on what was dented (ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDeformDent {
+    /// Where, in the world.
+    pub point: AckeeVec3,
+    /// How much it changed the speed by, metres a second, and how deep the dent is, metres.
+    pub change: f32,
+    pub depth: f32,
+    /// What it hit.
+    pub other: AckeeEntity,
+}
+
+/// The data of `deform.PartOff`, raised on the entity the part was on (ABI 1.66).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeDeformPartOff {
+    pub part: AckeeEntity,
+    /// 1 where it broke, 0 where it came off.
+    pub broken: u32,
 }
 
 /// A network of roads as a query's column holds it: the term `RoadNetwork` (ABI 1.65).
@@ -8987,7 +9406,30 @@ const _: () = {
     // ABI 1.65 (ADR 0166): five calls, from `road_network_load` to `road_network_lanes`.
     assert!(std::mem::offset_of!(AckeeApi, road_network_load) == ACKEE_API_1_64_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, road_network_lanes) == ACKEE_API_1_64_SIZE + 4 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_64_SIZE + 5 * 8);
+    assert!(ACKEE_API_1_65_SIZE == ACKEE_API_1_64_SIZE + 5 * 8);
+    // ABI 1.66 (ADR 0167): seventeen calls, from `vehicle_set_controls` to `deform_part_off`.
+    assert!(std::mem::offset_of!(AckeeApi, vehicle_set_controls) == ACKEE_API_1_65_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, deform_part_off) == ACKEE_API_1_65_SIZE + 16 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_65_SIZE + 17 * 8);
+    assert!(size_of::<AckeeVehicleControls>() == 24);
+    assert!(size_of::<AckeeVehicleTyre>() == 60);
+    assert!(size_of::<AckeeTyreCondition>() == 16);
+    assert!(size_of::<AckeeDrivetrainData>() == 32);
+    assert!(size_of::<AckeeVehicleAidsData>() == 20);
+    assert!(size_of::<AckeeVehicleDamageData>() == 16);
+    assert!(size_of::<AckeeVehicleDamaged>() == 20);
+    assert!(size_of::<AckeeRoutePoint>() == 24);
+    assert!(size_of::<AckeeLinePace>() == 24);
+    assert!(size_of::<AckeeLinePlace>() == 48);
+    assert!(size_of::<AckeeLineNearest>() == 8);
+    assert!(size_of::<AckeeDrivingLineData>() == 20);
+    assert!(size_of::<AckeeDriverStyle>() == 20);
+    assert!(size_of::<AckeeDriverAgentData>() == 40);
+    assert!(size_of::<AckeeDeformableDesc>() == 16);
+    assert!(size_of::<AckeeDeformPartDesc>() == 24);
+    assert!(size_of::<AckeeDeformableData>() == 28);
+    assert!(size_of::<AckeeDeformDent>() == 28);
+    assert!(size_of::<AckeeDeformPartOff>() == 12);
     assert!(size_of::<AckeeRoadNetworkData>() == 24);
     assert!(size_of::<AckeeNetworkRoad>() == 32);
     assert!(size_of::<AckeeNetworkNode>() == 32);
@@ -9305,6 +9747,8 @@ pub const ACKEE_API_1_61_SIZE: usize = 5024;
 /// The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_62_SIZE: usize = 5104;
+/// The size of [`AckeeApi`] in ABI 1.65.
+pub const ACKEE_API_1_65_SIZE: usize = 5456;
 /// The size of [`AckeeApi`] in ABI 1.64.
 pub const ACKEE_API_1_64_SIZE: usize = 5416;
 /// The size of [`AckeeApi`] in ABI 1.63.

@@ -1438,6 +1438,140 @@ struct RoadProfile {
     }
 };
 
+/// What a vehicle is asked to do (ABI 1.66, `Component::vehicle_set_controls`).
+struct VehicleControls {
+    /// -1 to 1. Below 0 it brakes, and then drives backwards, where no gear is asked for.
+    float throttle = 0.0f;
+    /// 0 to 1.
+    float brake = 0.0f;
+    /// -1 (left) to 1 (right).
+    float steer = 0.0f;
+    float handbrake = 0.0f;
+    /// How far down the clutch is, 0 to 1. Only a manual gearbox needs it.
+    float clutch = 0.0f;
+    /// -1 is reverse, 0 neutral; none leaves it to the gearbox.
+    std::optional<std::int32_t> gear;
+};
+
+/// A wheel's tyre and brake (ABI 1.66, `Component::vehicle_tyre`).
+struct VehicleTyre {
+    /// Degrees Celsius of its tread, its body and its brake.
+    float tread = 0.0f;
+    float body = 0.0f;
+    float brake = 0.0f;
+    /// Kilopascals now, and when cold.
+    float pressure = 0.0f;
+    float cold_pressure = 0.0f;
+    /// From 0, new, to 1.
+    float wear = 0.0f;
+    /// The share of its grip it has, with the ground it is on.
+    float grip = 0.0f;
+    /// Newtons on it, and that the ground pushes it with forwards and to its right.
+    float load = 0.0f;
+    float along = 0.0f;
+    float across = 0.0f;
+    /// How much faster than the ground it turns, as a share, and the radians it slides to the
+    /// right.
+    float slip = 0.0f;
+    float slip_angle = 0.0f;
+    /// How far along its curve it is: it holds the most at about 2, and slides past that.
+    float slide = 0.0f;
+    /// Radians a second.
+    float spin = 0.0f;
+    /// How badly the wheel is bent, 0 to 1.
+    float harm = 0.0f;
+};
+
+/// How a tyre is (ABI 1.66, `Component::vehicle_tyre_set_condition`).
+struct TyreCondition {
+    /// Kilopascals when cold.
+    float pressure = 230.0f;
+    /// Degrees Celsius.
+    float tread = 20.0f;
+    float body = 20.0f;
+    /// 0 to 1.
+    float wear = 0.0f;
+};
+
+/// A place on the middle of a route (ABI 1.66, `Component::driving_line_set`).
+struct RoutePoint {
+    Vec3 position{};
+    /// Metres to its edges.
+    float left = 4.0f;
+    float right = 4.0f;
+    /// Radians its right side is turned up.
+    float bank = 0.0f;
+};
+
+/// What is to drive a line (ABI 1.66, `Component::driving_line_set`).
+struct LinePace {
+    /// The share of its weight a vehicle holds across, and how much more for each square metre a
+    /// second squared of speed.
+    float grip = 1.0f;
+    float grip_by_speed = 0.0f;
+    /// Metres a second squared it speeds up by from rest, and brakes by.
+    float accelerate = 6.0f;
+    float brake = 9.0f;
+    /// Metres a second at most.
+    float top = 70.0f;
+    /// Metres it keeps from the edges: half its width and a little.
+    float margin = 1.2f;
+};
+
+/// A place on a driving line (ABI 1.66, `Component::driving_line_at`).
+struct LinePlace {
+    Vec3 position{};
+    /// The way it goes.
+    Vec3 heading{};
+    /// Metres along the line.
+    float distance = 0.0f;
+    /// One over the radius it bends with, below 0 to the left.
+    float bend = 0.0f;
+    /// Metres a second, and metres a second squared it speeds up by there; below 0 it brakes.
+    float speed = 0.0f;
+    float gains = 0.0f;
+    /// Metres to the route's edges.
+    float left = 0.0f;
+    float right = 0.0f;
+};
+
+/// How somebody drives (ABI 1.66, `Component::driver_agent_set`).
+struct DriverStyle {
+    /// 1 drives as fast as the line says, 0 a fifth slower and less near it.
+    float skill = 0.8f;
+    /// How close behind and beside others they go, 0 to 1.
+    float aggression = 0.5f;
+    /// How often and how badly they go wrong, 0 to 1.
+    float mistakes = 0.0f;
+    /// Times the line's speeds.
+    float pace = 1.0f;
+    /// What makes their mistakes theirs.
+    std::uint32_t seed = 1;
+};
+
+/// How an entity dents (ABI 1.66, `Component::deformable_set`).
+struct DeformableProfile {
+    /// The change of speed an impact does nothing below, metres a second.
+    float harmless = 1.5f;
+    /// Metres it gives for each metre a second past that.
+    float give = 0.03f;
+    /// How far about an impact it is dented, and how deep at most, metres.
+    float radius = 0.7f;
+    float deepest = 0.35f;
+};
+
+/// A part of an entity that dents (ABI 1.66, `Component::deformable_add_part`).
+struct DeformPart {
+    /// The changes of speed past the harmless one, added up, that it takes near it; any number at
+    /// 0.
+    float holds = 10.0f;
+    /// It breaks and is seen no more, where another comes off as a body.
+    bool glass = false;
+    /// Half the size of that body, and its mass in kilograms. A part with a collider keeps that.
+    Vec3 half_extents{0.3f, 0.1f, 0.3f};
+    float mass = 15.0f;
+};
+
 /// A road of a network (ABI 1.65, `Component::road_network_roads`).
 struct NetworkRoad {
     /// Its id in the file, and its nodes'.
@@ -8030,6 +8164,123 @@ protected:
             return std::nullopt;
         }
         return std::pair{Vec3{min.x, min.y, min.z}, Vec3{max.x, max.y, max.z}};
+    }
+
+    // ----- ABI 1.66: vehicle dynamics, driving lines, drivers and dents (ADR 0167) --------------
+    //
+    // The Rust SDK's calls, answer for answer; nothing on a host older than 1.66.
+
+    [[nodiscard]] bool has_vehicle_dynamics() const { return api().abi_minor >= ACKEE_DYNAMICS_MINOR; }
+    /// Sets what a vehicle is asked to do from the next physics step, clutch and gears too; it
+    /// takes the place of `set_vehicle_input`. Whether it is a vehicle.
+    bool vehicle_set_controls(Entity vehicle, const VehicleControls& controls) {
+        const AckeeVehicleControls raw{controls.throttle, controls.brake, controls.steer,
+                                       controls.handbrake, controls.clutch,
+                                       controls.gear.value_or(ACKEE_GEAR_ANY)};
+        return has_vehicle_dynamics() && api().vehicle_set_controls(context().host, vehicle.raw(), &raw);
+    }
+    /// Sets how many steps a vehicle with `dynamics` is solved in to each step of the physics: 1 to
+    /// as many as make 1000 a second. Whether it is such a vehicle.
+    bool vehicle_set_substeps(Entity vehicle, std::uint32_t substeps) {
+        return has_vehicle_dynamics() && api().vehicle_set_substeps(context().host, vehicle.raw(), substeps);
+    }
+    /// Puts a new tyre from a `*.tyre.ron` on a wheel, or on all of them at `nullopt`; an ordinary
+    /// one for an empty name. False, with the reason in the log, where the file cannot be used.
+    bool vehicle_set_tyre(Entity vehicle, std::optional<std::uint32_t> wheel, std::string_view file) {
+        return has_vehicle_dynamics() && api().vehicle_set_tyre(context().host, vehicle.raw(), wheel.value_or(ACKEE_ALL_WHEELS), file.data(), file.size());
+    }
+    /// A wheel's tyre and brake as the last physics step left them.
+    [[nodiscard]] std::optional<VehicleTyre> vehicle_tyre(Entity vehicle, std::uint32_t wheel) const {
+        AckeeVehicleTyre out{};
+        if (!has_vehicle_dynamics() || !api().vehicle_tyre(context().host, vehicle.raw(), wheel, &out)) {
+            return std::nullopt;
+        }
+        return VehicleTyre{out.tread, out.body, out.brake, out.pressure, out.cold_pressure, out.wear,
+                           out.grip, out.load, out.along, out.across, out.slip, out.slip_angle, out.slide,
+                           out.spin, out.harm};
+    }
+    /// Sets how warm, how worn and how hard blown up a wheel's tyre is, or all of them at
+    /// `nullopt`.
+    bool vehicle_tyre_set_condition(Entity vehicle, std::optional<std::uint32_t> wheel, const TyreCondition& condition) {
+        const AckeeTyreCondition raw{condition.pressure, condition.tread, condition.body, condition.wear};
+        return has_vehicle_dynamics() && api().vehicle_tyre_set_condition(context().host, vehicle.raw(), wheel.value_or(ACKEE_ALL_WHEELS), &raw);
+    }
+    /// The newton-metres that turn the steering wheel to the right, for whatever a player steers
+    /// with. 0 for what is no vehicle with `dynamics`.
+    [[nodiscard]] float vehicle_steering_force(Entity vehicle) const {
+        return has_vehicle_dynamics() ? api().vehicle_steering_force(context().host, vehicle.raw()) : 0.0f;
+    }
+    /// Sets the angle of a wing or flap, by its number in the scene, in degrees and within its
+    /// limits. Whether there is one.
+    bool vehicle_set_aero_surface(Entity vehicle, std::uint32_t surface, float degrees) {
+        return has_vehicle_dynamics() && api().vehicle_set_aero_surface(context().host, vehicle.raw(), surface, degrees);
+    }
+    /// Finds the quickest way along a route and gives it to an entity, which has the query term
+    /// `DrivingLine` from then on. `points` are the middle of the route, the last joined to the
+    /// first where `closed`. Whether they make one: two points or more, a little apart.
+    bool driving_line_set(Entity entity, std::span<const RoutePoint> points, bool closed, const LinePace& pace = {}) {
+        std::vector<AckeeRoutePoint> raw;
+        raw.reserve(points.size());
+        for (const RoutePoint& p : points) {
+            raw.push_back(AckeeRoutePoint{abi_vec3(p.position), p.left, p.right, p.bank});
+        }
+        const AckeeLinePace how{pace.grip, pace.grip_by_speed, pace.accelerate, pace.brake, pace.top, pace.margin};
+        return has_vehicle_dynamics() && api().driving_line_set(context().host, entity.raw(), raw.data(), static_cast<std::uint32_t>(raw.size()), closed, &how);
+    }
+    /// The place so many metres along an entity's driving line, round and round a closed one.
+    [[nodiscard]] std::optional<LinePlace> driving_line_at(Entity line, float distance) const {
+        AckeeLinePlace out{};
+        if (!has_vehicle_dynamics() || !api().driving_line_at(context().host, line.raw(), distance, &out)) {
+            return std::nullopt;
+        }
+        return LinePlace{Vec3{out.position.x, out.position.y, out.position.z}, Vec3{out.heading.x,
+                         out.heading.y, out.heading.z}, out.distance, out.bend, out.speed, out.gains,
+                         out.left, out.right};
+    }
+    /// How far along an entity's driving line a point is, and how far to its right. `near` is where
+    /// it was last, so that a line that crosses itself is not mistaken.
+    [[nodiscard]] std::optional<std::pair<float, float>> driving_line_nearest(Entity line, Vec3 point, std::optional<float> near = std::nullopt) const {
+        AckeeLineNearest out{};
+        if (!has_vehicle_dynamics() || !api().driving_line_nearest(context().host, line.raw(), abi_vec3(point), near.value_or(-1.0f), &out)) {
+            return std::nullopt;
+        }
+        return std::pair{out.distance, out.offset};
+    }
+    /// Has somebody drive a vehicle along the driving line of `line` from the next physics step.
+    /// The vehicle has the query term `DriverAgent` while they do. Whether both are there.
+    bool driver_agent_set(Entity vehicle, Entity line, const DriverStyle& style = {}) {
+        const AckeeDriverStyle raw{style.skill, style.aggression, style.mistakes, style.pace, style.seed};
+        return has_vehicle_dynamics() && api().driver_agent_set(context().host, vehicle.raw(), line.raw(), &raw);
+    }
+    /// Takes the driver of a vehicle away, and lets go of the pedals. Whether it had one.
+    bool driver_agent_remove(Entity vehicle) {
+        return has_vehicle_dynamics() && api().driver_agent_remove(context().host, vehicle.raw());
+    }
+    /// Lets an entity be dented by what it hits; it has the query term `DeformableMesh` from then
+    /// on. Its collider keeps its shape.
+    bool deformable_set(Entity entity, const DeformableProfile& profile = {}) {
+        const AckeeDeformableDesc raw{profile.harmless, profile.give, profile.radius, profile.deepest};
+        return has_vehicle_dynamics() && api().deformable_set(context().host, entity.raw(), &raw);
+    }
+    /// Makes an entity below one that dents a part, which dents with it and comes off, or breaks.
+    /// Whether it is below one.
+    bool deformable_add_part(Entity entity, Entity part, const DeformPart& desc = {}) {
+        const AckeeDeformPartDesc raw{desc.holds, desc.glass ? 1u : 0u, abi_vec3(desc.half_extents),
+                                      desc.mass};
+        return has_vehicle_dynamics() && api().deformable_add_part(context().host, entity.raw(), part.raw(), &raw);
+    }
+    /// Dents an entity at a place in the world, `push` metres its way, within `radius`.
+    bool deform_dent(Entity entity, Vec3 at, Vec3 push, float radius) {
+        return has_vehicle_dynamics() && api().deform_dent(context().host, entity.raw(), abi_vec3(at), abi_vec3(push), radius);
+    }
+    /// Takes an entity's dents out and puts back the parts that are still in the world. Whether it
+    /// is one that dents.
+    bool deform_repair(Entity entity) {
+        return has_vehicle_dynamics() && api().deform_repair(context().host, entity.raw());
+    }
+    /// Takes a part off at once, as an impact would. Whether it was one that was on.
+    bool deform_part_off(Entity part) {
+        return has_vehicle_dynamics() && api().deform_part_off(context().host, part.raw());
     }
 
     // ----- ABI 1.65: networks of roads (ADR 0166) ----------------------------------------------

@@ -66,6 +66,140 @@ fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, _step: f32) {
 ground; `vehicle_wheel` gives each wheel's pose for drawing it, and its slip, load and whether
 it skids, for its sounds.
 
+## Dynamics
+
+ABI 1.66 ([ADR 0167](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0167-vehicle-dynamics.md)). With `dynamics` the same vehicle has tyres, brakes, a drive and wings that are given in physical units:
+
+```ron
+vehicle: Some((
+    dynamics: Some((
+        substeps: 16,
+        axles: [
+            (wheels: [0, 1], tyre: "road.tyre.ron", pressure: 220.0, spring: 32000.0, bar: 12000.0, camber: -1.5),
+            (wheels: [2, 3], tyre: "road.tyre.ron", drive_share: 1.0, differential: (kind: Limited)),
+        ],
+        drivetrain: (gearbox: Sequential, shift_time: 0.08),
+        brakes: (torque: 7000.0, bias: 0.6),
+        aero: (down_front: 0.4, down_rear: 0.6, surfaces: [(name: "wing", angle: 6.0, most: 15.0, down: 0.06, drag: 0.01)]),
+        aids: (traction: 1.0, antilock: 1.0),
+        damage: Some(()),
+    )),
+)),
+```
+
+Everything has a default, so `dynamics: Some(())` is a car that drives. How far its wheels are, how far they turn, its engine's `torque_curve` and its `gears` are still those above; `grip`, the springs, the brake forces and `roll_influence` are not used. The inspector explains each field.
+
+| Part | What it does |
+|---|---|
+| `axles` | Springs, dampers, bump stops, an anti-roll bar, ride height, camber, toe, tyres and a differential for a pair of wheels. `drive_share` says how much of the engine goes there, so any layout is possible |
+| `drivetrain` | The gearbox: `Automatic`, `Sequential` (gears are asked for) or `Manual` (and the clutch is the driver's). The engine has a speed of its own and keeps itself from stalling |
+| `brakes` | Torque, its `bias` to the front, and how they warm, cool and fade |
+| `aero` | Drag and downforce, and how ride height, pitch and yaw change them. Each of `surfaces` is a wing whose angle can be set |
+| `aids` | `traction`, `antilock` and `stability`, each a share from 0 (off) to 1 |
+| `damage` | Impacts and overuse harm its wheels, air, engine and gearbox. Without it nothing does |
+| `substeps` | How often it is solved in each step of the physics, up to 1000 times a second in all |
+
+A step takes 12 µs for a car at 8 substeps and 16 µs at 16 on an Apple M2, besides the casts.
+
+### Tyres
+
+A `*.tyre.ron` says what a tyre is:
+
+```ron
+// soft.tyre.ron
+(grip_along: 1.35, grip_across: 1.3, best_heat: 80.0, life: 20.0)
+```
+
+Its grip falls as more weight is on it, when it is colder or warmer than `best_heat`, when it is blown up too hard or too soft, and as it wears. Sliding warms and wears it. Driving, braking and turning share one grip. `ackee package` checks the file.
+
+### What it drives on
+
+A physics material may say what it is like to drive on:
+
+```ron
+// gravel.physmat.ron
+(friction: 0.6, surface: Some((grip: 0.6, wet_grip: 0.9, rolling: 2.0, roughness: 0.02, bump_length: 1.5)))
+```
+
+It counts for a collider with that `material`, and on terrain for the layers in `layer_materials`. What is wet is the [weather's](weather.md) to say.
+
+### Driving it
+
+`set_vehicle_input` works as before. `vehicle_set_controls` has the clutch, the gear and a handbrake by degrees too:
+
+```rust
+ctx.vehicle_set_controls(car, VehicleControls { throttle: 0.8, gear: Some(3), ..Default::default() });
+let pull = ctx.vehicle_steering_force(car); // newton-metres, for a steering wheel that pushes back
+if ctx.vehicle_tyre(car, 0).is_some_and(|tyre| tyre.wear > 0.8) {
+    ctx.vehicle_set_tyre(car, None, "hard.tyre.ron"); // all four
+}
+```
+
+```cpp
+vehicle_set_controls(car, {.throttle = 0.8f, .gear = 3});
+const float pull = vehicle_steering_force(car);
+if (const auto tyre = vehicle_tyre(car, 0); tyre && tyre->wear > 0.8f) {
+    vehicle_set_tyre(car, std::nullopt, "hard.tyre.ron");
+}
+```
+
+| Call | |
+|---|---|
+| `vehicle_tyre`, `vehicle_tyre_set_condition` | A wheel's heat, pressure, wear, forces and slip; and setting the first three |
+| `vehicle_set_tyre` | New tyres from a file |
+| `vehicle_set_aero_surface` | The angle of a wing |
+| `vehicle_set_substeps` | How finely it is solved |
+
+A vehicle that was just spawned from a prefab is one from the next step on; until then these answer `false`.
+
+Systems read and write the query terms [`Drivetrain`, `VehicleAids` and `VehicleDamage`](data-and-systems.md#the-engines-own-data): setting the harm to 0 is a repair. An impact that harms raises `vehicle.Damaged` on the vehicle. A save keeps how warm, worn and harmed it is.
+
+### Replacing a part of it
+
+Its step is three [rules](data-and-systems.md), which a game can switch off or replace:
+
+| Rule | Without it |
+|---|---|
+| `vehicle.input` | No automatic gears, clutch or aids: the vehicle has just the controls it is given |
+| `vehicle.solve` | Nothing holds vehicles up or moves them: a system of yours does |
+| `vehicle.wear` | Tyres and brakes stay as warm and as worn as they are, and impacts do no harm |
+
+## Driving lines and drivers
+
+A driving line is the quickest way along a route: where to be, how fast, and where to brake. Give an entity the middle of a route and how far its edges are:
+
+```ron
+(name: Some("Loop"), driving_line: Some((closed: true, grip: 0.9, points: [
+    (at: (60.0, 0.0, -22.0), left: 5.0, right: 5.0), (at: (60.0, 0.0, 22.0), left: 5.0, right: 5.0), // ...
+]))),
+(name: Some("Van"), vehicle: Some((dynamics: Some(()))), driver_agent: Some((line: "Loop", skill: 0.7))),
+```
+
+or `driving_line_set` and `driver_agent_set` while playing. `driving_line_at` answers the place, the speed and whether it speeds up or brakes so many metres along; `driving_line_nearest` says how far along somebody is and how far off the line. Places are absolute.
+
+A driver works the pedals of a vehicle along a line. They keep behind, pull out and pass others, and stop where there is no way round. `skill` is how near to the line's speeds they come, `aggression` how close they go to others, `mistakes` how often they get it wrong, and `seed` makes those theirs. The rule is `vehicle.drivers`, the query terms are `DrivingLine` and `DriverAgent`, and a vehicle without `dynamics` can be driven too. For traffic in a town, [lanes](gameplay-api.md) cost far less.
+
+## Dents
+
+Any entity can dent, a vehicle or not:
+
+```ron
+deformable: Some((
+    harmless: 1.5, give: 0.03, radius: 0.7, deepest: 0.35,
+    parts: [
+        (name: "Shell", holds: 0.0),                // dents with it and never comes off
+        (name: "Bumper", holds: 4.0, mass: 9.0),    // comes off as a body of its own
+        (name: "Screen", holds: 3.0, glass: true),  // breaks
+    ],
+)),
+```
+
+An impact that changes its speed by more than `harmless` metres a second pushes its mesh in, `give` metres for each one past that. `parts` are entities below it. A part near enough adds up what it is given, and at `holds` it comes off or breaks. Dents show on glTF meshes, spheres, capsules and planes; a mesh bends where it has corners, so give a flat panel a few. Skinned, virtual and runtime meshes do not dent, and what collides keeps its shape.
+
+`deform.Dent` and `deform.PartOff` are raised on it, and the query term is `DeformableMesh`. `deform_dent` and `deform_part_off` do by hand what an impact does, and `deform_repair` undoes all of it. A save keeps the dents. On a client of a networked game impacts do not dent: send the server's events on and call `deform_dent` there.
+
+`samples/vehicle_dynamics_rust` and `samples/vehicle_dynamics_cpp` have three drivers on a line and a car that meets a wall.
+
 ## Networked vehicles
 
 A vehicle's input is taken when the physics syncs, which is also what a predicting client's

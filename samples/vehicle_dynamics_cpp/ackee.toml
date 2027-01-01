@@ -1,0 +1,9 @@
+[project]
+name = "vehicle_dynamics_cpp"
+language = "cpp"
+
+[game]
+scene = "../vehicle_dynamics_assets/level.ron"
+
+[window]
+title = "Ackee Vehicle Dynamics (C++)"

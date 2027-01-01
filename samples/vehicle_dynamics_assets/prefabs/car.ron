@@ -1,0 +1,52 @@
+// A car of the vehicle dynamics sample. Its shell dents, its bumper comes off and its screen breaks.
+(
+    name: Some("Car"),
+    rigid_body: Some((mass: Some(1100.0))),
+    collider: Some((shape: Cuboid(half_extents: (0.85, 0.3, 1.9)))),
+    vehicle: Some((
+        max_steer_degrees: 30.0,
+        dynamics: Some((
+            axles: [
+                (wheels: [0, 1]),
+                (wheels: [2, 3], drive_share: 1.0, differential: (kind: Limited)),
+            ],
+            aero: (
+                down_front: 0.5,
+                down_rear: 0.3,
+                surfaces: [(name: "wing", angle: 4.0, least: 0.0, most: 15.0, down: 0.06, drag: 0.01, front: 0.0)],
+            ),
+            aids: (traction: 1.0, antilock: 1.0, stability: 0.4),
+            damage: Some(()),
+        )),
+    )),
+    deformable: Some((
+        radius: 1.1,
+        deepest: 0.6,
+        give: 0.05,
+        parts: [
+            (name: "Shell", holds: 0.0),
+            (name: "Bumper", holds: 4.0, half_extents: (0.8, 0.12, 0.12), mass: 9.0),
+            (name: "Screen", holds: 3.0, glass: true),
+        ],
+    )),
+    children: [
+        (
+            name: Some("Shell"),
+            transform: (translation: (0.0, 0.15, 0.0), scale: (1.9, 1.1, 4.0)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.75, 0.12, 0.1, 1.0), roughness: 0.35, metallic: 0.3)),
+        ),
+        (
+            name: Some("Bumper"),
+            transform: (translation: (0.0, -0.1, -1.95), scale: (1.6, 0.24, 0.24)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.9, 0.9, 0.92, 1.0), roughness: 0.4)),
+        ),
+        (
+            name: Some("Screen"),
+            transform: (translation: (0.0, 0.5, -0.75), rotation: (-40.0, 0.0, 0.0), scale: (1.2, 0.5, 0.05)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.1, 0.2, 0.3, 1.0), roughness: 0.1)),
+        ),
+    ],
+)

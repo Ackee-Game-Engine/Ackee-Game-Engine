@@ -1,0 +1,7 @@
+// A post at the edge of the route.
+(
+    name: Some("Post"),
+    transform: (scale: (0.3, 0.8, 0.3)),
+    mesh: Some(Cube),
+    material: Some((base_color: (0.9, 0.9, 0.9, 1.0), roughness: 0.7)),
+)

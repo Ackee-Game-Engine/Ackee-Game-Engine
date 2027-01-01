@@ -22,6 +22,10 @@ use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Component, Entity};
 pub use ackee_scene::vehicle::{EngineDesc, VehicleDesc, WheelCast, WheelDesc};
 
+pub use ackee_scene::vehicle_dynamics::{SurfaceMaterial, TyreDesc};
+pub use ackee_vehicle::tyre::Condition;
+use ackee_vehicle::{Chassis, Controls, Spec, State, Under};
+
 use crate::{LayerMask, Physics, ShapeDesc};
 
 /// What gameplay asks of a vehicle this step.
@@ -35,6 +39,12 @@ pub struct VehicleInput {
     /// -1 (left) to 1 (right).
     pub steer: f32,
     pub handbrake: bool,
+    /// What only a vehicle with `dynamics` has (ABI 1.66): how far the handbrake is up where it is
+    /// not all the way, how far down the clutch is, and the gear, which the gearbox chooses
+    /// without one.
+    pub handbrake_share: f32,
+    pub clutch: f32,
+    pub gear: Option<i32>,
 }
 
 /// One wheel as the last step left it.
@@ -70,6 +80,8 @@ pub struct VehicleState {
     /// The steering angle, radians, right positive.
     pub steer: f32,
     pub wheels: Vec<WheelState>,
+    /// What one with `dynamics` keeps (ABI 1.66).
+    pub dynamics: Option<Box<ackee_vehicle::State>>,
 }
 
 impl VehicleState {
@@ -104,9 +116,131 @@ pub struct Vehicle {
     pub desc: VehicleDesc,
     pub input: VehicleInput,
     pub state: VehicleState,
+    /// With `dynamics`: the tyre each wheel wears, an ordinary one where the list ends.
+    pub tyres: Vec<TyreDesc>,
+    /// What each wheel was over when the step began: how wet it is, and what the terrain is made of
+    /// there. Dry road where the list ends.
+    pub over: Vec<WheelOver>,
+    /// Degrees Celsius of the air about it.
+    pub air: f32,
+    /// Changes gameplay made to what the physics keeps, taken at the next sync.
+    pub edits: Vec<VehicleEdit>,
 }
 
 impl Component for Vehicle {}
+
+/// The ground under a wheel as the world about the physics knows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WheelOver {
+    pub terrain: Option<SurfaceMaterial>,
+    pub wetness: f32,
+}
+
+/// What a collider is like to drive on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Surface(pub SurfaceMaterial);
+
+impl Component for Surface {}
+
+/// A change to what the physics keeps of a vehicle with `dynamics`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VehicleEdit {
+    /// A wheel's tyre, and the heat of its brake.
+    Tyre(usize, Condition, f32),
+    /// A wing's angle, degrees.
+    Wing(usize, f32),
+    Harm(VehicleHarm),
+    /// A wheel's harm.
+    WheelHarm(usize, f32),
+}
+
+impl VehicleEdit {
+    /// Makes the change. One that names no wheel or wing of the vehicle's makes none.
+    fn apply(&self, desc: &VehicleDesc, state: &mut State) {
+        match *self {
+            Self::Tyre(wheel, tyre, brake) => {
+                if let Some(wheel) = state.wheels.get_mut(wheel) {
+                    (wheel.tyre, wheel.brake_heat) = (tyre, brake);
+                }
+            }
+            Self::Wing(wing, angle) => {
+                let wings = desc.dynamics.as_ref().map_or(&[][..], |d| &d.aero.surfaces);
+                if state.wings.len() != wings.len() {
+                    state.wings = wings.iter().map(|w| w.angle).collect();
+                }
+                if let Some(own) = state.wings.get_mut(wing) {
+                    *own = angle;
+                }
+            }
+            Self::Harm(harm) => {
+                state.aero_harm = harm.aero;
+                state.engine_harm = harm.engine;
+                state.gearbox_harm = harm.gearbox;
+            }
+            Self::WheelHarm(wheel, harm) => {
+                if let Some(wheel) = state.wheels.get_mut(wheel) {
+                    wheel.harm = harm;
+                }
+            }
+        }
+    }
+}
+
+impl Vehicle {
+    /// Changes what the physics keeps from its next sync on, and what is read here at once. Whether
+    /// it is a vehicle with `dynamics`.
+    pub fn edit(&mut self, edit: VehicleEdit) -> bool {
+        let Some(dynamics) = &self.desc.dynamics else {
+            return false;
+        };
+        let spec = Spec::new(&self.desc, dynamics, &self.tyres);
+        let air = self.air;
+        let state = (self.state.dynamics).get_or_insert_with(|| Box::new(State::new(&spec, air)));
+        edit.apply(&self.desc, state);
+        self.edits.push(edit);
+        true
+    }
+}
+
+/// How badly the parts of a vehicle are harmed, 0 to 1.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VehicleHarm {
+    pub aero: f32,
+    pub engine: f32,
+    pub gearbox: f32,
+}
+
+/// The parts of a vehicle's step that are done for it, each by a rule that a game can switch off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VehicleParts {
+    /// Steering, clutch, gears and aids are worked from what is asked.
+    pub input: bool,
+    /// Wheels, drive and air push the chassis.
+    pub solve: bool,
+    /// Tyres and brakes warm and wear, and impacts harm.
+    pub wear: bool,
+}
+
+impl Default for VehicleParts {
+    fn default() -> Self {
+        Self {
+            input: true,
+            solve: true,
+            wear: true,
+        }
+    }
+}
+
+/// An impact that harmed a vehicle in the last step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleImpact {
+    pub entity: Entity,
+    /// Where, in the world.
+    pub point: Vec3,
+    /// How much it changed the vehicle's speed by, metres a second, and how bad that was, 0 to 1.
+    pub change: f32,
+    pub harm: f32,
+}
 
 impl Vehicle {
     pub fn new(desc: VehicleDesc) -> Self {
@@ -118,6 +252,10 @@ impl Vehicle {
                 wheels,
                 ..VehicleState::default()
             },
+            tyres: Vec::new(),
+            over: Vec::new(),
+            air: AIR,
+            edits: Vec::new(),
         }
     }
 }
@@ -129,7 +267,15 @@ pub(crate) struct VehicleRecord {
     pub(crate) desc: VehicleDesc,
     pub(crate) input: VehicleInput,
     pub(crate) state: VehicleState,
+    tyres: Vec<TyreDesc>,
+    over: Vec<WheelOver>,
+    air: f32,
+    /// The velocity its last step should have left it with, had it hit nothing.
+    left: Option<Vec3>,
 }
+
+/// The air where nobody says, degrees Celsius.
+const AIR: f32 = 20.0;
 
 /// The torque at `rpm` on a curve of `(rpm, torque)` points, held at the ends.
 pub fn torque_at(curve: &[[f32; 2]], rpm: f32) -> f32 {
@@ -188,6 +334,7 @@ impl Physics {
     /// and every one takes its description and input.
     pub(crate) fn sync_vehicles(&mut self, world: &ackee_ecs::World) {
         let mut seen = Vec::new();
+        self.surfaces.clear();
         for (entity, vehicle) in world.query_ref::<(Entity, &Vehicle)>() {
             seen.push(entity);
             let record = self
@@ -200,6 +347,10 @@ impl Physics {
                         wheels: vec![WheelState::default(); vehicle.desc.wheels.len()],
                         ..VehicleState::default()
                     },
+                    tyres: Vec::new(),
+                    over: Vec::new(),
+                    air: AIR,
+                    left: None,
                 });
             if record.desc != vehicle.desc {
                 record.desc = vehicle.desc.clone();
@@ -209,8 +360,15 @@ impl Physics {
                     .resize(record.desc.wheels.len(), WheelState::default());
             }
             record.input = vehicle.input;
+            record.take(vehicle);
         }
         self.vehicles.retain(|entity, _| seen.contains(entity));
+        if self.vehicles.values().any(|r| r.desc.dynamics.is_some()) {
+            self.surfaces = world
+                .query_ref::<(Entity, &Surface)>()
+                .map(|(entity, surface)| (entity, surface.0))
+                .collect();
+        }
     }
 
     /// Hands each vehicle's state back to its component.
@@ -218,6 +376,7 @@ impl Physics {
         for (entity, record) in &self.vehicles {
             if let Some(vehicle) = world.get_mut::<Vehicle>(*entity) {
                 vehicle.state = record.state.clone();
+                vehicle.edits.clear();
             }
         }
     }
@@ -263,7 +422,11 @@ impl Physics {
             let Some(mut record) = self.vehicles.remove(&entity) else {
                 continue;
             };
-            self.update_vehicle(entity, &mut record, dt);
+            match record.desc.dynamics.is_some() {
+                true => self.update_dynamics(entity, &mut record, dt),
+                false if self.parts.solve => self.update_vehicle(entity, &mut record, dt),
+                false => {}
+            }
             self.vehicles.insert(entity, record);
         }
     }
@@ -495,6 +658,235 @@ impl Physics {
     }
 }
 
+impl VehicleRecord {
+    /// Takes what a vehicle with `dynamics` has besides its description.
+    fn take(&mut self, vehicle: &Vehicle) {
+        let Some(dynamics) = &self.desc.dynamics else {
+            self.state.dynamics = None;
+            return;
+        };
+        if self.tyres != vehicle.tyres {
+            self.tyres.clone_from(&vehicle.tyres);
+        }
+        self.over.clone_from(&vehicle.over);
+        self.air = vehicle.air;
+        let spec = Spec::new(&self.desc, dynamics, &self.tyres);
+        // A vehicle that comes with a state is one that a save had.
+        let state = self.state.dynamics.get_or_insert_with(|| {
+            (vehicle.state.dynamics.clone())
+                .unwrap_or_else(|| Box::new(State::new(&spec, vehicle.air)))
+        });
+        state.fit(&spec, vehicle.air);
+        for edit in &vehicle.edits {
+            edit.apply(&self.desc, state);
+        }
+    }
+}
+
+/// The ground as the physics finds it.
+struct Found<'a> {
+    physics: &'a Physics,
+    entity: Entity,
+    record: &'a VehicleRecord,
+}
+
+impl ackee_vehicle::Ground for Found<'_> {
+    fn under(&self, wheel: usize, mount: Vec3, down: Vec3, reach: f32) -> Option<Under> {
+        let desc = &self.record.desc.wheels[wheel];
+        let (point, normal, entity) = match desc.cast {
+            WheelCast::Ray => (self.physics)
+                .raycast_layers(
+                    mount,
+                    down,
+                    reach + desc.radius,
+                    Some(self.entity),
+                    LayerMask::ALL,
+                )
+                .map(|hit| (hit.point, hit.normal, hit.entity)),
+            WheelCast::Sphere => (self.physics)
+                .shape_cast(
+                    &ShapeDesc::Ball {
+                        radius: desc.radius,
+                    },
+                    mount,
+                    Quat::IDENTITY,
+                    down,
+                    reach,
+                    Some(self.entity),
+                    LayerMask::ALL,
+                )
+                .map(|hit| (hit.point, hit.normal, hit.entity)),
+        }?;
+        let over = self.record.over.get(wheel).copied().unwrap_or_default();
+        let surface = (self.physics.surfaces.get(&entity).copied())
+            .or(over.terrain.filter(|_| self.physics.is_terrain(entity)))
+            .unwrap_or_default();
+        Some(Under {
+            point,
+            normal,
+            surface,
+            wetness: over.wetness,
+        })
+    }
+}
+
+impl Physics {
+    /// Which parts of a vehicle's step are done for it.
+    pub fn set_vehicle_parts(&mut self, parts: VehicleParts) {
+        self.parts = parts;
+    }
+
+    pub fn vehicle_parts(&self) -> VehicleParts {
+        self.parts
+    }
+
+    /// The impacts that harmed vehicles in the steps since they were last taken.
+    pub fn take_vehicle_impacts(&mut self) -> Vec<VehicleImpact> {
+        std::mem::take(&mut self.impacts)
+    }
+
+    fn update_dynamics(&mut self, entity: Entity, record: &mut VehicleRecord, dt: f32) {
+        let Some(handle) = self.records.get(&entity).map(|r| r.body) else {
+            return;
+        };
+        let Some(body) = self.world.bodies.get(handle).filter(|b| b.is_dynamic()) else {
+            return;
+        };
+        let Some(mut state) = record.state.dynamics.take() else {
+            return;
+        };
+        let desc = record.desc.clone();
+        let dynamics = desc.dynamics.as_ref().expect("looked at by the caller");
+        let tyres = record.tyres.clone();
+        let spec = Spec::new(&desc, dynamics, &tyres);
+        let pose = *body.position();
+        let inertia = body.mass_properties().effective_world_inv_inertia;
+        let axis = |v: Vec3| inertia * v;
+        let mut chassis = Chassis {
+            position: pose.translation,
+            rotation: pose.rotation,
+            velocity: body.linvel(),
+            spin: body.angvel(),
+            centre: body.center_of_mass(),
+            mass: body.mass(),
+            inverse_inertia: ackee_core::math::Mat3::from_cols(
+                axis(Vec3::X),
+                axis(Vec3::Y),
+                axis(Vec3::Z),
+            ),
+        };
+        let gravity = self.world.gravity * body.gravity_scale();
+        let asleep = body.is_sleeping();
+        let hit = record.left.map_or(0.0, |v| v.distance(chassis.velocity));
+        if self.parts.wear && dynamics.damage.is_some() && hit > 0.0 {
+            self.harm(entity, &spec, &mut state, &chassis, hit);
+        }
+        let input = record.input;
+        if self.parts.solve {
+            let controls = Controls {
+                throttle: input.throttle,
+                brake: input.brake,
+                steer: input.steer,
+                handbrake: if input.handbrake {
+                    1.0
+                } else {
+                    input.handbrake_share
+                },
+                clutch: input.clutch,
+                gear: input.gear,
+                helped: self.parts.input,
+            };
+            let before = chassis;
+            let ground = Found {
+                physics: self,
+                entity,
+                record,
+            };
+            ackee_vehicle::solve(
+                &spec,
+                &controls,
+                &mut state,
+                &mut chassis,
+                gravity,
+                dt,
+                &ground,
+            );
+            // Rapier adds gravity itself.
+            let velocity = chassis.velocity - gravity * dt;
+            let moved = velocity.distance(before.velocity) > 1e-4
+                || chassis.spin.distance(before.spin) > 1e-4;
+            if (moved || !asleep)
+                && let Some(body) = self.world.bodies.get_mut(handle)
+            {
+                body.set_linvel(velocity, true);
+                body.set_angvel(chassis.spin, true);
+            }
+        }
+        record.left = Some(match self.parts.solve {
+            true => chassis.velocity,
+            false => chassis.velocity + gravity * dt,
+        });
+        let forward = chassis.rotation * Vec3::NEG_Z;
+        if self.parts.wear {
+            let speed = chassis.velocity.length();
+            ackee_vehicle::wear(&spec, &mut state, record.air, speed, dt);
+        }
+        // As every vehicle tells it.
+        record.state.gear = state.gear;
+        record.state.rpm = state.engine * RPM_PER_RADIAN_SECOND;
+        record.state.speed = chassis.velocity.dot(forward);
+        record.state.steer = state.steer;
+        for (wheel, own) in record.state.wheels.iter_mut().zip(&state.wheels) {
+            let under = own.under.filter(|_| own.load > 0.0);
+            *wheel = WheelState {
+                contact: under.is_some(),
+                suspension_length: own.length,
+                contact_point: under.map_or(Vec3::ZERO, |u| u.point),
+                contact_normal: under.map_or(Vec3::ZERO, |u| u.normal),
+                rotation: own.turned,
+                steer: own.steer,
+                slip: -libm::atanf(own.drift),
+                load: own.load,
+                sliding: own.slide > 3.0,
+            };
+        }
+        record.state.dynamics = Some(state);
+    }
+
+    /// Harms a vehicle by what its chassis hit in the last step, which changed its speed by `hit`.
+    /// The impulses share that out and no more: a contact keeps its last one while the two part.
+    fn harm(
+        &mut self,
+        entity: Entity,
+        spec: &Spec<'_>,
+        state: &mut State,
+        chassis: &Chassis,
+        hit: f32,
+    ) {
+        for contact in self.contacts(entity) {
+            let push: f32 = contact.points.iter().map(|p| p.impulse).sum();
+            if push <= 0.0 {
+                continue;
+            }
+            let at: Vec3 = (contact.points.iter())
+                .map(|p| p.point * p.impulse)
+                .sum::<Vec3>()
+                / push;
+            let change = (contact.impulse.length() / chassis.mass.max(1.0)).min(hit);
+            let local = chassis.rotation.inverse() * (at - chassis.position);
+            let harm = ackee_vehicle::impact(spec, state, local, change);
+            if harm > 0.0 {
+                self.impacts.push(VehicleImpact {
+                    entity,
+                    point: at,
+                    change,
+                    harm,
+                });
+            }
+        }
+    }
+}
+
 /// What a vehicle adds to [`Physics::world_hash`]: its gear, engine speed, steering and each
 /// wheel's length and turn, by their bits.
 pub(crate) fn hash_vehicles(
@@ -511,6 +903,21 @@ pub(crate) fn hash_vehicles(
         for wheel in &state.wheels {
             write(wheel.suspension_length.to_bits());
             write(wheel.rotation.to_bits());
+        }
+        if let Some(own) = &state.dynamics {
+            let whole = [
+                own.engine,
+                own.clutch,
+                own.shifting,
+                own.aero_harm,
+                own.engine_harm,
+                own.gearbox_harm,
+            ];
+            whole.iter().for_each(|v| write(v.to_bits()));
+            for w in &own.wheels {
+                let wheel = [w.spin, w.slip, w.drift, w.tyre.tread, w.tyre.wear, w.harm];
+                wheel.iter().for_each(|v| write(v.to_bits()));
+            }
         }
     }
 }

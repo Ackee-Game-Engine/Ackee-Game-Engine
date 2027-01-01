@@ -22,8 +22,9 @@
 //! `physics.TriggerExit` and `physics.JointBroken` with a [`PhysicsEvent`],
 //! `physics.ContactForce` with a [`ContactForceEvent`], `net.ClientConnected`,
 //! `net.ClientDisconnected`, `net.ClientAway` and `net.ClientRejoined` with a [`NetEvent`],
-//! `water.Enter` and `water.Exit` with a [`WaterEvent`], `gate.Pass` with a [`GatePass`], and
-//! `replicated.<component>.<field>` for a replicated field with a `notify`.
+//! `water.Enter` and `water.Exit` with a [`WaterEvent`], `gate.Pass` with a [`GatePass`],
+//! `vehicle.Damaged` with a [`VehicleDamaged`], `deform.Dent` with a [`DeformDent`],
+//! `deform.PartOff` with a [`DeformPartOff`], and `replicated.<component>.<field>` for a replicated field with a `notify`.
 
 use std::marker::PhantomData;
 
@@ -110,6 +111,39 @@ payload! {
         flags: u32,
         /// The rounds it has made, this one included.
         rounds: u32,
+    }
+}
+
+payload! {
+    /// What `vehicle.Damaged` carries, raised on the vehicle (ABI 1.66).
+    VehicleDamaged as AckeeVehicleDamaged {
+        /// Where it was hit, in the world.
+        point: Vec3,
+        /// How much that changed its speed by, metres a second, and how bad it was, 0 to 1.
+        change: f32,
+        harm: f32,
+    }
+}
+
+payload! {
+    /// What `deform.Dent` carries, raised on what was dented (ABI 1.66).
+    DeformDent as AckeeDeformDent {
+        /// Where, in the world.
+        point: Vec3,
+        /// How much it changed the speed by, metres a second, and how deep the dent is, metres.
+        change: f32,
+        depth: f32,
+        /// What it hit.
+        other: Entity,
+    }
+}
+
+payload! {
+    /// What `deform.PartOff` carries, raised on the entity the part was on (ABI 1.66).
+    DeformPartOff as AckeeDeformPartOff {
+        part: Entity,
+        /// 1 where it broke, 0 where it came off.
+        broken: u32,
     }
 }
 

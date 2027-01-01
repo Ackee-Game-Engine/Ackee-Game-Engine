@@ -301,6 +301,25 @@ pub mod labels {
     /// Fixed update, after [`PHYSICS`]: gates note what passed them, and raise `gate.Pass` (ABI
     /// 1.64).
     pub const GATES: &str = "gates";
+    /// Fixed update, before the vehicles' other rules: drivers say what they do with the pedals and
+    /// the wheel (ABI 1.66).
+    pub const VEHICLE_DRIVERS: &str = "vehicle.drivers";
+    /// Fixed update, before the three rules of a vehicle's step: what systems wrote of vehicles, and
+    /// the ground and the weather under each wheel.
+    pub const VEHICLE_GROUND: &str = "vehicle ground";
+    /// Fixed update: the steering, the clutch, the gears and the aids are worked from what is asked
+    /// of a vehicle. Without it a vehicle with `dynamics` has just that.
+    pub const VEHICLE_INPUT: &str = "vehicle.input";
+    /// Fixed update: the physics step drives vehicles. Without it nothing holds them up.
+    pub const VEHICLE_SOLVE: &str = "vehicle.solve";
+    /// Fixed update: tyres and brakes of vehicles with `dynamics` warm and wear, and impacts harm.
+    pub const VEHICLE_WEAR: &str = "vehicle.wear";
+    /// Fixed update, after [`PHYSICS`]: what systems read of vehicles, and `vehicle.Damaged`.
+    pub const VEHICLE_STATE: &str = "vehicle state";
+    /// Fixed update, after [`PHYSICS`]: what was hit is dented and loses parts (ABI 1.66).
+    pub const DEFORM: &str = "deform";
+    /// Update: draws the dents.
+    pub const DEFORM_MESHES: &str = "deform meshes";
     /// Fixed update, before the physics step: drivers go on along their lanes.
     pub const TRAFFIC: &str = "traffic";
     /// Update: gives the GPU, physics and foliage the terrain tiles gameplay changed.
@@ -884,6 +903,57 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            // A client's drivers are its server's (ABI 1.66).
+            system(|world: &mut World| {
+                if world.resource::<crate::netplay::ClientSession>().is_none() {
+                    let step =
+                        (world.resource::<FixedTime>()).map_or(1.0 / 60.0, FixedTime::step_secs);
+                    ackee_script_host::update_drivers(world, step);
+                }
+            })
+            .label(VEHICLE_DRIVERS)
+            .after(TRAFFIC)
+            .before(VEHICLE_GROUND),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::vehicles::begin)
+                .label(VEHICLE_GROUND)
+                .after(GAMEPLAY_FRAMEWORKS)
+                .before(VEHICLE_INPUT),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(|world: &mut World| crate::vehicles::switch_on(world, |p| p.input = true))
+                .label(VEHICLE_INPUT)
+                .before(VEHICLE_SOLVE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(|world: &mut World| crate::vehicles::switch_on(world, |p| p.solve = true))
+                .label(VEHICLE_SOLVE)
+                .before(VEHICLE_WEAR),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(|world: &mut World| crate::vehicles::switch_on(world, |p| p.wear = true))
+                .label(VEHICLE_WEAR)
+                .before(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(ackee_script_host::show_vehicle_data)
+                .label(VEHICLE_STATE)
+                .after(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::deform::update_impacts)
+                .label(DEFORM)
+                .after(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             system(crate::engine_data::velocity_out)
                 .label(crate::engine_data::labels::VELOCITY_OUT)
                 .after(PHYSICS),
@@ -1149,6 +1219,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .after(ENGINE_REQUESTS)
             .before(WORLD_ROADS)
             .before(TERRAIN_EDITS),
+        )
+        .add_system(
+            Stage::Update,
+            system(crate::deform::draw)
+                .label(DEFORM_MESHES)
+                .resource_mut::<Renderer>()
+                .after(ENGINE_REQUESTS),
         )
         .add_system(
             Stage::Update,
@@ -3749,6 +3826,8 @@ pub fn release_entity(world: &mut World, member: Entity) {
     // An entity with material parameters of its own (Phase 74c) wears its shared materials
     // again, so they are given back below, and its copies are freed.
     crate::entity_materials::release(world, member);
+    // The meshes it was dented with (ABI 1.66).
+    crate::deform::release(world, member);
     {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
@@ -4167,7 +4246,21 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     // A vehicle on its chassis (Phase 46a): the physics solves it from its next step.
     if let Some(vehicle) = &desc.vehicle {
-        let _ = world.insert(entity, ackee_physics::Vehicle::new(vehicle.clone()));
+        ackee_script_host::load_vehicle(world, entity, vehicle);
+    }
+    // A driving line, and who drives along one (ADR 0167).
+    if let Some(route) = &desc.driving_line
+        && !ackee_script_host::load_driving_line(world, entity, route)
+    {
+        ackee_core::log::error!("a driving line's route is none");
+    }
+    if let Some(driver) = &desc.driver_agent {
+        ackee_script_host::load_driver_agent(world, entity, driver);
+    }
+    if let Some(deformable) = &desc.deformable
+        && !ackee_script_host::load_deformable(world, entity, deformable)
+    {
+        ackee_core::log::error!("a deformable entity's numbers are no numbers");
     }
     // What passes it is noted, and how far it has come itself (ADR 0165).
     // The game's own word on either, given while its prefab was on the way, stands.
@@ -4275,6 +4368,15 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         );
     }
     if let Some(terrain) = &desc.terrain {
+        if !terrain.layer_materials.is_empty() {
+            let surfaces = (terrain.layer_materials.iter())
+                .map(|file| match file.is_empty() {
+                    true => None,
+                    false => physics_material(world, &asset_root.join(file))?.surface,
+                })
+                .collect();
+            let _ = world.insert(entity, crate::vehicles::TerrainSurfaces(surfaces));
+        }
         let terrain = ackee_terrain::Terrain {
             asset: asset_root.join(&terrain.asset),
             world_size: terrain.world_size,
@@ -4392,6 +4494,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             && let Some(material) = physics_material(world, &asset_root.join(file))
         {
             collider.apply_material(&material);
+            if let Some(surface) = material.surface {
+                let _ = world.insert(entity, ackee_physics::Surface(surface));
+            }
         }
         if let Some(mesh) = collider.shape.mesh() {
             let hull = matches!(collider.shape, ShapeDesc::ConvexHull { .. });
@@ -7932,6 +8037,21 @@ pub(crate) fn capture_entity(
         (world.get::<ackee_script_host::SnapPoints>(entity)).map(|points| points.0.clone());
     // In the traffic or out of it, as the game left it (ADR 0164).
     desc.traffic = ackee_script_host::save_driver(world, entity);
+    // Vehicles as worn and as harmed as they are, and what was dented or came off (ADR 0167).
+    if desc.vehicle.is_some() {
+        desc.vehicle = ackee_script_host::save_vehicle(world, entity);
+    }
+    desc.driving_line = ackee_script_host::save_driving_line(world, entity);
+    desc.driver_agent = ackee_script_host::save_driver_agent(world, entity);
+    desc.deformable = ackee_script_host::save_deformable(world, entity);
+    if let Some(off) = world.get::<ackee_script_host::CameOff>(entity) {
+        let mut body = off.body;
+        if let Some(velocity) = physics.and_then(|p| p.linear_velocity(entity)) {
+            body.linear_velocity = velocity.to_array();
+        }
+        desc.rigid_body = Some(body);
+        desc.collider = off.collider.clone().or(desc.collider);
+    }
     if desc.road_network.is_some() {
         let edits = saves_world_edits(world);
         desc.road_network = ackee_script_host::save_road_network(world, entity, edits);

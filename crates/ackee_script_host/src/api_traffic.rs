@@ -712,6 +712,7 @@ fn steer(graph: &LaneGraph, car: &TrafficCar, at: &Transform, vehicle: &Vehicle)
         },
         steer: steer.clamp(-1.0, 1.0),
         handbrake: standing,
+        ..VehicleInput::default()
     }
 }
 

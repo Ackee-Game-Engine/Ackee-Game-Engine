@@ -92,6 +92,21 @@ pub use api_road_networks::{
     RoadNetworkData, RoadNetworks, clear_road_networks, load_road_network, load_saved_network,
     prepare_road_network, save_road_network, save_road_networks, update_road_networks,
 };
+mod api_dynamics;
+pub use api_dynamics::{
+    DrivetrainData, VEHICLE_DAMAGED, VehicleAidsData, VehicleDamageData, load_vehicle,
+    save_vehicle, show_vehicle_data, take_vehicle_data,
+};
+mod api_drivers;
+pub use api_drivers::{
+    DriverAgentData, DrivingLineData, load_driver_agent, load_driving_line, save_driver_agent,
+    save_driving_line, shift_driving_lines, update_drivers,
+};
+mod api_deform;
+pub use api_deform::{
+    CameOff, DEFORM_DENT, DEFORM_PART_OFF, Deformable, DeformableData, Dented, find_parts,
+    hit as deform_hit, load_deformable, save_deformable,
+};
 mod api_building;
 pub use api_building::{SnapPoints, set_snap_points};
 mod api_content;

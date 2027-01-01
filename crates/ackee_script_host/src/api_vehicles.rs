@@ -33,6 +33,7 @@ pub(crate) fn vehicle_set_input(
                 brake: finite(input.brake).clamp(0.0, 1.0),
                 steer: finite(input.steer).clamp(-1.0, 1.0),
                 handbrake: input.handbrake,
+                ..VehicleInput::default()
             };
             true
         }

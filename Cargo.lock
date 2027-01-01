@@ -685,7 +685,9 @@ dependencies = [
  "ackee_ecs",
  "ackee_scene",
  "ackee_terrain",
+ "ackee_vehicle",
  "ackee_water",
+ "libm",
  "rapier3d",
  "tracing",
 ]
@@ -869,6 +871,7 @@ dependencies = [
  "ackee_audio",
  "ackee_content",
  "ackee_core",
+ "ackee_destruction",
  "ackee_ecs",
  "ackee_engine",
  "ackee_gameplay",
@@ -888,6 +891,7 @@ dependencies = [
  "ackee_terragen",
  "ackee_terrain",
  "ackee_traffic",
+ "ackee_vehicle",
  "ackee_vfs",
  "ackee_water",
  "libloading",
@@ -995,6 +999,15 @@ dependencies = [
  "tracing",
  "wgpu",
  "windows-core",
+]
+
+[[package]]
+name = "ackee_vehicle"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "ackee_scene",
+ "libm",
 ]
 
 [[package]]
@@ -7341,6 +7354,13 @@ name = "vec_map"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1bddf1187be692e79c5ffeab891132dfb0f236ed36a43c7ed39f1165ee20191"
+
+[[package]]
+name = "vehicle_dynamics_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
 
 [[package]]
 name = "vello_common"

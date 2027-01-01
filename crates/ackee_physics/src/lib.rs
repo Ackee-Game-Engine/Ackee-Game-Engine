@@ -90,7 +90,10 @@ impl Drop for InStep {
     }
 }
 pub use terrain::{TerrainSurface, TerrainTileShape, TreeCapsule};
-pub use vehicle::{Vehicle, VehicleDesc, VehicleInput, VehicleState, WheelState};
+pub use vehicle::{
+    Condition, Surface, SurfaceMaterial, TyreDesc, Vehicle, VehicleDesc, VehicleEdit, VehicleHarm,
+    VehicleImpact, VehicleInput, VehicleParts, VehicleState, WheelOver, WheelState,
+};
 
 /// Whether this build uses cross-platform deterministic floating point (the `deterministic`
 /// cargo feature).
@@ -418,6 +421,10 @@ pub struct Physics {
     /// Vehicles by chassis entity (Phase 46a): their input as of the last sync and their
     /// state, which a snapshot keeps.
     vehicles: HashMap<Entity, vehicle::VehicleRecord>,
+    /// What colliders are like to drive on, as of the last sync (ABI 1.66).
+    surfaces: HashMap<Entity, vehicle::SurfaceMaterial>,
+    parts: vehicle::VehicleParts,
+    impacts: Vec<vehicle::VehicleImpact>,
     /// The water bodies floating bodies float on (Phase 52f), and its clock.
     water: floating::WaterState,
     /// Whether a step has run since the physics was made or last cleared: see
@@ -520,6 +527,9 @@ impl Physics {
             synced_tick: None,
             platforms: HashMap::new(),
             vehicles: HashMap::new(),
+            surfaces: HashMap::new(),
+            parts: vehicle::VehicleParts::default(),
+            impacts: Vec::new(),
             water: floating::WaterState::default(),
             stepped: false,
             fresh: Vec::new(),
@@ -1283,6 +1293,7 @@ impl Physics {
         self.platforms = s.platforms;
         self.water.time = s.water_time;
         self.broken_joints.clear();
+        self.impacts.clear();
         // The restored broad phase is the snapshot's, with every collider it had in it.
         self.fresh.clear();
         self.fixed = s.fixed;
@@ -1355,6 +1366,8 @@ impl Physics {
             self.remove_bones(entity);
         }
         self.vehicles.clear();
+        self.surfaces.clear();
+        self.impacts.clear();
         self.platforms.clear();
         self.fresh.clear();
         self.events.clear();

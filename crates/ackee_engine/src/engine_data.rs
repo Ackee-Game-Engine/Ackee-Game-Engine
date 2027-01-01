@@ -25,8 +25,9 @@ use ackee_physics::{Physics, RigidBody};
 use ackee_render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_script_api::*;
 use ackee_script_host::{
-    EngineField as F, EngineTerm, GateData, RoadData, RoadJunctionData, RoadNetworkData,
-    ScheduledRouteData, TrafficDriverData, TunnelData, WaterBodyData,
+    DeformableData, DriverAgentData, DrivetrainData, DrivingLineData, EngineField as F, EngineTerm,
+    GateData, RoadData, RoadJunctionData, RoadNetworkData, ScheduledRouteData, TrafficDriverData,
+    TunnelData, VehicleAidsData, VehicleDamageData, WaterBodyData,
 };
 use std::mem::offset_of;
 
@@ -452,10 +453,11 @@ macro_rules! term {
 }
 
 /// The query terms this module adds, with their schemas.
-pub fn engine_terms() -> [EngineTerm; 14] {
+pub fn engine_terms() -> [EngineTerm; 20] {
     const V3: u32 = ACKEE_PROPERTY_VEC3;
     const F32: u32 = ACKEE_PROPERTY_F32;
     const U32: u32 = ACKEE_PROPERTY_U32;
+    const I32: u32 = ACKEE_PROPERTY_I32;
     [
         term!(
             "Velocity",
@@ -569,6 +571,92 @@ pub fn engine_terms() -> [EngineTerm; 14] {
                 F::new("layers", U32, offset_of!(GateData, layers)),
                 F::new("passes", U32, offset_of!(GateData, passes)),
                 F::new("last", ACKEE_PROPERTY_ENTITY, offset_of!(GateData, last)),
+            ]
+        ),
+        // Kept by the vehicles' rules and by `deform` (ABI 1.66, ADR 0167).
+        term!(
+            "Drivetrain",
+            DrivetrainData,
+            &[
+                F::new("gearbox", U32, offset_of!(DrivetrainData, gearbox)),
+                F::new("gear", I32, offset_of!(DrivetrainData, gear)),
+                F::new("next_gear", I32, offset_of!(DrivetrainData, next_gear)),
+                F::new("shifting", F32, offset_of!(DrivetrainData, shifting)),
+                F::new("rpm", F32, offset_of!(DrivetrainData, rpm)),
+                F::new("throttle", F32, offset_of!(DrivetrainData, throttle)),
+                F::new("clutch", F32, offset_of!(DrivetrainData, clutch)),
+                F::new("torque", F32, offset_of!(DrivetrainData, torque)),
+            ]
+        ),
+        term!(
+            "VehicleAids",
+            VehicleAidsData,
+            &[
+                F::new("traction", F32, offset_of!(VehicleAidsData, traction)),
+                F::new("antilock", F32, offset_of!(VehicleAidsData, antilock)),
+                F::new("stability", F32, offset_of!(VehicleAidsData, stability)),
+                F::new(
+                    "traction_slip",
+                    F32,
+                    offset_of!(VehicleAidsData, traction_slip)
+                ),
+                F::new("brake_slip", F32, offset_of!(VehicleAidsData, brake_slip)),
+            ]
+        ),
+        term!(
+            "VehicleDamage",
+            VehicleDamageData,
+            &[
+                F::new("suspension", F32, offset_of!(VehicleDamageData, suspension)),
+                F::new("aero", F32, offset_of!(VehicleDamageData, aero)),
+                F::new("engine", F32, offset_of!(VehicleDamageData, engine)),
+                F::new("gearbox", F32, offset_of!(VehicleDamageData, gearbox)),
+            ]
+        ),
+        term!(
+            "DriverAgent",
+            DriverAgentData,
+            &[
+                F::new(
+                    "line",
+                    ACKEE_PROPERTY_ENTITY,
+                    offset_of!(DriverAgentData, line)
+                ),
+                F::new("skill", F32, offset_of!(DriverAgentData, skill)),
+                F::new("aggression", F32, offset_of!(DriverAgentData, aggression)),
+                F::new("mistakes", F32, offset_of!(DriverAgentData, mistakes)),
+                F::new("pace", F32, offset_of!(DriverAgentData, pace)),
+                F::new("seed", U32, offset_of!(DriverAgentData, seed)),
+                F::new("distance", F32, offset_of!(DriverAgentData, distance)),
+                F::new("offset", F32, offset_of!(DriverAgentData, offset)),
+                F::new("rounds", U32, offset_of!(DriverAgentData, rounds)),
+            ]
+        ),
+        EngineTerm {
+            writable: false,
+            ..term!(
+                "DrivingLine",
+                DrivingLineData,
+                &[
+                    F::new("length", F32, offset_of!(DrivingLineData, length)),
+                    F::new("seconds", F32, offset_of!(DrivingLineData, seconds)),
+                    F::new("slowest", F32, offset_of!(DrivingLineData, slowest)),
+                    F::new("places", U32, offset_of!(DrivingLineData, places)),
+                    F::new("closed", U32, offset_of!(DrivingLineData, closed)),
+                ]
+            )
+        },
+        term!(
+            "DeformableMesh",
+            DeformableData,
+            &[
+                F::new("harmless", F32, offset_of!(DeformableData, harmless)),
+                F::new("give", F32, offset_of!(DeformableData, give)),
+                F::new("radius", F32, offset_of!(DeformableData, radius)),
+                F::new("deepest", F32, offset_of!(DeformableData, deepest)),
+                F::new("damage", F32, offset_of!(DeformableData, damage)),
+                F::new("dents", U32, offset_of!(DeformableData, dents)),
+                F::new("parts_off", U32, offset_of!(DeformableData, parts_off)),
             ]
         ),
         // Kept by the rule `traffic` (ABI 1.63, ADR 0164).

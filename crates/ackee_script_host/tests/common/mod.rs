@@ -2821,6 +2821,7 @@ pub fn check_vehicles(
             brake: 0.0,
             steer: -1.0,
             handbrake: true,
+            ..VehicleInput::default()
         }
     );
 }

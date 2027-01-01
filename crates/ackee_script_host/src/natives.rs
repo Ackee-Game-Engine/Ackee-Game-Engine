@@ -461,6 +461,23 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("road_network_nodes", NETWORKS),
     ("road_network_line", NETWORKS),
     ("road_network_lanes", NETWORKS),
+    ("vehicle_set_controls", DYNAMICS),
+    ("vehicle_set_substeps", DYNAMICS),
+    ("vehicle_set_tyre", DYNAMICS),
+    ("vehicle_tyre", DYNAMICS),
+    ("vehicle_tyre_set_condition", DYNAMICS),
+    ("vehicle_steering_force", DYNAMICS),
+    ("vehicle_set_aero_surface", DYNAMICS),
+    ("driving_line_set", DYNAMICS),
+    ("driving_line_at", DYNAMICS),
+    ("driving_line_nearest", DYNAMICS),
+    ("driver_agent_set", DYNAMICS),
+    ("driver_agent_remove", DYNAMICS),
+    ("deformable_set", DYNAMICS),
+    ("deformable_add_part", DYNAMICS),
+    ("deform_dent", DYNAMICS),
+    ("deform_repair", DYNAMICS),
+    ("deform_part_off", DYNAMICS),
     (
         "system_delta",
         "a graph's Tick events carry their own time step",
@@ -468,6 +485,9 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
 ];
 
 /// Why the ABI 1.64 building calls have no node.
+const DYNAMICS: &str = "tyres, wings, lines and drivers are set in the scene, and what is asked of them \
+     while it runs is a struct of numbers every step; their events reach a graph as any do; nodes are a \
+     follow-up";
 const NETWORKS: &str = "a road network is set in the scene, and what is asked of one is a map's code \
      over lists of points; nodes are a follow-up";
 const BUILDING: &str = "building tools take versioned settings structs and arrays of points, and \

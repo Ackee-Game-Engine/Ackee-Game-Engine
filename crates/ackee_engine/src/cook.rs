@@ -1504,6 +1504,11 @@ fn cook_one(
             PhysicsMaterialDesc::parse(text, path).map_err(|e| e.to_string())?;
             (CookKind::PhysicsMaterial, bytes, true)
         }
+        "ron" if name.ends_with(ackee_scene::vehicle_dynamics::TYRE_SUFFIX) => {
+            ackee_scene::vehicle_dynamics::TyreDesc::parse(utf8(name, &bytes)?, path)
+                .map_err(|e| e.to_string())?;
+            (CookKind::Data, bytes, true)
+        }
         "ron" if name.ends_with(ackee_scene::character::CHARACTER_SUFFIX) => {
             let text = utf8(name, &bytes)?;
             let character = CharacterAsset::parse(text, path).map_err(|e| e.to_string())?;
@@ -2699,12 +2704,25 @@ fn asset_references(entity: &EntityDesc) -> Vec<Cow<'_, str>> {
             .collect()
     });
     let trail = entity.trail.as_ref().and_then(|t| t.texture.as_deref());
+    // The tyres of a vehicle, new and as a save has them, what a terrain's layers are to drive on,
+    // and a network of roads. An empty name is an ordinary one.
+    let dynamics = (entity.vehicle.as_ref()).and_then(|v| v.dynamics.as_ref());
+    let tyres = dynamics.into_iter().flat_map(|d| {
+        let worn = d.condition.iter().flat_map(|c| &c.wheels);
+        (d.axles.iter().map(|a| &a.tyre)).chain(worn.map(|w| &w.tyre))
+    });
+    let layers = entity.terrain.iter().flat_map(|t| &t.layer_materials);
+    let roads = entity.road_network.iter().map(|network| &network.file);
+    let named = (tyres.chain(layers).chain(roads))
+        .filter(|file| !file.is_empty())
+        .map(|file| Some(file.as_str()));
     std::iter::once(mesh)
         .chain(std::iter::once(character))
         .chain(material)
         .chain(textures)
         .chain(particles)
         .chain(std::iter::once(trail))
+        .chain(named)
         .flatten()
         .map(Cow::Borrowed)
         .chain(probes)
@@ -3141,6 +3159,34 @@ mod tests {
         );
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].0, "source/vase.glb");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A tyre that cannot be one, or that is not there, fails the cook.
+    #[test]
+    fn a_tyre_is_checked_by_the_cook() {
+        let root = std::env::temp_dir().join(format!("ackee-cook-tyre-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cooked = |tyre: &str, named: &str| {
+            std::fs::write(root.join("road.tyre.ron"), tyre).unwrap();
+            let scene = format!(
+                "(entities: [(vehicle: Some((dynamics: Some((axles: [(wheels: [0, 1], \
+                 tyre: \"{named}\")])))))])"
+            );
+            std::fs::write(root.join("level.ron"), scene).unwrap();
+            cook(&CookOptions {
+                root: root.clone(),
+                scene: Some(root.join("level.ron")),
+                ..CookOptions::default()
+            })
+            .map(|(_, report)| report.files.len())
+        };
+        assert_eq!(cooked("(grip_along: 1.2)", "road.tyre.ron"), Ok(2));
+        let error = cooked("(grip_along: 0)", "road.tyre.ron").unwrap_err();
+        assert!(error.contains("must be over 0"), "{error}");
+        let error = cooked("()", "slick.tyre.ron").unwrap_err();
+        assert!(error.contains("slick.tyre.ron"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

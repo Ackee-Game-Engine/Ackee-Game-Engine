@@ -133,6 +133,27 @@ impl Reflect for [u32; 2] {
     }
 }
 
+/// A place in a world too wide for `f32`.
+impl Reflect for [f64; 3] {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::FixedArray(Box::new(TypeDesc::F64), 3)
+    }
+    fn to_value(&self) -> PropertyValue {
+        PropertyValue::Array(self.iter().map(|v| PropertyValue::F64(*v)).collect())
+    }
+    fn apply(&mut self, value: &PropertyValue) -> Result<(), WriteError> {
+        match value {
+            PropertyValue::Array(items) if value.matches(&Self::type_desc()) => {
+                for (slot, item) in self.iter_mut().zip(items) {
+                    slot.apply(item)?;
+                }
+                Ok(())
+            }
+            _ => Err(mismatch(&Self::type_desc(), value)),
+        }
+    }
+}
+
 impl Reflect for String {
     fn type_desc() -> TypeDesc {
         TypeDesc::String

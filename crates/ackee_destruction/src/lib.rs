@@ -6,6 +6,7 @@
 //!   deterministic.
 //! - [`strain`] breaks it at run time: damage strains the connections near where it lands,
 //!   and the pieces still joined form islands, one rigid body each.
+//! - [`dents`] pushes a mesh in where it was hit.
 //! - [`soft`] simulates soft props as tetrahedra with XPBD.
 //!
 //! The crate knows nothing of the engine: the engine gives it meshes, damage and collisions,
@@ -15,12 +16,14 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod clip;
+pub mod dents;
 pub mod fracture;
 pub mod math;
 pub mod soft;
 pub mod strain;
 pub mod triangulate;
 
+pub use dents::{Dent, add_dent, dent_mesh};
 pub use fracture::{
     Connection, FractureSettings, GeometryCollection, MeshInput, Pattern, Piece, cuboid, fracture,
 };

@@ -128,6 +128,105 @@ engine_data! {
 }
 
 engine_data! {
+    /// A vehicle's drive (`AckeeDrivetrainData`, ABI 1.66), on vehicles whose scene gives them
+    /// `dynamics`. A system may write its gearbox.
+    Drivetrain = "engine.Drivetrain" as AckeeDrivetrainData {
+        /// `ACKEE_GEARBOX_*`.
+        gearbox: u32,
+        /// -1 is reverse, 0 neutral.
+        gear: i32,
+        /// The gear it is going into, and the seconds until it is there.
+        next_gear: i32,
+        shifting: f32,
+        /// Revolutions a minute.
+        rpm: f32,
+        /// What the engine has of the throttle, and how much of it the clutch holds, 0 to 1.
+        throttle: f32,
+        clutch: f32,
+        /// Newton-metres through the clutch.
+        torque: f32,
+    }
+}
+
+engine_data! {
+    /// What helps whoever drives (`AckeeVehicleAidsData`, ABI 1.66), on vehicles with `dynamics`. A
+    /// system may write all of it.
+    VehicleAids = "engine.VehicleAids" as AckeeVehicleAidsData {
+        /// Shares, 0 without it.
+        traction: f32,
+        antilock: f32,
+        stability: f32,
+        /// How much faster or slower than the ground a wheel may turn, as a share.
+        traction_slip: f32,
+        brake_slip: f32,
+    }
+}
+
+engine_data! {
+    /// How badly a vehicle is harmed, each 0 to 1 (`AckeeVehicleDamageData`, ABI 1.66), on vehicles
+    /// with `dynamics`. A system may write it: 0 is a repair.
+    VehicleDamage = "engine.VehicleDamage" as AckeeVehicleDamageData {
+        /// The worst of its wheels; written, all of them are as bad.
+        suspension: f32,
+        aero: f32,
+        engine: f32,
+        gearbox: f32,
+    }
+}
+
+engine_data! {
+    /// A driving line (`AckeeDrivingLineData`, ABI 1.66), on entities of
+    /// [`Context::driving_line_set`] and a scene's `driving_line`. The engine's to write.
+    DrivingLine = "engine.DrivingLine" as AckeeDrivingLineData {
+        /// Metres, and the seconds it takes at the line's speeds.
+        length: f32,
+        seconds: f32,
+        /// Metres a second in its slowest place.
+        slowest: f32,
+        places: u32,
+        /// 1 where its end is its beginning.
+        closed: u32,
+    }
+}
+
+engine_data! {
+    /// Somebody driving (`AckeeDriverAgentData`, ABI 1.66), on vehicles of
+    /// [`Context::driver_agent_set`] and a scene's `driver_agent`. A system may write how they
+    /// drive, and along what.
+    DriverAgent = "engine.DriverAgent" as AckeeDriverAgentData {
+        /// The entity with the line.
+        line: Entity,
+        /// As [`DriverStyle`](crate::DriverStyle) has them.
+        skill: f32,
+        aggression: f32,
+        mistakes: f32,
+        pace: f32,
+        seed: u32,
+        /// Metres along the line and to its right, and the rounds made of a closed one.
+        distance: f32,
+        offset: f32,
+        rounds: u32,
+    }
+}
+
+engine_data! {
+    /// An entity that dents (`AckeeDeformableData`, ABI 1.66), of [`Context::deformable_set`] and a
+    /// scene's `deformable`. A system may write how it does; the rest is the engine's.
+    DeformableMesh = "engine.DeformableMesh" as AckeeDeformableData {
+        /// As [`DeformableProfile`](crate::DeformableProfile) has them.
+        harmless: f32,
+        give: f32,
+        radius: f32,
+        deepest: f32,
+        /// The depth of its deepest dent as a share of `deepest`.
+        damage: f32,
+        dents: u32,
+        /// The parts that came off or broke.
+        parts_off: u32,
+    }
+}
+
+engine_data! {
     /// A network of roads (`AckeeRoadNetworkData`, ABI 1.65), on entities of
     /// [`Context::road_network_load`] and a scene's `road_network`. A system may write its reach.
     RoadNetwork = "engine.RoadNetwork" as AckeeRoadNetworkData {

@@ -1,0 +1,9 @@
+[project]
+name = "vehicle_dynamics_rust"
+language = "rust"
+
+[game]
+scene = "../vehicle_dynamics_assets/level.ron"
+
+[window]
+title = "Ackee Vehicle Dynamics (Rust)"

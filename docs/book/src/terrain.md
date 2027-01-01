@@ -432,6 +432,9 @@ terrain: Some((
 ))
 ```
 
+`layer_materials` names a `*.physmat.ron` for each layer in the same way. What its `surface` says
+counts for [vehicles with `dynamics`](vehicles.md#what-it-drives-on), wheel by wheel (ABI 1.66).
+
 A tile takes the friction of whichever layer has the most weight at its centre, scaled down by
 the mean wetness of the grid over that tile: soaked ground keeps half its grip. It is applied
 to the collider rapier already has (`Physics::set_terrain_tile_friction`) and re-applied only

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 65
+#define ACKEE_API_VERSION_MINOR 66
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -652,6 +652,26 @@
 
 // [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
 #define ACKEE_TRAFFIC_PULLS_OVER (1 << 4)
+
+// The first minor version with vehicle dynamics, driving lines, drivers and dents (ABI 1.66, ADR
+// 0167): [`AckeeApi::vehicle_set_controls`] to [`AckeeApi::deform_part_off`].
+#define ACKEE_DYNAMICS_MINOR 66
+
+// [`AckeeVehicleControls::gear`]: whichever the gearbox chooses.
+#define ACKEE_GEAR_ANY INT32_MIN
+
+// The wheel of [`AckeeApi::vehicle_set_tyre`] and [`AckeeApi::vehicle_tyre_set_condition`] that is
+// every wheel.
+#define ACKEE_ALL_WHEELS UINT32_MAX
+
+// [`AckeeDrivetrainData::gearbox`]: it changes gear for itself.
+#define ACKEE_GEARBOX_AUTOMATIC 0
+
+// [`AckeeDrivetrainData::gearbox`]: gears are asked for, and the clutch works itself.
+#define ACKEE_GEARBOX_SEQUENTIAL 1
+
+// [`AckeeDrivetrainData::gearbox`]: gears are asked for with the clutch down.
+#define ACKEE_GEARBOX_MANUAL 2
 
 // The first minor version with networks of roads (ABI 1.65, ADR 0166):
 // [`AckeeApi::road_network_load`] to [`AckeeApi::road_network_lanes`].
@@ -1942,6 +1962,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
 #define ACKEE_API_1_62_SIZE 5104
+
+// The size of [`AckeeApi`] in ABI 1.65.
+#define ACKEE_API_1_65_SIZE 5456
 
 // The size of [`AckeeApi`] in ABI 1.64.
 #define ACKEE_API_1_64_SIZE 5416
@@ -3259,6 +3282,145 @@ typedef struct {
     // The junction, with the query term `RoadJunction`; zeroed while there is none built.
     AckeeEntity junction;
 } AckeeNetworkNode;
+
+// What a vehicle is asked to do ([`AckeeApi::vehicle_set_controls`], ABI 1.66).
+typedef struct {
+    // -1 to 1. Below 0 it brakes, and then drives backwards, where no gear is asked for.
+    float throttle;
+    // 0 to 1.
+    float brake;
+    // -1 (left) to 1 (right).
+    float steer;
+    float handbrake;
+    // How far down the clutch is, 0 to 1. Only a manual gearbox needs it.
+    float clutch;
+    // -1 is reverse, 0 neutral; `ACKEE_GEAR_ANY` leaves it to the gearbox.
+    int32_t gear;
+} AckeeVehicleControls;
+
+// A wheel's tyre and brake ([`AckeeApi::vehicle_tyre`], ABI 1.66).
+typedef struct {
+    // Degrees Celsius of its tread, its body and its brake.
+    float tread;
+    float body;
+    float brake;
+    // Kilopascals now, and when cold.
+    float pressure;
+    float cold_pressure;
+    // From 0, new, to 1.
+    float wear;
+    // The share of its grip it has, with the ground it is on.
+    float grip;
+    // Newtons on it, and that the ground pushes it with forwards and to its right.
+    float load;
+    float along;
+    float across;
+    // How much faster than the ground it turns, as a share, and the radians it slides to the right.
+    float slip;
+    float slip_angle;
+    // How far along its curve it is: it holds the most at about 2, and slides past that.
+    float slide;
+    // Radians a second.
+    float spin;
+    // How badly the wheel is bent, 0 to 1.
+    float harm;
+} AckeeVehicleTyre;
+
+// How a tyre is ([`AckeeApi::vehicle_tyre_set_condition`], ABI 1.66).
+typedef struct {
+    // Kilopascals when cold.
+    float pressure;
+    // Degrees Celsius.
+    float tread;
+    float body;
+    // 0 to 1.
+    float wear;
+} AckeeTyreCondition;
+
+// A place on the middle of a route ([`AckeeApi::driving_line_set`], ABI 1.66).
+typedef struct {
+    AckeeVec3 position;
+    // Metres to its edges.
+    float left;
+    float right;
+    // Radians its right side is turned up.
+    float bank;
+} AckeeRoutePoint;
+
+// What is to drive a line ([`AckeeApi::driving_line_set`], ABI 1.66).
+typedef struct {
+    // The share of its weight a vehicle holds across, and how much more for each square metre a
+    // second squared of speed.
+    float grip;
+    float grip_by_speed;
+    // Metres a second squared it speeds up by from rest, and brakes by.
+    float accelerate;
+    float brake;
+    // Metres a second at most.
+    float top;
+    // Metres it keeps from the edges: half its width and a little.
+    float margin;
+} AckeeLinePace;
+
+// A place on a driving line ([`AckeeApi::driving_line_at`], ABI 1.66).
+typedef struct {
+    AckeeVec3 position;
+    // The way it goes.
+    AckeeVec3 heading;
+    // Metres along the line.
+    float distance;
+    // One over the radius it bends with, below 0 to the left.
+    float bend;
+    // Metres a second, and metres a second squared it speeds up by there; below 0 it brakes.
+    float speed;
+    float gains;
+    // Metres to the route's edges.
+    float left;
+    float right;
+} AckeeLinePlace;
+
+// Where a point is by a driving line ([`AckeeApi::driving_line_nearest`], ABI 1.66).
+typedef struct {
+    // Metres along it, and to its right.
+    float distance;
+    float offset;
+} AckeeLineNearest;
+
+// How somebody drives ([`AckeeApi::driver_agent_set`], ABI 1.66).
+typedef struct {
+    // 1 drives as fast as the line says, 0 a fifth slower and less near it.
+    float skill;
+    // How close behind and beside others they go, 0 to 1.
+    float aggression;
+    // How often and how badly they go wrong, 0 to 1.
+    float mistakes;
+    // Times the line's speeds.
+    float pace;
+    // What makes their mistakes theirs.
+    uint32_t seed;
+} AckeeDriverStyle;
+
+// How an entity dents ([`AckeeApi::deformable_set`], ABI 1.66).
+typedef struct {
+    // The change of speed an impact does nothing below, metres a second.
+    float harmless;
+    // Metres it gives for each metre a second past that.
+    float give;
+    // How far about an impact it is dented, and how deep at most, metres.
+    float radius;
+    float deepest;
+} AckeeDeformableDesc;
+
+// A part of a deformable entity ([`AckeeApi::deformable_add_part`], ABI 1.66).
+typedef struct {
+    // The changes of speed past the harmless one, added up, that it takes near it; any number at 0.
+    float holds;
+    // 1 for one that breaks and is seen no more; else it comes off as a body.
+    uint32_t glass;
+    // Half the size of that body, and its mass in kilograms. A part with a collider keeps that.
+    AckeeVec3 half_extents;
+    float mass;
+} AckeeDeformPartDesc;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -6793,6 +6955,84 @@ typedef struct {
                                    uint32_t road,
                                    uint32_t *out,
                                    uint32_t capacity);
+    // Sets what a vehicle with `dynamics` is asked to do from the next physics step, clutch and gears
+    // too (ABI 1.66); it takes the place of [`AckeeApi::vehicle_set_input`]. Whether it is a vehicle.
+    bool (*vehicle_set_controls)(void *host,
+                                 AckeeEntity entity,
+                                 const AckeeVehicleControls *controls);
+    // Sets how many steps a vehicle with `dynamics` is solved in to each step of the physics (ABI 1.66):
+    // 1 to as many as make 1000 a second. Whether it is such a vehicle.
+    bool (*vehicle_set_substeps)(void *host, AckeeEntity entity, uint32_t substeps);
+    // Puts a new tyre from a `*.tyre.ron` on a wheel, or on all of them at `ACKEE_ALL_WHEELS`
+    // (ABI 1.66); an ordinary one for an empty name. False, with the reason in the log, where the file
+    // cannot be used.
+    bool (*vehicle_set_tyre)(void *host,
+                             AckeeEntity entity,
+                             uint32_t wheel,
+                             const char *file,
+                             size_t file_length);
+    // A wheel's tyre and brake as the last physics step left them (ABI 1.66).
+    bool (*vehicle_tyre)(void *host, AckeeEntity entity, uint32_t wheel, AckeeVehicleTyre *out);
+    // Sets how warm, how worn and how hard blown up a wheel's tyre is, or all of them at
+    // `ACKEE_ALL_WHEELS`, from the next physics step (ABI 1.66).
+    bool (*vehicle_tyre_set_condition)(void *host,
+                                       AckeeEntity entity,
+                                       uint32_t wheel,
+                                       const AckeeTyreCondition *condition);
+    // The newton-metres that turn the steering wheel to the right (ABI 1.66), which a game gives to
+    // whatever its player steers with. 0 for what is no vehicle with `dynamics`.
+    float (*vehicle_steering_force)(void *host, AckeeEntity entity);
+    // Sets the angle of a wing or flap of a vehicle with `dynamics`, in degrees and within its limits
+    // (ABI 1.66). Whether there is one with that number.
+    bool (*vehicle_set_aero_surface)(void *host, AckeeEntity entity, uint32_t surface, float degrees);
+    // Finds the quickest way along a route and gives it to an entity (ABI 1.66), which has the query
+    // term `DrivingLine` from then on. `points` are the middle of the route, the last joined to the
+    // first where `closed`. Whether they make one: two points or more, a little apart.
+    bool (*driving_line_set)(void *host,
+                             AckeeEntity entity,
+                             const AckeeRoutePoint *points,
+                             uint32_t count,
+                             bool closed,
+                             const AckeeLinePace *pace);
+    // The place so many metres along an entity's driving line, round and round a closed one (ABI 1.66).
+    bool (*driving_line_at)(void *host, AckeeEntity entity, float distance, AckeeLinePlace *out);
+    // How far along an entity's driving line a point is, and how far to its right (ABI 1.66). `near`
+    // is where it was last, so that a line that crosses itself is not mistaken; below 0 for the whole
+    // line.
+    bool (*driving_line_nearest)(void *host,
+                                 AckeeEntity entity,
+                                 AckeeVec3 position,
+                                 float near,
+                                 AckeeLineNearest *out);
+    // Has somebody drive a vehicle along the driving line of `line` from the next physics step
+    // (ABI 1.66). The vehicle has the query term `DriverAgent` while they do. Whether both are there.
+    bool (*driver_agent_set)(void *host,
+                             AckeeEntity entity,
+                             AckeeEntity line,
+                             const AckeeDriverStyle *style);
+    // Takes the driver of a vehicle away, and lets go of the pedals (ABI 1.66). Whether it had one.
+    bool (*driver_agent_remove)(void *host, AckeeEntity entity);
+    // Lets an entity be dented by what it hits (ABI 1.66); it has the query term `DeformableMesh` from
+    // then on. Its collider keeps its shape.
+    bool (*deformable_set)(void *host, AckeeEntity entity, const AckeeDeformableDesc *desc);
+    // Makes an entity below a deformable one a part that dents with it and comes off, or breaks
+    // (ABI 1.66). Whether it is below one that is.
+    bool (*deformable_add_part)(void *host,
+                                AckeeEntity entity,
+                                AckeeEntity part,
+                                const AckeeDeformPartDesc *desc);
+    // Dents a deformable entity at a place in the world, `push` metres its way, within `radius`
+    // (ABI 1.66).
+    bool (*deform_dent)(void *host,
+                        AckeeEntity entity,
+                        AckeeVec3 position,
+                        AckeeVec3 push,
+                        float radius);
+    // Takes the dents out of a deformable entity and puts back the parts that are still in the world
+    // (ABI 1.66). Whether it is one.
+    bool (*deform_repair)(void *host, AckeeEntity entity);
+    // Takes a part off at once, as an impact would (ABI 1.66). Whether it was one that was on.
+    bool (*deform_part_off)(void *host, AckeeEntity part);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -7354,6 +7594,116 @@ typedef struct {
     // The roads and junctions that are built now.
     uint32_t built;
 } AckeeRoadNetworkData;
+
+// A vehicle's drive as a query's column holds it: the term `Drivetrain` (ABI 1.66).
+typedef struct {
+    // `ACKEE_GEARBOX_*`. A system's to write; the rest is the engine's.
+    uint32_t gearbox;
+    int32_t gear;
+    // The gear it is going into, and the seconds until it is there.
+    int32_t next_gear;
+    float shifting;
+    // Revolutions a minute.
+    float rpm;
+    // 0 to 1: what the engine has of the throttle, and how much of it the clutch holds.
+    float throttle;
+    float clutch;
+    // Newton-metres through the clutch.
+    float torque;
+} AckeeDrivetrainData;
+
+// What helps whoever drives, as a query's column holds it: the term `VehicleAids` (ABI 1.66). All of
+// it is a system's to write.
+typedef struct {
+    // Shares, 0 without it.
+    float traction;
+    float antilock;
+    float stability;
+    // How much faster or slower than the ground a wheel may turn, as a share.
+    float traction_slip;
+    float brake_slip;
+} AckeeVehicleAidsData;
+
+// How badly a vehicle is harmed, each 0 to 1, as a query's column holds it: the term `VehicleDamage`
+// (ABI 1.66). A system may write it: 0 is a repair.
+typedef struct {
+    // The worst of its wheels; written, all of them are as bad.
+    float suspension;
+    float aero;
+    float engine;
+    float gearbox;
+} AckeeVehicleDamageData;
+
+// The data of `vehicle.Damaged`, raised on the vehicle (ABI 1.66).
+typedef struct {
+    // Where it was hit, in the world.
+    AckeeVec3 point;
+    // How much that changed its speed by, metres a second, and how bad it was, 0 to 1.
+    float change;
+    float harm;
+} AckeeVehicleDamaged;
+
+// A driving line as a query's column holds it: the term `DrivingLine` (ABI 1.66). All of it is the
+// engine's.
+typedef struct {
+    // Metres, and the seconds it takes at the line's speeds.
+    float length;
+    float seconds;
+    // Metres a second in its slowest place.
+    float slowest;
+    uint32_t places;
+    // 1 where its end is its beginning.
+    uint32_t closed;
+} AckeeDrivingLineData;
+
+// Somebody driving, as a query's column holds it: the term `DriverAgent` (ABI 1.66). Where they have
+// come to is the engine's; the rest is a system's to write.
+typedef struct {
+    // The entity with the line.
+    AckeeEntity line;
+    // As [`AckeeDriverStyle`] has them.
+    float skill;
+    float aggression;
+    float mistakes;
+    float pace;
+    uint32_t seed;
+    // Metres along the line and to its right, and the rounds made of a closed one.
+    float distance;
+    float offset;
+    uint32_t rounds;
+} AckeeDriverAgentData;
+
+// A deformable entity as a query's column holds it: the term `DeformableMesh` (ABI 1.66).
+typedef struct {
+    // As [`AckeeDeformableDesc`] has them. A system's to write; the rest is the engine's.
+    float harmless;
+    float give;
+    float radius;
+    float deepest;
+    // The depth of its deepest dent as a share of `deepest`.
+    float damage;
+    uint32_t dents;
+    // The parts that came off or broke.
+    uint32_t parts_off;
+} AckeeDeformableData;
+
+// The data of `deform.Dent`, raised on what was dented (ABI 1.66).
+typedef struct {
+    // Where, in the world.
+    AckeeVec3 point;
+    // How much it changed the speed by, metres a second, and how deep the dent is, metres.
+    float change;
+    float depth;
+    // What it hit.
+    AckeeEntity other;
+} AckeeDeformDent;
+
+// The data of `deform.PartOff`, raised on the entity the part was on (ABI 1.66).
+typedef struct {
+    AckeeEntity part;
+    // 1 where it broke, 0 where it came off.
+    uint32_t broken;
+} AckeeDeformPartOff;
 
 // The data of `gate.Pass`, raised on the gate (ABI 1.64).
 typedef struct {

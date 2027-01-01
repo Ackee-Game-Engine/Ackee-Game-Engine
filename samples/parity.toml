@@ -139,6 +139,13 @@ name = "road_network"
 frames = 300
 package = true
 
+# Three drivers on the quickest way round a route, and a car on soft tyres that hits a wall: it is
+# dented, its bumper comes off and its screen breaks.
+[[sample]]
+name = "vehicle_dynamics"
+frames = 420
+package = true
+
 [[sample]]
 # The reflections showroom. The denoiser accumulates over frames, so the screenshot is taken
 # well past the start: at 300 the camera is a fifth of the way round the hall, the water is

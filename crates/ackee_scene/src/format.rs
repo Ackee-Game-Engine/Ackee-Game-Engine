@@ -1379,6 +1379,15 @@ pub struct EntityDesc {
     /// where the entity is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub road_network: Option<crate::road_network::RoadNetworkPlace>,
+    /// The quickest way along a route, for drivers and maps (ABI 1.66, ADR 0167).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driving_line: Option<crate::vehicle_dynamics::DrivingLineDesc>,
+    /// Who drives its `vehicle` along one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_agent: Option<crate::vehicle_dynamics::DriverAgentDesc>,
+    /// It dents, and parts come off it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deformable: Option<crate::deformable::DeformableDesc>,
     /// A body of water placed here (see [`crate::water::WaterBodyDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub water_body: Option<crate::water::WaterBodyDesc>,
@@ -3703,6 +3712,10 @@ pub struct TerrainDesc {
     /// are the frictions of a dry day (see the terrain chapter's "Surface state").
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub layer_friction: Vec<f32>,
+    /// A `*.physmat.ron` for each painted layer, whose `surface` says what it is like to drive on
+    /// (ABI 1.66); a dry road for an empty name and past the end of the list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layer_materials: Vec<String>,
     /// Around cameras, tiles within this many meters stream in.
     #[reflect(step = 10.0, range(0.0, 100000.0))]
     pub load_radius: f32,
@@ -3720,6 +3733,7 @@ impl Default for TerrainDesc {
             layer: DEFAULT_LAYER.to_owned(),
             friction: 0.7,
             layer_friction: Vec::new(),
+            layer_materials: Vec::new(),
             load_radius: 500.0,
             tile_budget: 36,
         }
@@ -6048,6 +6062,9 @@ pub struct PhysicsMaterialDesc {
     pub density: f32,
     pub friction_combine: CombineRule,
     pub restitution_combine: CombineRule,
+    /// What it is like to drive on, for vehicles with `dynamics` (ABI 1.66); a dry road without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<crate::vehicle_dynamics::SurfaceMaterial>,
 }
 
 impl Default for PhysicsMaterialDesc {
@@ -6059,6 +6076,7 @@ impl Default for PhysicsMaterialDesc {
             density: collider.density,
             friction_combine: CombineRule::Average,
             restitution_combine: CombineRule::Average,
+            surface: None,
         }
     }
 }
@@ -6692,6 +6710,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         gate_progress,
         snap_points,
         road_network,
+        driving_line,
+        driver_agent,
+        deformable,
         water_body,
         buoyancy,
         swimmer,
@@ -8180,6 +8201,9 @@ mod tests {
             gate_progress: Some(vec![crate::building::GateProgressDesc::default()]),
             snap_points: Some(vec![crate::building::SnapPointDesc::default()]),
             road_network: Some(crate::road_network::RoadNetworkPlace::default()),
+            driving_line: Some(crate::vehicle_dynamics::DrivingLineDesc::default()),
+            driver_agent: Some(crate::vehicle_dynamics::DriverAgentDesc::default()),
+            deformable: Some(crate::deformable::DeformableDesc::default()),
             water_body: Some(crate::water::WaterBodyDesc::default()),
             buoyancy: Some(crate::water::BuoyancyDesc::default()),
             swimmer: Some(crate::water::SwimmerDesc::default()),

@@ -1181,6 +1181,9 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         gate_progress,
         snap_points,
         road_network,
+        driving_line,
+        driver_agent,
+        deformable,
     );
     // `level` is the editor's own and `made_from` the engine's, and neither is written.
     let own_tools = [

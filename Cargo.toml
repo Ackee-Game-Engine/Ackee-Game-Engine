@@ -11,6 +11,7 @@ members = [
     "crates/ackee_crowd",
     "crates/ackee_content",
     "crates/ackee_traffic",
+    "crates/ackee_vehicle",
     "crates/ackee_reflect",
     "crates/ackee_reflect_derive",
     "crates/ackee_platform",
@@ -104,6 +105,7 @@ members = [
     "samples/traffic_rust",
     "samples/building_rust",
     "samples/road_network_rust",
+    "samples/vehicle_dynamics_rust",
     "samples/fire_smoke_rust",
     "samples/panning_water_rust",
     "samples/starter_fps_rust",
@@ -169,6 +171,7 @@ ackee_fx = { path = "crates/ackee_fx" }
 ackee_crowd = { path = "crates/ackee_crowd" }
 ackee_content = { path = "crates/ackee_content" }
 ackee_traffic = { path = "crates/ackee_traffic" }
+ackee_vehicle = { path = "crates/ackee_vehicle" }
 ackee_platform_services = { path = "crates/ackee_platform_services" }
 ackee_ecs = { path = "crates/ackee_ecs" }
 ackee_reflect = { path = "crates/ackee_reflect" }

@@ -5593,3 +5593,16 @@ take up, and the pictures are the same.
 Run with `cargo run --release -p ackee_render --example many_lights -- --lights 40000 --town 4000
 --fade 50`, where `--fade` is in thousandths. One lamp alone in the town takes 14.8 ms a frame, so at 0.05 the lamps add
 about 8 ms.
+
+## Vehicle dynamics (ADR 0167)
+
+One step of one vehicle with `dynamics`, four wheels, on a plane, without casting for the ground. Apple
+M2, release build.
+
+| Substeps | A step |
+|---|---|
+| 1 | 4.2 µs |
+| 8 (the default, 480 a second) | 11.5 µs |
+| 16 (960 a second) | 15.7 µs |
+
+Measured by `cargo test --release -p ackee_vehicle how_long -- --ignored --nocapture`.

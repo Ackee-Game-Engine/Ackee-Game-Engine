@@ -138,6 +138,11 @@ pub struct VehicleDesc {
     /// it. A game's cars sit between.
     #[reflect(range(0.0, 1.0), step = 0.01)]
     pub roll_influence: f32,
+    /// Tyres, a drive, brakes, air and aids by physical inputs (ABI 1.66), in place of the grip,
+    /// springs, brakes and steering tilt above. How far its wheels are and turn, its engine and its
+    /// gears are still the ones here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dynamics: Option<crate::vehicle_dynamics::DynamicsDesc>,
 }
 
 impl Default for VehicleDesc {
@@ -167,6 +172,7 @@ impl Default for VehicleDesc {
             max_steer_degrees: 32.0,
             steer_speed: 180.0,
             roll_influence: 0.2,
+            dynamics: None,
         }
     }
 }

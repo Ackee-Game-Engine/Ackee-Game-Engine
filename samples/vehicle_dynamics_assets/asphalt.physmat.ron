@@ -1,0 +1,5 @@
+// Dry asphalt: a little rough, and less grip where it is wet.
+(
+    friction: 0.8,
+    surface: Some((grip: 1.0, wet_grip: 0.8, roughness: 0.004, bump_length: 3.0)),
+)

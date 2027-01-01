@@ -1,0 +1,17 @@
+// A ball beside the wall, which `Circuit` lets dent, with a cap to take off.
+(
+    name: Some("Buoy"),
+    rigid_body: Some((kind: Fixed)),
+    collider: Some((shape: Ball(radius: 0.7))),
+    transform: (scale: (1.4, 1.4, 1.4)),
+    mesh: Some(Sphere),
+    material: Some((base_color: (0.15, 0.4, 0.75, 1.0), roughness: 0.4)),
+    children: [
+        (
+            name: Some("Cap"),
+            transform: (translation: (0.0, 0.55, 0.0), scale: (0.3, 0.2, 0.3)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.95, 0.8, 0.2, 1.0), roughness: 0.5)),
+        ),
+    ],
+)

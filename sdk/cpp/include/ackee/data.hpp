@@ -201,6 +201,104 @@ struct Road {
 static_assert(sizeof(Road) == sizeof(AckeeRoadData));
 static_assert(offsetof(Road, grade) == offsetof(AckeeRoadData, grade));
 
+/// A vehicle's drive (`AckeeDrivetrainData`, ABI 1.66), on vehicles whose scene gives them
+/// `dynamics`. A system may write its gearbox.
+struct Drivetrain {
+    /// `ACKEE_GEARBOX_*`.
+    std::uint32_t gearbox = 0;
+    /// -1 is reverse, 0 neutral.
+    std::int32_t gear = 0;
+    /// The gear it is going into, and the seconds until it is there.
+    std::int32_t next_gear = 0;
+    float shifting = 0.0f;
+    /// Revolutions a minute.
+    float rpm = 0.0f;
+    /// What the engine has of the throttle, and how much of it the clutch holds, 0 to 1.
+    float throttle = 0.0f;
+    float clutch = 0.0f;
+    /// Newton-metres through the clutch.
+    float torque = 0.0f;
+};
+static_assert(sizeof(Drivetrain) == sizeof(AckeeDrivetrainData));
+static_assert(offsetof(Drivetrain, torque) == offsetof(AckeeDrivetrainData, torque));
+
+/// What helps whoever drives (`AckeeVehicleAidsData`, ABI 1.66), on vehicles with `dynamics`. A
+/// system may write all of it.
+struct VehicleAids {
+    /// Shares, 0 without it.
+    float traction = 0.0f;
+    float antilock = 0.0f;
+    float stability = 0.0f;
+    /// How much faster or slower than the ground a wheel may turn, as a share.
+    float traction_slip = 0.0f;
+    float brake_slip = 0.0f;
+};
+static_assert(sizeof(VehicleAids) == sizeof(AckeeVehicleAidsData));
+static_assert(offsetof(VehicleAids, brake_slip) == offsetof(AckeeVehicleAidsData, brake_slip));
+
+/// How badly a vehicle is harmed, each 0 to 1 (`AckeeVehicleDamageData`, ABI 1.66), on vehicles
+/// with `dynamics`. A system may write it: 0 is a repair.
+struct VehicleDamage {
+    /// The worst of its wheels; written, all of them are as bad.
+    float suspension = 0.0f;
+    float aero = 0.0f;
+    float engine = 0.0f;
+    float gearbox = 0.0f;
+};
+static_assert(sizeof(VehicleDamage) == sizeof(AckeeVehicleDamageData));
+static_assert(offsetof(VehicleDamage, gearbox) == offsetof(AckeeVehicleDamageData, gearbox));
+
+/// A driving line (`AckeeDrivingLineData`, ABI 1.66), on entities of `driving_line_set` and a
+/// scene's `driving_line`. The engine's to write.
+struct DrivingLine {
+    /// Metres, and the seconds it takes at the line's speeds.
+    float length = 0.0f;
+    float seconds = 0.0f;
+    /// Metres a second in its slowest place.
+    float slowest = 0.0f;
+    std::uint32_t places = 0;
+    /// 1 where its end is its beginning.
+    std::uint32_t closed = 0;
+};
+static_assert(sizeof(DrivingLine) == sizeof(AckeeDrivingLineData));
+static_assert(offsetof(DrivingLine, closed) == offsetof(AckeeDrivingLineData, closed));
+
+/// Somebody driving (`AckeeDriverAgentData`, ABI 1.66), on vehicles of `driver_agent_set` and a
+/// scene's `driver_agent`. A system may write how they drive, and along what.
+struct DriverAgent {
+    /// The entity with the line.
+    Entity line{};
+    /// As `DriverStyle` has them.
+    float skill = 0.0f;
+    float aggression = 0.0f;
+    float mistakes = 0.0f;
+    float pace = 0.0f;
+    std::uint32_t seed = 0;
+    /// Metres along the line and to its right, and the rounds made of a closed one.
+    float distance = 0.0f;
+    float offset = 0.0f;
+    std::uint32_t rounds = 0;
+};
+static_assert(sizeof(DriverAgent) == sizeof(AckeeDriverAgentData));
+static_assert(offsetof(DriverAgent, rounds) == offsetof(AckeeDriverAgentData, rounds));
+
+/// An entity that dents (`AckeeDeformableData`, ABI 1.66), of `deformable_set` and a scene's
+/// `deformable`. A system may write how it does; the rest is the engine's.
+struct DeformableMesh {
+    /// As `DeformableProfile` has them.
+    float harmless = 0.0f;
+    float give = 0.0f;
+    float radius = 0.0f;
+    float deepest = 0.0f;
+    /// The depth of its deepest dent as a share of `deepest`.
+    float damage = 0.0f;
+    std::uint32_t dents = 0;
+    /// The parts that came off or broke.
+    std::uint32_t parts_off = 0;
+};
+static_assert(sizeof(DeformableMesh) == sizeof(AckeeDeformableData));
+static_assert(offsetof(DeformableMesh, parts_off) == offsetof(AckeeDeformableData, parts_off));
+
 /// A network of roads (`AckeeRoadNetworkData`, ABI 1.65), on entities of `road_network_load` and a
 /// scene's `road_network`. A system may write its reach.
 struct RoadNetwork {
@@ -364,6 +462,12 @@ ACKEE_DETAIL_ENGINE_TERM(Camera, "engine.Camera")
 ACKEE_DETAIL_ENGINE_TERM(Road, "engine.Road")
 ACKEE_DETAIL_ENGINE_TERM(RoadJunction, "engine.RoadJunction")
 ACKEE_DETAIL_ENGINE_TERM(Gate, "engine.Gate")
+ACKEE_DETAIL_ENGINE_TERM(Drivetrain, "engine.Drivetrain")
+ACKEE_DETAIL_ENGINE_TERM(VehicleAids, "engine.VehicleAids")
+ACKEE_DETAIL_ENGINE_TERM(VehicleDamage, "engine.VehicleDamage")
+ACKEE_DETAIL_ENGINE_TERM(DrivingLine, "engine.DrivingLine")
+ACKEE_DETAIL_ENGINE_TERM(DriverAgent, "engine.DriverAgent")
+ACKEE_DETAIL_ENGINE_TERM(DeformableMesh, "engine.DeformableMesh")
 ACKEE_DETAIL_ENGINE_TERM(RoadNetwork, "engine.RoadNetwork")
 ACKEE_DETAIL_ENGINE_TERM(TrafficDriver, "engine.TrafficDriver")
 ACKEE_DETAIL_ENGINE_TERM(ScheduledRoute, "engine.ScheduledRoute")
@@ -910,6 +1014,39 @@ struct GatePass {
 };
 static_assert(sizeof(GatePass) == sizeof(AckeeGatePass));
 static_assert(offsetof(GatePass, flags) == offsetof(AckeeGatePass, flags));
+
+/// What `vehicle.Damaged` carries, raised on the vehicle (ABI 1.66).
+struct VehicleDamaged {
+    /// Where it was hit, in the world.
+    Vec3 point{};
+    /// How much that changed its speed by, metres a second, and how bad it was, 0 to 1.
+    float change = 0.0f;
+    float harm = 0.0f;
+};
+static_assert(sizeof(VehicleDamaged) == sizeof(AckeeVehicleDamaged));
+static_assert(offsetof(VehicleDamaged, harm) == offsetof(AckeeVehicleDamaged, harm));
+
+/// What `deform.Dent` carries, raised on what was dented (ABI 1.66).
+struct DeformDent {
+    /// Where, in the world.
+    Vec3 point{};
+    /// How much it changed the speed by, metres a second, and how deep the dent is, metres.
+    float change = 0.0f;
+    float depth = 0.0f;
+    /// What it hit.
+    Entity other{};
+};
+static_assert(sizeof(DeformDent) == sizeof(AckeeDeformDent));
+static_assert(offsetof(DeformDent, other) == offsetof(AckeeDeformDent, other));
+
+/// What `deform.PartOff` carries, raised on the entity the part was on (ABI 1.66).
+struct DeformPartOff {
+    Entity part{};
+    /// 1 where it broke, 0 where it came off.
+    std::uint32_t broken = 0;
+};
+static_assert(sizeof(DeformPartOff) == sizeof(AckeeDeformPartOff));
+static_assert(offsetof(DeformPartOff, broken) == offsetof(AckeeDeformPartOff, broken));
 
 /// One thing that fired a system.
 class SystemEvent {

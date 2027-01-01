@@ -1,0 +1,50 @@
+// The vehicle dynamics sample (ABI 1.66), for samples/vehicle_dynamics_rust and
+// samples/vehicle_dynamics_cpp.
+//
+// A dry floor and `Circuit`, which finds the quickest way round its route, sends three drivers along
+// it and drives a fourth car into the wall in the middle.
+(
+    environment: (exposure: 1.0, seed: 166),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-48.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.0, ambient: (0.1, 0.11, 0.13))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (8.0, 4.5, -9.0), look_at: Some((1.0, 0.3, -15.0))),
+            camera: Some((fov_degrees: 60.0, far: 800.0, clear_color: (0.55, 0.66, 0.78, 1.0))),
+        ),
+        (
+            name: Some("Floor"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (300.0, 0.5, 300.0)), material: Some("asphalt.physmat.ron"))),
+            children: [
+                (
+                    transform: (scale: (600.0, 1.0, 600.0)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.21, 0.23, 1.0), roughness: 0.95)),
+                ),
+            ],
+        ),
+        (
+            name: Some("Wall"),
+            transform: (translation: (0.0, 1.0, -18.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (5.0, 1.0, 0.5)))),
+            children: [
+                (
+                    transform: (scale: (10.0, 2.0, 1.0)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.85, 0.5, 0.12, 1.0), roughness: 0.8)),
+                ),
+            ],
+        ),
+        (
+            name: Some("Circuit"),
+            components: [(type: "Circuit")],
+        ),
+    ],
+)

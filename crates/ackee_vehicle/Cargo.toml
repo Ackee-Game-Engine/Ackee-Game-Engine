@@ -1,0 +1,18 @@
+[package]
+name = "ackee_vehicle"
+description = "Vehicle dynamics (ADR 0167): tyres, suspension, the drive from an engine to the wheels, brakes, air, aids, wear and harm, solved in up to a thousand steps a second, and the lines and drivers that go with them, the same to the bit on every run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_core.workspace = true
+ackee_scene.workspace = true
+# The same angles on every platform.
+libm.workspace = true
+
+[lints]
+workspace = true

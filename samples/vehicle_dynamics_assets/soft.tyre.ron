@@ -1,0 +1,8 @@
+// A soft tyre: more grip than the ordinary one, warm sooner and worn sooner.
+(
+    grip_along: 1.35,
+    grip_across: 1.3,
+    best_heat: 80.0,
+    tread_heat: 3500.0,
+    life: 20.0,
+)

@@ -15,6 +15,13 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Vehicle dynamics (ABI 1.66): `dynamics` on a `vehicle` gives it tyres from a `*.tyre.ron` that warm,
+  wear and share their grip, a clutch and gearbox, differentials, brakes that fade, wings, driving
+  aids and harm, solved up to 1000 times a second. Physics materials and terrain layers say what they
+  are like to drive on. `driving_line` finds the quickest way along a route and `driver_agent` drives
+  it. `deformable` lets any entity dent and lose its parts. Vehicles without `dynamics` are as they
+  were. See `samples/vehicle_dynamics_rust` and `samples/vehicle_dynamics_cpp`
+  ([Dynamics](docs/book/src/vehicles.md#dynamics)).
 - Large open worlds (ABI 1.65): a whole network of roads from one `*.roads.ron` file, by
   `road_network` in a scene or `road_network_load`. Its lanes are there at once; its roads,
   junctions and colliders are built near streaming sources; `road_network_line` is what a map draws.

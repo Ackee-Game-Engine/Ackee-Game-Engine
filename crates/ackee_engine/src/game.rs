@@ -147,6 +147,8 @@ pub mod labels {
     pub const INPUT_CONTEXTS: &str = "input contexts";
     /// Pre-update: starts the physics frame (clears contact events).
     pub const PHYSICS_FRAME: &str = "physics frame";
+    /// Pre-update: how the streaming sources travel, for what is loaded ahead (ADR 0166).
+    pub const LOOK_AHEAD: &str = "look ahead";
     /// Pre-update: streams terrain tiles around the streaming sources and uploads a few.
     pub const TERRAIN_STREAMING: &str = "terrain streaming";
     /// Pre-update: grows terrain foliage around the views (after streaming).
@@ -293,6 +295,9 @@ pub mod labels {
     pub const TERRAIN_TUNNELS: &str = "terrain.tunnels";
     /// Update: frees what roads and junctions whose entity has gone were made of.
     pub const WORLD_ROADS: &str = "world.roads";
+    /// Update, before [`WORLD_ROADS`]: builds the roads of networks that have come within reach of
+    /// a streaming source, and takes down those that left it (ABI 1.65).
+    pub const ROAD_NETWORKS: &str = "world.road_networks";
     /// Fixed update, after [`PHYSICS`]: gates note what passed them, and raise `gate.Pass` (ABI
     /// 1.64).
     pub const GATES: &str = "gates";
@@ -532,6 +537,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 }
             })
             .label(PHYSICS_FRAME),
+        )
+        .add_system(
+            Stage::PreUpdate,
+            // How the streaming sources travel (ADR 0166), for what is loaded ahead of them.
+            system(crate::look_ahead::update_look_ahead)
+                .label(LOOK_AHEAD)
+                .after(PHYSICS_FRAME)
+                .before(TERRAIN_STREAMING),
         )
         .add_system(
             Stage::PreUpdate,
@@ -1124,6 +1137,18 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .after(ENGINE_REQUESTS)
                 .before(RUNTIME_MESHES)
                 .before(TERRAIN_EDITS),
+        )
+        .add_system(
+            Stage::Update,
+            // Networks of roads (ABI 1.65): those near are built, and their ground levelled.
+            system(|world: &mut World| {
+                let sources = crate::level_streaming::sources(world);
+                ackee_script_host::update_road_networks(world, &sources);
+            })
+            .label(ROAD_NETWORKS)
+            .after(ENGINE_REQUESTS)
+            .before(WORLD_ROADS)
+            .before(TERRAIN_EDITS),
         )
         .add_system(
             Stage::Update,
@@ -2598,6 +2623,17 @@ pub fn spawn_scene(
     if let Some(lanes) = &scene.lanes {
         ackee_script_host::load_lanes(world, lanes);
     }
+    // And those of its networks of roads (ADR 0166), and of the ones a save has of the game's.
+    for desc in &scene.entities {
+        desc.visit(&mut |e| {
+            if let Some(network) = &e.road_network {
+                ackee_script_host::prepare_road_network(world, network);
+            }
+        });
+    }
+    for network in scene.world_edits.iter().flat_map(|edits| &edits.networks) {
+        ackee_script_host::prepare_road_network(world, network);
+    }
     let entities = scene
         .entities
         .iter()
@@ -3447,6 +3483,7 @@ fn restore_scalability(world: &mut World) {
             "shadow_distance" => scalability.shadow_distance = value,
             "shadow_cascades" => scalability.shadow_cascades = value as u32,
             "light_budget" => scalability.light_budget = value as u32,
+            "light_fade" => scalability.light_fade = value,
             "fog_beams" => scalability.fog_beams = value as u32,
             "shadow_filter" => scalability.shadow_filter = value as u32,
             "texture_budget_mb" => scalability.texture_budget_mb = value as u32,
@@ -4148,6 +4185,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         && !ackee_script_host::set_snap_points(world, entity, points)
     {
         ackee_core::log::error!("an entity has snap points that are none, or over 64");
+    }
+    // A network of roads (ADR 0166), whose lanes drivers may be on.
+    if let Some(network) = &desc.road_network {
+        ackee_script_host::load_road_network(world, entity, network, true);
     }
     // A driver on the scene's lanes (ADR 0164).
     if let Some(driver) = &desc.traffic
@@ -7891,6 +7932,10 @@ pub(crate) fn capture_entity(
         (world.get::<ackee_script_host::SnapPoints>(entity)).map(|points| points.0.clone());
     // In the traffic or out of it, as the game left it (ADR 0164).
     desc.traffic = ackee_script_host::save_driver(world, entity);
+    if desc.road_network.is_some() {
+        let edits = saves_world_edits(world);
+        desc.road_network = ackee_script_host::save_road_network(world, entity, edits);
+    }
     if let Some(host) = host {
         for component in &mut desc.components {
             let Ok(name) = host.resolve_type(&component.type_name) else {

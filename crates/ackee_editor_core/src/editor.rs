@@ -1511,6 +1511,11 @@ impl Editor {
             world_edits: game.is_some_and(|game| game.save_world_edits),
         };
         self.world.insert_resource(saves);
+        let streaming = (self.project.as_ref()).map(|p| p.manifest.streaming.look_ahead);
+        self.world
+            .insert_resource(ackee_engine::look_ahead::LookAhead::new(
+                streaming.unwrap_or_default(),
+            ));
         let stream_over = self
             .project
             .as_ref()

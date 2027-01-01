@@ -45,6 +45,7 @@ pub const FRICTION_STEP: f32 = 0.02;
 /// Somewhere terrain is needed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Source {
+    pub entity: Entity,
     /// World position.
     pub position: Vec3,
     /// How far around it tiles collide.
@@ -77,6 +78,7 @@ pub fn streaming_sources(world: &mut (impl WorldView + Hierarchy)) -> Vec<Source
         .filter_map(|(entity, collider_radius, view)| {
             let transform = world_transform(world, entity)?;
             Some(Source {
+                entity,
                 position: transform.translation,
                 collider_radius: collider_radius.max(0.0),
                 view,

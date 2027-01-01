@@ -83,6 +83,8 @@ pub struct GridStats {
     /// Whether it is holding it now.
     pub held: bool,
     pub reads: u64,
+    /// Of those, the ones for where a source was about to be ([`crate::look_ahead`]).
+    pub reads_ahead: u64,
     pub adds: u64,
     pub removes: u64,
     /// HLOD scenes shown and taken away.
@@ -138,6 +140,9 @@ pub struct WorldGrid {
 /// scene's navigation wants. A world resource.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SpawnWhole;
+
+/// Reads in progress past which no cell is read ahead.
+pub const MAX_READS_AHEAD: usize = 12;
 
 /// HLOD scenes loaded at once, at most.
 pub const MAX_HLOD_LOADS: usize = 4;
@@ -469,6 +474,35 @@ fn plan(world: &World, grid: &WorldGrid) -> Plan {
     (wanted, due)
 }
 
+/// The cells the sources will be within reach of if they keep travelling as they do, soonest
+/// first. They are loaded and no more: which cells are in the world is [`plan`]'s alone to say.
+fn plan_ahead(world: &World, grid: &WorldGrid, wanted: &BTreeSet<CellKey>) -> Vec<CellKey> {
+    let origin = (world.resource::<ackee_scene::world_origin::WorldOrigin>()).copied();
+    let mut steps: Vec<(u32, Vec3)> = Vec::new();
+    for (source, at) in crate::level_streaming::source_entities(world) {
+        let at = absolute(origin, at);
+        let places = crate::look_ahead::places(world, source, grid.settings.cell_size * 0.5);
+        steps.extend((0..).zip(places.into_iter().map(|by| at + by)));
+    }
+    steps.sort_by_key(|(step, _)| *step);
+    let mut ahead = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (_, at) in steps {
+        for layer in grid.settings.grid_layers() {
+            for cell in (grid.settings).cells_within(at.x, at.z, layer.range.max(0.0)) {
+                let key = CellKey {
+                    layer: layer.name.clone(),
+                    cell,
+                };
+                if !wanted.contains(&key) && grid.has(&key) && seen.insert(key.clone()) {
+                    ahead.push(key);
+                }
+            }
+        }
+    }
+    ahead
+}
+
 fn stream(world: &mut World, grid: &mut WorldGrid, may_hold: bool) {
     // While the clock is held, the plan is the one the hold began with: no tick has run since,
     // so nothing the sources did meanwhile (input moves them; the game's clock does not) may
@@ -491,10 +525,18 @@ fn stream(world: &mut World, grid: &mut WorldGrid, may_hold: bool) {
         world.insert_resource(AddedScenes::default());
     }
 
-    // Start loading what has come within reach.
-    for key in &wanted {
+    let ahead = plan_ahead(world, grid, &wanted);
+
+    // Start loading what has come within reach, then what is about to, a few at a time so that
+    // it is never in the way of what is needed now.
+    for (key, early) in
+        (wanted.iter().map(|key| (key, false))).chain(ahead.iter().map(|k| (k, true)))
+    {
         if grid.cells.contains_key(key) {
             continue;
+        }
+        if early && grid.reads.len() >= MAX_READS_AHEAD {
+            break;
         }
         let path = grid.path(key);
         match &grid.source {
@@ -514,6 +556,7 @@ fn stream(world: &mut World, grid: &mut WorldGrid, may_hold: bool) {
                     preloads.request(&path);
                 }
                 grid.stats.reads += 1;
+                grid.stats.reads_ahead += u64::from(early);
                 grid.cells.insert(key.clone(), CellState::Loading);
             }
         }
@@ -566,9 +609,13 @@ fn stream(world: &mut World, grid: &mut WorldGrid, may_hold: bool) {
     // Let go of what is out of reach.
     let gone: Vec<CellKey> = grid
         .cells
-        .keys()
-        .filter(|key| !wanted.contains(*key))
-        .cloned()
+        .iter()
+        .filter(|(key, state)| {
+            // One that is in the world leaves it by where the sources are, wherever they go.
+            let held = !matches!(state, CellState::Added { .. }) && ahead.contains(key);
+            !wanted.contains(*key) && !held
+        })
+        .map(|(key, _)| key.clone())
         .collect();
     for key in gone {
         let state = grid.cells.remove(&key);

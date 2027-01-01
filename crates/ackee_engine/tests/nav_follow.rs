@@ -201,6 +201,42 @@ fn a_road_over_the_trench_is_walked_and_gone_round_once_it_is_taken_away() {
     assert!(across(&world).0 > 35.0, "the bridge is gone");
 }
 
+/// A move of the world's origin is no change: nothing is baked again for it, and what was waiting
+/// to be is baked where it is now.
+#[test]
+fn a_moved_origin_bakes_nothing_again_and_loses_nothing() {
+    use ackee_engine::world_origin::{install, shift_world};
+    let (mut world, terrain, _) = field("origin", true);
+    install(&mut world, None, None);
+    let road = RoadEditDesc {
+        at: [0.0, 20.0, 10.0],
+        points: vec![[-12.0, 0.0, 0.0, 0.0], [12.0, 0.0, 0.0, 0.0]],
+        section: vec![(-3.0, 0.1, 0), (3.0, 0.1, 0)],
+        structure: 1,
+        deck: 0.5,
+        bridge_above: 2.0,
+        buried_below: 8.0,
+        support_spacing: 0.0,
+        support_width: 1.0,
+        materials: Vec::new(),
+        collider: true,
+    };
+    ackee_script_host::load_road(&mut world, &road).expect("built");
+    update_runtime_meshes(&mut world);
+    assert!(frames(&mut world, 30) > 0);
+    shift_world(&mut world, Vec3::new(2048.0, 0.0, -1024.0));
+    assert_eq!(frames(&mut world, 30), 0, "the road has not changed");
+
+    // Noted, and the origin moves before it is baked.
+    shift_world(&mut world, Vec3::new(-2048.0, 0.0, 1024.0));
+    trench(&mut world, terrain, 10.0, 6.0);
+    follow(&mut world);
+    shift_world(&mut world, Vec3::new(1024.0, 0.0, 0.0));
+    assert!(frames(&mut world, 30) > 0);
+    shift_world(&mut world, Vec3::new(-1024.0, 0.0, 0.0));
+    assert!(across(&world).0 > 35.0, "the trench is gone round");
+}
+
 #[test]
 fn a_lake_that_rises_over_the_field_is_gone_round() {
     let (mut world, _, _) = field("lake", true);

@@ -21,6 +21,9 @@ pub struct WorldEditsDesc {
     pub roads: Vec<RoadEditDesc>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub junctions: Vec<JunctionEditDesc>,
+    /// Networks of roads the game loaded (ABI 1.65).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<crate::road_network::RoadNetworkPlace>,
     /// Where gameplay may change the world, as absolute X and Z: the least and the most.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bounds: Option<([f64; 2], [f64; 2])>,

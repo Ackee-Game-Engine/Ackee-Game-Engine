@@ -85,6 +85,7 @@ pub mod level_streaming;
 pub mod lightning;
 pub mod limits;
 pub mod local_players;
+pub mod look_ahead;
 pub mod material_graphs;
 pub mod memory_report;
 pub mod mix_desk;

@@ -17,6 +17,10 @@
 //! clustered path with shadow maps for every light that asks, against which a stochastic,
 //! ray-traced direct-lighting pass would be measured (`docs/perf.md`, *Lights at scale*).
 //!
+//! `--town 4000` lays the lights along the streets of a town that many metres across instead, most
+//! of them far off, and `--fade 20` leaves out those smaller on the screen than that many
+//! thousandths (`light_fade`).
+//!
 //! `--downlevel` renders on the WebGL2-level tier, whose budget is 256 lights. `WGPU_BACKEND`
 //! picks the backend (`vulkan`, `dx12`, `gl`).
 
@@ -39,6 +43,8 @@ struct Options {
     downlevel: bool,
     shadowed: usize,
     warmup: usize,
+    town: f32,
+    fade: f32,
 }
 
 fn options() -> Options {
@@ -50,6 +56,8 @@ fn options() -> Options {
         downlevel: false,
         shadowed: 0,
         warmup: 60,
+        town: 0.0,
+        fade: 0.0,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -65,6 +73,8 @@ fn options() -> Options {
             "--frames" => options.frames = number(),
             "--downlevel" => options.downlevel = true,
             "--shadowed" => options.shadowed = number(),
+            "--town" => options.town = number() as f32,
+            "--fade" => options.fade = number() as f32 / 1000.0,
             "--warmup" => options.warmup = number(),
             other => panic!("unknown argument {other}"),
         }
@@ -174,6 +184,58 @@ fn scene(renderer: &mut Renderer, count: usize, shadowed: usize) -> World {
     world
 }
 
+/// A town at night `size` metres across: lamps of a 14 m reach along its streets, seen from a
+/// roof at one edge, so that most of the lamps are far off and small.
+fn town(renderer: &mut Renderer, count: usize, size: f32) -> World {
+    let floor = renderer.upload_mesh(&MeshData::plane(size * 1.2, 1.0));
+    let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+    let material = renderer.create_material(MaterialDesc {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        roughness: 0.7,
+        ..Default::default()
+    });
+    let mut world = World::new();
+    let edge = size * 0.5;
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 40.0, edge).looking_at(Vec3::new(0.0, 0.0, edge - 200.0), Vec3::Y),
+        Camera {
+            far: size * 1.5,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.3, -1.0, -0.4), Vec3::Y),
+        DirectionalLight {
+            intensity: 0.03,
+            ambient: [0.01, 0.01, 0.015],
+            ..Default::default()
+        },
+    ));
+    let renders = |mesh| MeshRenderer { mesh, material };
+    world.spawn_bundle((Transform::default(), renders(floor)));
+    let across = (count as f32).sqrt().ceil().max(1.0) as usize;
+    let apart = size / across as f32;
+    for i in 0..count {
+        let x = (i % across) as f32 * apart - edge;
+        let z = (i / across) as f32 * apart - edge;
+        world.spawn_bundle((
+            Transform::from_xyz(x, 6.0, z),
+            PointLight {
+                color: [1.0, 0.8, 0.5],
+                intensity: 4000.0,
+                range: 14.0,
+                ..Default::default()
+            },
+        ));
+        if i % 16 == 0 {
+            let block = Transform::from_xyz(x + apart * 0.5, 5.0, z + apart * 0.5)
+                .with_scale(Vec3::new(8.0, 10.0, 8.0));
+            world.spawn_bundle((block, renders(cube)));
+        }
+    }
+    world
+}
+
 fn main() {
     let options = options();
     let mut renderer = pollster::block_on(Renderer::headless(options.width, options.height))
@@ -189,7 +251,14 @@ fn main() {
         ambient_occlusion: Some(AmbientOcclusion::default()),
         ..Default::default()
     });
-    let world = scene(&mut renderer, options.lights, options.shadowed);
+    renderer.set_scalability(ackee_render::Scalability {
+        light_fade: options.fade,
+        ..Default::default()
+    });
+    let world = match options.town > 0.0 {
+        true => town(&mut renderer, options.lights, options.town),
+        false => scene(&mut renderer, options.lights, options.shadowed),
+    };
     let frame = |renderer: &mut Renderer| {
         let start = Instant::now();
         renderer.render_world(&world).expect("frame renders");

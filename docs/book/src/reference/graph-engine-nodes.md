@@ -1316,3 +1316,8 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `workshop_subscribe` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
 | `workshop_items` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
 | `workshop_open` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `road_network_load` | a road network is set in the scene, and what is asked of one is a map's code over lists of points; nodes are a follow-up |
+| `road_network_roads` | a road network is set in the scene, and what is asked of one is a map's code over lists of points; nodes are a follow-up |
+| `road_network_nodes` | a road network is set in the scene, and what is asked of one is a map's code over lists of points; nodes are a follow-up |
+| `road_network_line` | a road network is set in the scene, and what is asked of one is a map's code over lists of points; nodes are a follow-up |
+| `road_network_lanes` | a road network is set in the scene, and what is asked of one is a map's code over lists of points; nodes are a follow-up |

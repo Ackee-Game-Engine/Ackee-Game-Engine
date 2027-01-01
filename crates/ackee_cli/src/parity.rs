@@ -181,11 +181,12 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
             }
             // The player is named after the project, which a row with `sample` shares with
             // another row; the directory it is packaged into is the row's own.
-            let executable = dist.join(format!(
-                "{}_{language}{}",
-                sample.project_name(),
-                std::env::consts::EXE_SUFFIX
-            ));
+            let game = format!("{}_{language}", sample.project_name());
+            let executable = match cfg!(target_os = "macos") {
+                // On macOS the package is an app bundle.
+                true => dist.join(format!("{game}.app/Contents/MacOS/{game}")),
+                false => dist.join(format!("{game}{}", std::env::consts::EXE_SUFFIX)),
+            };
             let mut command = Command::new(&executable);
             command
                 .current_dir(&dist)

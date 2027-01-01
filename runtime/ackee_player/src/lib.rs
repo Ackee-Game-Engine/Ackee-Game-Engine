@@ -218,6 +218,8 @@ struct Args {
     physics_layers: ackee_project::PhysicsLayersSection,
     /// `[rules]` (ADR 0156), from `--project` or `game.toml`.
     rules: ackee_project::RulesSection,
+    /// `[streaming]` (ADR 0166).
+    streaming: ackee_project::StreamingSection,
     /// From `--project` (`[net]` in `ackee.toml`) or `game.toml`.
     net: ackee_engine::net::NetConfig,
     /// Whether `net` came from `--project`.
@@ -478,6 +480,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|e| format!("invalid `{path}`: {e}"))?;
                 args.physics_layers = manifest.physics.layers;
                 args.rules = manifest.rules;
+                args.streaming = manifest.streaming;
                 args.net = net_config(&manifest.net);
                 args.net_given = true;
                 args.dlss_project_id = manifest.project.dlss_project_id;
@@ -607,6 +610,7 @@ fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
     args.game_asks_consent |= config.game.game_asks_consent;
     args.save_version = config.game.save_version;
     args.save_world_edits = config.game.save_world_edits;
+    args.streaming = config.streaming.clone();
     args.stream_over_kb = config.game.stream_over_kb;
     args.audio_mix = config.game.audio.clone();
     args.texture_groups = config.texture_groups.clone();
@@ -1705,6 +1709,10 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     version: args.save_version,
                     world_edits: args.save_world_edits,
                 });
+            app.world_mut()
+                .insert_resource(ackee_engine::look_ahead::LookAhead::new(
+                    args.streaming.look_ahead,
+                ));
             ackee_engine::rules::start_off(app.world_mut(), &args.rules.disabled);
             // The store's services (Phase 44b): Steam for a game with an app id, where the shim
             // and Steam are there, and never in a headless run, whose report must not depend on

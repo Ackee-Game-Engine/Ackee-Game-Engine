@@ -147,14 +147,14 @@ impl Component for TrafficCar {}
 pub struct WorldTraffic {
     pub traffic: Traffic,
     /// The roads and junctions lanes were made for, and go with.
-    owners: BTreeMap<LaneId, Entity>,
+    pub(crate) owners: BTreeMap<LaneId, Entity>,
     /// Metres from a camera within which drivers that are vehicles are the physics'.
     physics_reach: f32,
     /// Whether the scene came with lanes, so that its saves do.
     authored: bool,
 }
 
-fn all(world: &mut World) -> &mut WorldTraffic {
+pub(crate) fn all(world: &mut World) -> &mut WorldTraffic {
     if world.resource::<WorldTraffic>().is_none() {
         world.insert_resource(WorldTraffic::default());
     }
@@ -212,9 +212,27 @@ pub(crate) fn lanes_from_road(
         && desc.median.is_finite()
         && desc.median >= 0.0;
     let road = from_abi_entity(road);
-    if !sound {
+    if !sound || api_roads::road_line(world, road, 0.0).is_none() {
         return 0;
     }
+    let lines = lanes_abreast(&desc, |offset| {
+        api_roads::road_line(world, road, offset).unwrap_or_default()
+    });
+    let all = all(world);
+    let laid = lay_abreast(&mut all.traffic.graph, lines, &desc);
+    for (i, &id) in laid.iter().enumerate() {
+        all.owners.insert(id, road);
+        out.set(i, id);
+    }
+    laid.len() as u32
+}
+
+/// The lines of a road's lanes, those each way from its inside out, by its `line` so many metres to
+/// the right of its middle.
+pub(crate) fn lanes_abreast(
+    desc: &AckeeRoadLanes,
+    line: impl Fn(f32) -> Vec<Vec3>,
+) -> [Vec<Vec<Vec3>>; 2] {
     // The side of the road that goes the way it was built.
     let side = match desc.flags & ACKEE_LANES_KEEP_LEFT != 0 {
         true => -1.0,
@@ -226,19 +244,30 @@ pub(crate) fn lanes_from_road(
         true => desc.median * 0.5 + desc.width * (i as f32 + 0.5),
         false => desc.width * (i as f32 + 0.5 - count as f32 * 0.5),
     };
-    let mut laid = 0;
-    for (count, way) in [(desc.forward, 1.0), (desc.backward, -1.0)] {
+    [(desc.forward, 1.0), (desc.backward, -1.0)].map(|(count, way)| {
+        (0..count)
+            .map(|i| {
+                let mut points = line(offset(i, count) * side * way);
+                if way < 0.0 {
+                    points.reverse();
+                }
+                points
+            })
+            .collect()
+    })
+}
+
+/// Lays them, as far as they can be.
+pub(crate) fn lay_abreast(
+    graph: &mut LaneGraph,
+    lines: [Vec<Vec<Vec3>>; 2],
+    desc: &AckeeRoadLanes,
+) -> Vec<LaneId> {
+    let mut laid = Vec::new();
+    for way in lines {
         let mut inner = NO_LANE;
-        for i in 0..count {
-            let Some(mut points) = api_roads::road_line(world, road, offset(i, count) * side * way)
-            else {
-                return laid;
-            };
-            if way < 0.0 {
-                points.reverse();
-            }
-            let all = all(world);
-            let Some(id) = all.traffic.graph.add(LaneDesc {
+        for points in way {
+            let Some(id) = graph.add(LaneDesc {
                 points,
                 width: desc.width,
                 speed: desc.speed,
@@ -247,13 +276,11 @@ pub(crate) fn lanes_from_road(
             }) else {
                 return laid;
             };
-            all.owners.insert(id, road);
             if inner != NO_LANE {
-                all.traffic.graph.set_beside(inner, id);
+                graph.set_beside(inner, id);
             }
             inner = id;
-            out.set(laid as usize, id);
-            laid += 1;
+            laid.push(id);
         }
     }
     laid
@@ -266,16 +293,41 @@ pub(crate) fn lanes_join(
     speed: f32,
 ) -> u32 {
     let junction = from_abi_entity(junction);
-    let (Some(mouths), Some(graph)) = (api_roads::junction_mouths(world, junction), graph(world))
-    else {
+    let Some(mouths) = api_roads::junction_mouths(world, junction) else {
         return 0;
     };
+    let Some(all) = world.resource_mut::<WorldTraffic>() else {
+        return 0;
+    };
+    let graph = &mut all.traffic.graph;
+    let lanes: Vec<LaneId> = (graph.lanes())
+        .filter(|(_, lane)| !lane.connector)
+        .map(|(id, _)| id)
+        .collect();
+    let ways = lay_ways(graph, &lanes, &mouths, |_| speed);
+    for (_, made) in &ways {
+        if let Some(way) = made {
+            all.owners.insert(*way, junction);
+        }
+    }
+    ways.len() as u32
+}
+
+/// Leads those of the lanes `among` that end at each of a junction's mouths into those that begin at the others, at
+/// the speed `speed` says for the lane come from. Answers that lane, and the connector where one was
+/// laid, for each way.
+pub(crate) fn lay_ways(
+    graph: &mut LaneGraph,
+    among: &[LaneId],
+    mouths: &[(Vec3, Vec3, f32)],
+    speed: impl Fn(LaneId) -> f32,
+) -> Vec<(LaneId, Option<LaneId>)> {
     // The lanes that end and begin at each road's mouth, from its left to its right as they go.
     let at_mouth = |middle: Vec3, heading: Vec3, half: f32, arrives: bool| {
         let right = Vec3::new(-heading.z, 0.0, heading.x);
-        let mut found: Vec<(f32, LaneId, i32)> = (graph.lanes())
-            .filter(|(_, lane)| !lane.connector)
-            .filter_map(|(id, lane)| {
+        let mut found: Vec<(f32, LaneId, i32)> = (among.iter())
+            .filter_map(|&id| {
+                let lane = graph.lane(id)?;
                 let (at, way) = lane.at(if arrives { lane.length() } else { 0.0 });
                 let (from, along) = (at - middle, if arrives { 1.0 } else { -1.0 });
                 let here = from.dot(heading).abs() < 1.5
@@ -310,18 +362,13 @@ pub(crate) fn lanes_join(
             }
         }
     }
-    let all = all(world);
-    let mut laid = 0;
-    for (from, to, priority) in ways {
-        let before = all.traffic.graph.last_id();
-        if let Some(way) = all.traffic.graph.connect(from, to, speed, priority) {
-            laid += 1;
-            if way > before {
-                all.owners.insert(way, junction);
-            }
-        }
-    }
-    laid
+    (ways.into_iter())
+        .filter_map(|(from, to, priority)| {
+            let before = graph.last_id();
+            let way = graph.connect(from, to, speed(from), priority)?;
+            Some((from, (way > before).then_some(way)))
+        })
+        .collect()
 }
 
 pub(crate) fn lane_connect(

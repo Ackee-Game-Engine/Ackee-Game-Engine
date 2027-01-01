@@ -1438,6 +1438,33 @@ struct RoadProfile {
     }
 };
 
+/// A road of a network (ABI 1.65, `Component::road_network_roads`).
+struct NetworkRoad {
+    /// Its id in the file, and its nodes'.
+    std::uint32_t id = 0;
+    std::uint32_t from = 0;
+    std::uint32_t to = 0;
+    /// What its style says a map draws it as.
+    std::uint32_t map = 0;
+    float length = 0.0f;
+    float width = 0.0f;
+    /// As it stands, with the query term `Road`, while it is built.
+    std::optional<Entity> road;
+};
+
+/// A node of a network (ABI 1.65, `Component::road_network_nodes`).
+struct NetworkNode {
+    /// Its id in the file.
+    std::uint32_t id = 0;
+    Vec3 position;
+    /// Metres from it that its roads stop short.
+    float radius = 0.0f;
+    /// How many roads meet there.
+    std::uint32_t roads = 0;
+    /// The junction, with the query term `RoadJunction`, while one is built.
+    std::optional<Entity> junction;
+};
+
 /// How something is put down (ABI 1.64, `Component::place_cast`).
 struct PlaceRules {
     /// It stands along the surface, not upright.
@@ -8003,6 +8030,81 @@ protected:
             return std::nullopt;
         }
         return std::pair{Vec3{min.x, min.y, min.z}, Vec3{max.x, max.y, max.z}};
+    }
+
+    // ----- ABI 1.65: networks of roads (ADR 0166) ----------------------------------------------
+    //
+    // The Rust SDK's calls, answer for answer; nothing on a host older than 1.65. What is asked of a
+    // network is there whether its roads are built or not.
+
+    [[nodiscard]] bool has_road_networks() const { return api().abi_minor >= ACKEE_ROAD_NETWORKS_MINOR; }
+    /// Lays the network of roads in a `*.roads.ron` of the game's and answers its entity, which has
+    /// the query term `RoadNetwork`; despawning it takes the network away. Its lanes are there at
+    /// once. Its roads and junctions are built within `reach` metres of a streaming source, or all of
+    /// them at 0. None where the file cannot be used, with the reason in the log.
+    std::optional<Entity> road_network_load(std::string_view file, float reach = 0.0f) {
+        if (!has_road_networks()) {
+            return std::nullopt;
+        }
+        return built(api().road_network_load(context().host, file.data(), file.size(), reach));
+    }
+    /// A network's roads, in the file's order.
+    [[nodiscard]] std::vector<NetworkRoad> road_network_roads(Entity network) const {
+        if (!has_road_networks()) {
+            return {};
+        }
+        const auto out = all_of<AckeeNetworkRoad>(256, [&](AckeeNetworkRoad* at, std::uint32_t room) {
+            return api().road_network_roads(context().host, network.raw(), at, room);
+        });
+        std::vector<NetworkRoad> roads;
+        roads.reserve(out.size());
+        for (const AckeeNetworkRoad& r : out) {
+            roads.push_back(NetworkRoad{r.id, r.from, r.to, r.map, r.length, r.width, built(r.road)});
+        }
+        return roads;
+    }
+    /// A network's nodes, in the file's order.
+    [[nodiscard]] std::vector<NetworkNode> road_network_nodes(Entity network) const {
+        if (!has_road_networks()) {
+            return {};
+        }
+        const auto out = all_of<AckeeNetworkNode>(256, [&](AckeeNetworkNode* at, std::uint32_t room) {
+            return api().road_network_nodes(context().host, network.raw(), at, room);
+        });
+        std::vector<NetworkNode> nodes;
+        nodes.reserve(out.size());
+        for (const AckeeNetworkNode& n : out) {
+            nodes.push_back(NetworkNode{n.id, Vec3{n.position.x, n.position.y, n.position.z}, n.radius,
+                                        n.roads, built(n.junction)});
+        }
+        return nodes;
+    }
+    /// The line of a road of a network, by the file's id, `offset` metres to the right of its middle
+    /// on its surface, from its first node's end: what a map draws.
+    [[nodiscard]] std::vector<Vec3> road_network_line(Entity network, std::uint32_t road,
+                                                      float offset = 0.0f) const {
+        if (!has_road_networks()) {
+            return {};
+        }
+        const auto out = all_of<AckeeVec3>(128, [&](AckeeVec3* at, std::uint32_t room) {
+            return api().road_network_line(context().host, network.raw(), road, offset, at, room);
+        });
+        std::vector<Vec3> line;
+        line.reserve(out.size());
+        for (const AckeeVec3& p : out) {
+            line.push_back(Vec3{p.x, p.y, p.z});
+        }
+        return line;
+    }
+    /// The lanes of a road of a network, by the file's id: those from its first node to its second,
+    /// then those back, each from the inside out.
+    [[nodiscard]] std::vector<LaneId> road_network_lanes(Entity network, std::uint32_t road) const {
+        if (!has_road_networks()) {
+            return {};
+        }
+        return lane_ids(all_of<std::uint32_t>(16, [&](std::uint32_t* at, std::uint32_t room) {
+            return api().road_network_lanes(context().host, network.raw(), road, at, room);
+        }));
     }
 
     // ----- ABI 1.64: building tools and players' content (ADR 0165) ---------------------------

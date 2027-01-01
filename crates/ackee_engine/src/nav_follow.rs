@@ -12,6 +12,7 @@ use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
 use ackee_nav::NavWorld;
 use ackee_physics::{Collider, ColliderMesh, WaterBodyComponent};
+use ackee_scene::Transform;
 use ackee_scene::hierarchy::world_transform;
 use ackee_script_host::RuntimeMeshOf;
 use ackee_terrain::{CELL_RESOLUTION, TerrainStream, TileRect};
@@ -33,11 +34,28 @@ pub struct NavFollow {
     waiting: Vec<Box3>,
     quiet: u32,
     waited: u32,
-    meshes: Seen<((u64, u64), String)>,
+    meshes: Seen<((u64, u64), Transform)>,
     water: Seen<i32>,
 }
 
 impl NavFollow {
+    /// The world moved by `-delta`, and what was seen in it with it.
+    pub(crate) fn shift_origin(&mut self, delta: Vec3) {
+        let places = (self.waiting.iter_mut())
+            .chain(self.meshes.values_mut().map(|(_, place)| place))
+            .chain(self.water.values_mut().map(|(_, place)| place));
+        for (low, high) in places {
+            *low -= delta;
+            *high -= delta;
+        }
+        for ((_, place), _) in self.meshes.values_mut() {
+            place.translation -= delta;
+        }
+        for (level, _) in self.water.values_mut() {
+            *level -= (delta.y * 10.0).round() as i32;
+        }
+    }
+
     fn add(&mut self, (mut min, mut max): Box3) {
         self.quiet = 0;
         // Boxes that touch are one, so no tile is baked twice for them.
@@ -80,14 +98,14 @@ fn bounds_of(points: impl Iterator<Item = Vec3>) -> Box3 {
 }
 
 /// The runtime meshes that stand still and can be stood on.
-fn meshes(world: &World, was: &Seen<((u64, u64), String)>) -> Seen<((u64, u64), String)> {
+fn meshes(world: &World, was: &Seen<((u64, u64), Transform)>) -> Seen<((u64, u64), Transform)> {
     world
         .query_ref::<(Entity, &RuntimeMeshOf, &Collider)>()
         .filter_map(|(entity, worn, _)| Some((entity, worn.dressed?)))
         .filter(|(entity, _)| is_static(world, *entity))
         .filter_map(|(entity, dressed)| {
             let place = world_transform(world, entity)?;
-            let state = (dressed, format!("{place:?}"));
+            let state = (dressed, place);
             let key = entity.to_bits();
             let bounds = match was.get(&key) {
                 Some((old, bounds)) if *old == state => *bounds,

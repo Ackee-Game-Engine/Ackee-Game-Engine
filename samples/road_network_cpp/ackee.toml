@@ -1,0 +1,9 @@
+[project]
+name = "road_network_cpp"
+language = "cpp"
+
+[game]
+scene = "../road_network_assets/level.ron"
+
+[window]
+title = "Ackee Road Network (C++)"

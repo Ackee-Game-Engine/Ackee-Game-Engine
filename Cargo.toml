@@ -103,6 +103,7 @@ members = [
     "samples/roads_rust",
     "samples/traffic_rust",
     "samples/building_rust",
+    "samples/road_network_rust",
     "samples/fire_smoke_rust",
     "samples/panning_water_rust",
     "samples/starter_fps_rust",

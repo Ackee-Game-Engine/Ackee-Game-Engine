@@ -119,6 +119,9 @@ pub struct GameFile {
     /// The project's `[rules]` (ADR 0156); left out without any.
     #[serde(default, skip_serializing_if = "crate::RulesSection::is_empty")]
     pub rules: crate::RulesSection,
+    /// The project's `[streaming]` (ADR 0166); left out while it is the default.
+    #[serde(default, skip_serializing_if = "crate::StreamingSection::is_default")]
+    pub streaming: crate::StreamingSection,
 }
 
 fn is_default_net(net: &crate::NetSection) -> bool {
@@ -397,6 +400,7 @@ mod tests {
             texture_groups: Default::default(),
             graphics: Default::default(),
             rules: Default::default(),
+            streaming: crate::StreamingSection { look_ahead: 2.5 },
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));

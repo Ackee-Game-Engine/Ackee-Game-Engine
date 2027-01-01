@@ -301,6 +301,16 @@ impl TerrainStreamer {
 
     /// Advances streaming for these requests. Blocks only to load tiles a request requires.
     pub fn update(&mut self, requests: &[StreamingRequest]) -> StreamingUpdate {
+        self.update_ahead(requests, &[])
+    }
+
+    /// [`update`](Self::update), with requests for where the sources are about to be, each with
+    /// the metres until they are. Those tiles load in the background after the nearer ones.
+    pub fn update_ahead(
+        &mut self,
+        requests: &[StreamingRequest],
+        ahead: &[(StreamingRequest, f32)],
+    ) -> StreamingUpdate {
         self.update += 1;
         let mut update = StreamingUpdate::default();
         self.finish_reads(&mut update);
@@ -309,7 +319,9 @@ impl TerrainStreamer {
         // request are visited, and only those the terrain has (a sparse one lacks most).
         let mut distances: HashMap<(u32, u32), f32> = HashMap::new();
         let mut required = HashSet::new();
-        for request in requests {
+        for (request, later) in (requests.iter().map(|r| (r, 0.0)))
+            .chain(ahead.iter().map(|(r, later)| (r, later.max(0.0))))
+        {
             let reach = request.reach.max(request.required).max(0.0);
             for (x, z) in tiles_near(&self.layout, request.position, reach) {
                 if !self.manifest.has_tile(x, z) {
@@ -318,7 +330,7 @@ impl TerrainStreamer {
                 let distance = tile_distance(&self.layout, x, z, request.position);
                 if distance <= reach {
                     let nearest = distances.entry((x, z)).or_insert(f32::INFINITY);
-                    *nearest = nearest.min(distance);
+                    *nearest = nearest.min(distance + later);
                 }
                 if request.required > 0.0 && distance <= request.required {
                     required.insert((x, z));

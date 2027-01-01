@@ -1194,4 +1194,14 @@ ackee_abi_core::abi_table! {
         host => crate::api_content::workshop_items;
     workshop_open(item: u64) -> bool = false;
         host => crate::api_content::workshop_open;
+    road_network_load(file: Str, reach: f32) -> AckeeEntity = AckeeEntity::default();
+        host => crate::api_road_networks::road_network_load;
+    road_network_roads(network: AckeeEntity, out: SliceOut<AckeeNetworkRoad, u32>) -> u32 = 0;
+        host => crate::api_road_networks::road_network_roads;
+    road_network_nodes(network: AckeeEntity, out: SliceOut<AckeeNetworkNode, u32>) -> u32 = 0;
+        host => crate::api_road_networks::road_network_nodes;
+    road_network_line(network: AckeeEntity, road: u32, offset: f32, out: SliceOut<AckeeVec3, u32>) -> u32 = 0;
+        host => crate::api_road_networks::road_network_line;
+    road_network_lanes(network: AckeeEntity, road: u32, out: SliceOut<u32, u32>) -> u32 = 0;
+        host => crate::api_road_networks::road_network_lanes;
 }

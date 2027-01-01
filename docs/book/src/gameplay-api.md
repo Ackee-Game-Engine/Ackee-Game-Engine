@@ -326,6 +326,55 @@ A scene file holds lanes under `lanes` and a driver under its entity's `traffic`
 
 `samples/traffic_rust` and `samples/traffic_cpp` lay lanes on four roads and their crossing, with cars that wander, one that is sent from place to place, a bus with a timetable and a light.
 
+### A whole network from a file
+
+ABI 1.65 ([ADR 0166](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0166-large-open-worlds.md)). A `*.roads.ron` among the assets says what the roads of a town or a country look like, where they meet and where they go:
+
+```ron
+// town.roads.ron
+(
+    styles: {
+        "street": (
+            // Left to right: metres from the middle, metres up, and the material's slot.
+            section: [(-5.5, 0.15, 1), (-4.0, 0.15, 1), (-4.0, 0.0, 0), (4.0, 0.0, 1), (4.0, 0.15, 1), (5.5, 0.15, 1)],
+            materials: [Some(File("materials/asphalt.material.ron")), Some(File("materials/kerb.material.ron"))],
+            stop_line: 0.4,
+            level_ground: true,
+            lanes: Some((forward: 1, backward: 1, speed: 13.0)),
+            map: 1, // a number of your own, for the map
+        ),
+    },
+    nodes: [(id: 1, at: (0.0, 21.5, 0.0)), (id: 2, at: (180.0, 22.0, 0.0)), (id: 3, at: (180.0, 20.0, 240.0))],
+    roads: [
+        (id: 1, style: "street", from: 1, to: 2),
+        (id: 2, style: "street", from: 2, to: 3, through: [(210.0, 21.0, 120.0)]),
+    ],
+)
+```
+
+Put it in the world with `road_network: Some((file: "town.roads.ron", reach: 400.0))` on a scene's entity, or while playing:
+
+```rust
+let town = ctx.road_network_load("town.roads.ron", 400.0)?;
+```
+
+```cpp
+const auto town = road_network_load("town.roads.ron", 400.0f);
+```
+
+Its lanes are there at once, all of them, so routes and traffic cross the whole map. Its roads and junctions, with their colliders, are built within `reach` metres of a streaming source and taken away behind it; at 0 they are all built. Places are absolute, so where the entity stands doesn't matter. Despawning it takes the network away.
+
+| Call | |
+|---|---|
+| `road_network_roads` | Each road's id, nodes, length, width and `map` number, and its entity while it is built |
+| `road_network_nodes` | Each node's place, how many roads meet there, and its junction while it is built |
+| `road_network_line` | A road's line, or one beside it, for a map |
+| `road_network_lanes` | A road's lanes: those the way it goes, then those back |
+
+The query term [`RoadNetwork`](data-and-systems.md#the-engines-own-data) has the totals and a `reach` that systems may write. A save keeps which file it was and which ground it has levelled, with the traffic on it. `ackee package` checks the file. The editor doesn't draw the roads until the scene plays.
+
+`samples/road_network_rust` and `samples/road_network_cpp` fly over a town of 17 roads with a car on every lane, and draw its map and a route across it.
+
 ## Building and sharing
 
 ABI 1.64. Placing things on grids and snap points, gates that count rounds, and packages players save, check and share have a page of their own: [Building and sharing](player-content.md).

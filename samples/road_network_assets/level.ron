@@ -1,0 +1,37 @@
+// The road_network sample (ABI 1.65), for samples/road_network_rust and samples/road_network_cpp.
+//
+// A floor and `Town`, which lays the network in town.roads.ron on it, sends cars along its lanes
+// and draws its map. The camera flies over the town: the roads are built where it is, and the cars
+// and the map do not need them to be.
+(
+    environment: (exposure: 1.0, seed: 165),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-48.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.0, ambient: (0.06, 0.07, 0.08))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (-150.0, 75.0, 110.0), look_at: Some((-130.0, 0.0, 0.0))),
+            camera: Some((fov_degrees: 60.0, far: 1200.0, clear_color: (0.55, 0.66, 0.78, 1.0))),
+        ),
+        (
+            name: Some("Floor"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (500.0, 0.5, 400.0)))),
+            children: [
+                (
+                    transform: (scale: (1000.0, 1.0, 800.0)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.24, 0.33, 0.2, 1.0), roughness: 0.95)),
+                ),
+            ],
+        ),
+        (
+            name: Some("Town"),
+            components: [(type: "Town")],
+        ),
+    ],
+)

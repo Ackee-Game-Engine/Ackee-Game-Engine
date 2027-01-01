@@ -147,6 +147,32 @@ pub struct Manifest {
     /// `[rules]`: the engine's rules the game switches off (ADR 0156).
     #[serde(default)]
     pub rules: RulesSection,
+    /// `[streaming]`: how a large world streams in (ADR 0166).
+    #[serde(default)]
+    pub streaming: StreamingSection,
+}
+
+/// The most seconds `[streaming] look_ahead` can say.
+pub const MAX_LOOK_AHEAD: f32 = 30.0;
+
+/// `[streaming]` in `ackee.toml` and `game.toml` (ADR 0166).
+///
+/// ```toml
+/// [streaming]
+/// look_ahead = 4.0
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StreamingSection {
+    /// Seconds ahead along the way the camera and the other streaming sources travel that
+    /// cells, levels and terrain are loaded for; 0, the default, for none.
+    pub look_ahead: f32,
+}
+
+impl StreamingSection {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// `[rules]` in `ackee.toml` and `game.toml` (ADR 0156): the schedule's rules (named systems,

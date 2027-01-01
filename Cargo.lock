@@ -5949,6 +5949,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "road_network_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
 name = "roads_rust"
 version = "0.1.0"
 dependencies = [

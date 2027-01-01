@@ -142,6 +142,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         gate: differs(&template.gate, &edited.gate),
         gate_progress: differs(&template.gate_progress, &edited.gate_progress),
         snap_points: differs(&template.snap_points, &edited.snap_points),
+        road_network: differs(&template.road_network, &edited.road_network),
         made_from: None,
         water_body: differs(&template.water_body, &edited.water_body),
         buoyancy: differs(&template.buoyancy, &edited.buoyancy),

@@ -44,6 +44,10 @@ pub struct Scalability {
     /// The most local lights listed in a view, nearest first, after the frustum. Never more
     /// than the tier's own budget, which is also the default.
     pub light_budget: u32,
+    /// How small a local light may get on the screen before it is left out: its reach as a share
+    /// of half the view's height, 0 to 1. It fades from one and a half times that size down. 0
+    /// (the default) draws every light whatever its size.
+    pub light_fade: f32,
     /// The most spot lights given a fog shaft, brightest first (the camera's own lamp always
     /// first). The default is every one the renderer can draw.
     pub fog_beams: u32,
@@ -119,6 +123,7 @@ impl Default for Scalability {
             shadow_distance: 0.0,
             shadow_cascades: 0,
             light_budget: MAX_BUDGET,
+            light_fade: 0.0,
             fog_beams: MAX_BUDGET,
             shadow_filter: 0,
             texture_budget_mb: 0,
@@ -156,6 +161,10 @@ impl Scalability {
             },
             shadow_cascades: self.shadow_cascades.min(8),
             light_budget: self.light_budget.min(MAX_BUDGET),
+            light_fade: match self.light_fade.is_finite() {
+                true => self.light_fade.clamp(0.0, 1.0),
+                false => plain.light_fade,
+            },
             fog_beams: self.fog_beams.min(MAX_BUDGET),
             shadow_filter: self.shadow_filter.min(2),
             texture_budget_mb: self.texture_budget_mb.min(MAX_TEXTURE_BUDGET_MB),
@@ -163,6 +172,15 @@ impl Scalability {
                 true => self.particle_density.clamp(0.0, 1.0),
                 false => plain.particle_density,
             },
+        }
+    }
+
+    /// What is left of a local light whose reach covers `size` of half the view's height: all of
+    /// it down to one and a half times [`Scalability::light_fade`], and nothing at that.
+    pub fn light_share(&self, size: f32) -> f32 {
+        match self.light_fade > 0.0 {
+            true => ((size / self.light_fade - 1.0) * 2.0).clamp(0.0, 1.0),
+            false => 1.0,
         }
     }
 

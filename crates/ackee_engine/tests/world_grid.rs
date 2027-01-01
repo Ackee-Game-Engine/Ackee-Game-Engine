@@ -203,16 +203,20 @@ struct Walked {
     /// The world each tick of game time started from, after the walk's input.
     at: Vec<String>,
     held_frames: u64,
+    /// The ticks the clock was held before, however long.
+    waits: usize,
+    reads_ahead: u64,
     frames: usize,
     slowest: Duration,
 }
 
-fn replay(name: &str, delay: Duration) -> Walked {
+fn replay(name: &str, delay: Duration, look_ahead: f32, pace: Duration) -> Walked {
     ackee_engine::vfs::set_worker_delay(delay);
     let dir = assets(name);
     let mut sim = run(&dir);
+    (sim.world_mut()).insert_resource(ackee_engine::look_ahead::LookAhead::new(look_ahead));
     let mut at = Vec::new();
-    let mut frames = 0;
+    let (mut frames, mut waits, mut waited) = (0, 0, false);
     let mut slowest = Duration::ZERO;
     let begun = Instant::now();
     loop {
@@ -269,17 +273,23 @@ fn replay(name: &str, delay: Duration) -> Walked {
         // A held frame runs no tick; the frame that does starts from what the held ones left.
         if ticks(sim.world()) > tick {
             at.push(before);
+            waits += usize::from(std::mem::take(&mut waited));
+            std::thread::sleep(pace);
+        } else {
+            waited = true;
         }
     }
-    let held_frames = sim
+    let stats = sim
         .world()
         .resource::<WorldGrid>()
-        .map(|g| g.stats.held_frames)
+        .map(|g| g.stats)
         .unwrap();
     ackee_engine::vfs::set_worker_delay(Duration::ZERO);
     Walked {
         at,
-        held_frames,
+        held_frames: stats.held_frames,
+        waits,
+        reads_ahead: stats.reads_ahead,
         frames,
         slowest,
     }
@@ -287,9 +297,9 @@ fn replay(name: &str, delay: Duration) -> Walked {
 
 #[test]
 fn a_walk_across_four_kilometres_replays_byte_identically_on_a_slow_disk() {
-    let fast = replay("fast", Duration::ZERO);
+    let fast = replay("fast", Duration::ZERO, 0.0, Duration::ZERO);
     let delay = Duration::from_millis(120);
-    let slow = replay("slow", delay);
+    let slow = replay("slow", delay, 0.0, Duration::ZERO);
     eprintln!(
         "fast: {} frames, {} held; slow: {} frames, {} held, slowest frame {:?}",
         fast.frames, fast.held_frames, slow.frames, slow.held_frames, slow.slowest
@@ -335,6 +345,32 @@ fn a_walk_across_four_kilometres_replays_byte_identically_on_a_slow_disk() {
     );
     // The night's lamps are held back: the layer is off.
     assert!(fast.at.iter().all(|s| !s.contains("lamp")));
+}
+
+/// ADR 0166: with `look_ahead`, the cells along the way are read before they are within reach, so
+/// the clock is held for far fewer of them, and the world at every tick is the one it always was.
+#[test]
+fn a_flight_that_looks_ahead_waits_less_and_changes_nothing() {
+    let delay = Duration::from_millis(20);
+    // A game's frames take time, which is what a read ahead is done in.
+    let pace = Duration::from_millis(8);
+    let plain = replay("plain", delay, 0.0, pace);
+    // 1.4 km a second: three quarters of one is four cells.
+    let ahead = replay("ahead", delay, 0.75, pace);
+    eprintln!(
+        "held for {} of {} ticks, looking ahead for {}; {} read ahead",
+        plain.waits,
+        plain.at.len(),
+        ahead.waits,
+        ahead.reads_ahead
+    );
+    assert_eq!(plain.reads_ahead, 0);
+    assert!(ahead.reads_ahead > 20);
+    assert!(ahead.waits * 3 < plain.waits);
+    assert!(
+        plain.at == ahead.at,
+        "what is loaded ahead is not in the world"
+    );
 }
 
 /// ABI 1.51: the scripts' bridge answers each cell's state (none, idle, loading, loaded, in

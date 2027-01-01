@@ -128,6 +128,22 @@ engine_data! {
 }
 
 engine_data! {
+    /// A network of roads (`AckeeRoadNetworkData`, ABI 1.65), on entities of
+    /// [`Context::road_network_load`] and a scene's `road_network`. A system may write its reach.
+    RoadNetwork = "engine.RoadNetwork" as AckeeRoadNetworkData {
+        /// Metres from a streaming source within which its roads are built; everywhere at 0.
+        reach: f32,
+        /// Metres of all its roads together.
+        length: f32,
+        roads: u32,
+        junctions: u32,
+        lanes: u32,
+        /// The roads and junctions that are built now.
+        built: u32,
+    }
+}
+
+engine_data! {
     /// A gate (`AckeeGateData`, ABI 1.64), on entities of [`Context::gate_set`] and a scene's
     /// `gate`. A system may write all but what it counts.
     Gate = "engine.Gate" as AckeeGateData {

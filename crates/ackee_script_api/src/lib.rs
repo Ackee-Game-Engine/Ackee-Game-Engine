@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 64;
+pub const ACKEE_API_VERSION_MINOR: u32 = 65;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -546,6 +546,9 @@ pub const ACKEE_TRAFFIC_LOST: u32 = 1 << 2;
 pub const ACKEE_TRAFFIC_PHYSICAL: u32 = 1 << 3;
 /// [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
 pub const ACKEE_TRAFFIC_PULLS_OVER: u32 = 1 << 4;
+/// The first minor version with networks of roads (ABI 1.65, ADR 0166):
+/// [`AckeeApi::road_network_load`] to [`AckeeApi::road_network_lanes`].
+pub const ACKEE_ROAD_NETWORKS_MINOR: u32 = 65;
 /// The first minor version with building tools and players' content (ABI 1.64, ADR 0165):
 /// [`AckeeApi::place_cast`] to [`AckeeApi::workshop_open`].
 pub const ACKEE_BUILDING_MINOR: u32 = 64;
@@ -6864,6 +6867,104 @@ pub struct AckeeApi {
     /// Opens an item's page in the store's overlay, or the game's whole Workshop at 0 (ABI 1.64),
     /// where the player finds, rates and reports items. Whether there was an overlay to open.
     pub workshop_open: unsafe extern "C" fn(host: *mut c_void, item: u64) -> bool,
+
+    // ----- ABI 1.65: networks of roads (ADR 0166). ---------------------------------------------
+    //
+    // `ACKEE_ROAD_NETWORKS_MINOR`.
+    /// Lays a network of roads from a `*.roads.ron` of the game's (ABI 1.65) and answers its entity,
+    /// which has the query term `RoadNetwork`; despawning it takes the network away. Its lanes are
+    /// there at once. Its roads and junctions are built within `reach` metres of a streaming source,
+    /// or all of them at 0. Zeroed where the file cannot be used, with the reason in the log.
+    pub road_network_load: unsafe extern "C" fn(
+        host: *mut c_void,
+        file: *const c_char,
+        file_length: usize,
+        reach: f32,
+    ) -> AckeeEntity,
+    /// A network's roads, in the file's order (ABI 1.65). Answers how many; `out` gets as many as
+    /// fit.
+    pub road_network_roads: unsafe extern "C" fn(
+        host: *mut c_void,
+        network: AckeeEntity,
+        out: *mut AckeeNetworkRoad,
+        capacity: u32,
+    ) -> u32,
+    /// A network's nodes, in the file's order (ABI 1.65). Answers how many; `out` gets as many as
+    /// fit.
+    pub road_network_nodes: unsafe extern "C" fn(
+        host: *mut c_void,
+        network: AckeeEntity,
+        out: *mut AckeeNetworkNode,
+        capacity: u32,
+    ) -> u32,
+    /// The line of a road of a network, by the file's id, `offset` metres to the right of its middle
+    /// on its surface, from its first node's end (ABI 1.65): what a map draws. It is there whether
+    /// the road is built or not. Answers how many points; `out` gets as many as fit.
+    pub road_network_line: unsafe extern "C" fn(
+        host: *mut c_void,
+        network: AckeeEntity,
+        road: u32,
+        offset: f32,
+        out: *mut AckeeVec3,
+        capacity: u32,
+    ) -> u32,
+    /// The lanes of a road of a network, by the file's id: those from its first node to its second,
+    /// then those back, each from the inside out (ABI 1.65). Answers how many; `out` gets as many as
+    /// fit.
+    pub road_network_lanes: unsafe extern "C" fn(
+        host: *mut c_void,
+        network: AckeeEntity,
+        road: u32,
+        out: *mut u32,
+        capacity: u32,
+    ) -> u32,
+}
+
+/// A network of roads as a query's column holds it: the term `RoadNetwork` (ABI 1.65).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeRoadNetworkData {
+    /// Metres from a streaming source within which its roads are built; everywhere at 0. A system's
+    /// to write; the rest is the engine's.
+    pub reach: f32,
+    /// Metres of all its roads together.
+    pub length: f32,
+    pub roads: u32,
+    pub junctions: u32,
+    pub lanes: u32,
+    /// The roads and junctions that are built now.
+    pub built: u32,
+}
+
+/// A road of a network ([`AckeeApi::road_network_roads`], ABI 1.65).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeNetworkRoad {
+    /// Its id in the file, and its nodes'.
+    pub id: u32,
+    pub from: u32,
+    pub to: u32,
+    /// What its style says a map draws it as.
+    pub map: u32,
+    pub length: f32,
+    pub width: f32,
+    /// As it stands, with the query term `Road`; zeroed while it is not built.
+    pub road: AckeeEntity,
+}
+
+/// A node of a network ([`AckeeApi::road_network_nodes`], ABI 1.65).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeNetworkNode {
+    pub position: AckeeVec3,
+    /// Metres from it that its roads stop short.
+    pub radius: f32,
+    /// Its id in the file.
+    pub id: u32,
+    /// How many roads meet there.
+    pub roads: u32,
+    /// The junction, with the query term `RoadJunction`; zeroed while there is none built.
+    pub junction: AckeeEntity,
 }
 
 /// How [`AckeeApi::place_cast`] puts something down (ABI 1.64).
@@ -8882,7 +8983,14 @@ const _: () = {
     // ABI 1.64 (ADR 0165): twenty-two calls, from `place_cast` to `workshop_open`.
     assert!(std::mem::offset_of!(AckeeApi, place_cast) == ACKEE_API_1_63_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, workshop_open) == ACKEE_API_1_63_SIZE + 21 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_63_SIZE + 22 * 8);
+    assert!(ACKEE_API_1_64_SIZE == ACKEE_API_1_63_SIZE + 22 * 8);
+    // ABI 1.65 (ADR 0166): five calls, from `road_network_load` to `road_network_lanes`.
+    assert!(std::mem::offset_of!(AckeeApi, road_network_load) == ACKEE_API_1_64_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, road_network_lanes) == ACKEE_API_1_64_SIZE + 4 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_64_SIZE + 5 * 8);
+    assert!(size_of::<AckeeRoadNetworkData>() == 24);
+    assert!(size_of::<AckeeNetworkRoad>() == 32);
+    assert!(size_of::<AckeeNetworkNode>() == 32);
     assert!(size_of::<AckeePlaceRules>() == 84);
     assert!(size_of::<AckeePlacement>() == 80);
     assert!(size_of::<AckeeSnapPoint>() == 28);
@@ -9197,6 +9305,8 @@ pub const ACKEE_API_1_61_SIZE: usize = 5024;
 /// The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_62_SIZE: usize = 5104;
+/// The size of [`AckeeApi`] in ABI 1.64.
+pub const ACKEE_API_1_64_SIZE: usize = 5416;
 /// The size of [`AckeeApi`] in ABI 1.63.
 pub const ACKEE_API_1_63_SIZE: usize = 5240;
 

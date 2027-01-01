@@ -456,6 +456,11 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("workshop_subscribe", CONTENT),
     ("workshop_items", CONTENT),
     ("workshop_open", CONTENT),
+    ("road_network_load", NETWORKS),
+    ("road_network_roads", NETWORKS),
+    ("road_network_nodes", NETWORKS),
+    ("road_network_line", NETWORKS),
+    ("road_network_lanes", NETWORKS),
     (
         "system_delta",
         "a graph's Tick events carry their own time step",
@@ -463,6 +468,8 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
 ];
 
 /// Why the ABI 1.64 building calls have no node.
+const NETWORKS: &str = "a road network is set in the scene, and what is asked of one is a map's code \
+     over lists of points; nodes are a follow-up";
 const BUILDING: &str = "building tools take versioned settings structs and arrays of points, and \
      are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a \
      graph as any event does; nodes for the rest are a follow-up";

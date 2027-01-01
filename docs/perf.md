@@ -5576,3 +5576,20 @@ Ten thousand drivers following each other round 400 loops of 2 km, in a release 
 Apple M2: 0.74 ms a step. That is without junctions to take turns at and without the time to place
 their entities. Measured by
 `cargo test --release -p ackee_traffic ten_thousand -- --ignored --nocapture`.
+
+## Lights over a large world (ADR 0166)
+
+`many_lights` on an Apple M2 (Metal, full tier, release build) at 1920 × 1080, 120 frames. A view's
+clusters used to reach from the camera to its far plane; now they are fitted to the depth its lights
+take up, and the pictures are the same.
+
+| Scene | GPU forward pass before | after | Frame before | after |
+|---|---|---|---|---|
+| 1,000 lights | 34.6 ms | 23.4 ms | 41.3 ms | 30.4 ms |
+| 4,000 lights | 47.1 ms | 40.7 ms | 54.7 ms | 48.2 ms |
+| 40,000 lamps over 4 km | 21.0 ms | 18.0 ms | 33.3 ms | 30.4 ms |
+| The same, `light_fade` 0.05 | 10.6 ms | 8.2 ms | 25.8 ms | 22.8 ms |
+
+Run with `cargo run --release -p ackee_render --example many_lights -- --lights 40000 --town 4000
+--fade 50`, where `--fade` is in thousandths. One lamp alone in the town takes 14.8 ms a frame, so at 0.05 the lamps add
+about 8 ms.

@@ -1,0 +1,11 @@
+// A car of the road_network sample. The rule `traffic` sets it on its lane, its middle `height` over
+// the road.
+(
+    name: Some("Car"),
+    children: [
+        (transform: (scale: (1.7, 0.7, 4.0)), mesh: Some(Cube),
+         material: Some((base_color: (0.8, 0.2, 0.14, 1.0), roughness: 0.4, metallic: 0.2))),
+        (transform: (translation: (0.0, 0.6, 0.25), scale: (1.5, 0.55, 2.1)), mesh: Some(Cube),
+         material: Some((base_color: (0.08, 0.1, 0.13, 1.0), roughness: 0.2))),
+    ],
+)

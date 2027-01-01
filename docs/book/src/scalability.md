@@ -36,6 +36,7 @@ const float bias = graphics("lod_bias");
 | `shadow_distance` | 0 | how far the cascades reach, metres; 0 keeps the scene's | at once |
 | `shadow_cascades` | 0 | how many cascades, 1 to 4; 0 keeps the scene's | at once |
 | `light_budget` | the tier's | the most local lights a view lists, nearest first (4,096 on the Full tier, 170 on Downlevel at most) | next frame |
+| `light_fade` | 0 | the share of half the view's height, 0 to 1, that a local light's reach must cover to be drawn; it fades out from one and a half times that down. 0.02 to 0.05 suits a town at night | next frame |
 | `fog_beams` | 4096 | the most spot lights given a shaft through the fog, the camera's own lamp first | next frame |
 | `shadow_filter` | 0 | how the main light's shadow is filtered: 0 the scene's own, 1 no soft shadows, 2 no contact shadows either | at once |
 | `particle_density` | 1 | the share of every emitter's live particles drawn, 0 to 1, by a stable hash of each particle's number, so one is drawn for its whole life or not at all ([Particles](particles.md#fewer-particles-on-a-slower-card)) | next frame |

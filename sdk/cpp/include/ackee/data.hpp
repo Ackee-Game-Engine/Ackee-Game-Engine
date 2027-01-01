@@ -201,6 +201,22 @@ struct Road {
 static_assert(sizeof(Road) == sizeof(AckeeRoadData));
 static_assert(offsetof(Road, grade) == offsetof(AckeeRoadData, grade));
 
+/// A network of roads (`AckeeRoadNetworkData`, ABI 1.65), on entities of `road_network_load` and a
+/// scene's `road_network`. A system may write its reach.
+struct RoadNetwork {
+    /// Metres from a streaming source within which its roads are built; everywhere at 0.
+    float reach = 0.0f;
+    /// Metres of all its roads together.
+    float length = 0.0f;
+    std::uint32_t roads = 0;
+    std::uint32_t junctions = 0;
+    std::uint32_t lanes = 0;
+    /// The roads and junctions that are built now.
+    std::uint32_t built = 0;
+};
+static_assert(sizeof(RoadNetwork) == sizeof(AckeeRoadNetworkData));
+static_assert(offsetof(RoadNetwork, built) == offsetof(AckeeRoadNetworkData, built));
+
 /// A gate (`AckeeGateData`, ABI 1.64), on entities of `gate_set` and a scene's `gate`. A system may
 /// write all but what it counts.
 struct Gate {
@@ -348,6 +364,7 @@ ACKEE_DETAIL_ENGINE_TERM(Camera, "engine.Camera")
 ACKEE_DETAIL_ENGINE_TERM(Road, "engine.Road")
 ACKEE_DETAIL_ENGINE_TERM(RoadJunction, "engine.RoadJunction")
 ACKEE_DETAIL_ENGINE_TERM(Gate, "engine.Gate")
+ACKEE_DETAIL_ENGINE_TERM(RoadNetwork, "engine.RoadNetwork")
 ACKEE_DETAIL_ENGINE_TERM(TrafficDriver, "engine.TrafficDriver")
 ACKEE_DETAIL_ENGINE_TERM(ScheduledRoute, "engine.ScheduledRoute")
 ACKEE_DETAIL_ENGINE_TERM(Tunnel, "engine.Tunnel")

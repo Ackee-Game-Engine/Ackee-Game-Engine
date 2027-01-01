@@ -87,6 +87,11 @@ pub use api_roads::{
     RoadData, RoadJunctionData, Roads, clear_roads, load_junction, load_road, save_roads,
     update_roads,
 };
+mod api_road_networks;
+pub use api_road_networks::{
+    RoadNetworkData, RoadNetworks, clear_road_networks, load_road_network, load_saved_network,
+    prepare_road_network, save_road_network, save_road_networks, update_road_networks,
+};
 mod api_building;
 pub use api_building::{SnapPoints, set_snap_points};
 mod api_content;

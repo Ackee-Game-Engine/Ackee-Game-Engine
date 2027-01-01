@@ -25,8 +25,8 @@ use ackee_physics::{Physics, RigidBody};
 use ackee_render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_script_api::*;
 use ackee_script_host::{
-    EngineField as F, EngineTerm, GateData, RoadData, RoadJunctionData, ScheduledRouteData,
-    TrafficDriverData, TunnelData, WaterBodyData,
+    EngineField as F, EngineTerm, GateData, RoadData, RoadJunctionData, RoadNetworkData,
+    ScheduledRouteData, TrafficDriverData, TunnelData, WaterBodyData,
 };
 use std::mem::offset_of;
 
@@ -452,7 +452,7 @@ macro_rules! term {
 }
 
 /// The query terms this module adds, with their schemas.
-pub fn engine_terms() -> [EngineTerm; 13] {
+pub fn engine_terms() -> [EngineTerm; 14] {
     const V3: u32 = ACKEE_PROPERTY_VEC3;
     const F32: u32 = ACKEE_PROPERTY_F32;
     const U32: u32 = ACKEE_PROPERTY_U32;
@@ -546,6 +546,18 @@ pub fn engine_terms() -> [EngineTerm; 13] {
             ]
         ),
         // Counted by the rule `gates` (ABI 1.64, ADR 0165).
+        term!(
+            "RoadNetwork",
+            RoadNetworkData,
+            &[
+                F::new("reach", F32, offset_of!(RoadNetworkData, reach)),
+                F::new("length", F32, offset_of!(RoadNetworkData, length)),
+                F::new("roads", U32, offset_of!(RoadNetworkData, roads)),
+                F::new("junctions", U32, offset_of!(RoadNetworkData, junctions)),
+                F::new("lanes", U32, offset_of!(RoadNetworkData, lanes)),
+                F::new("built", U32, offset_of!(RoadNetworkData, built)),
+            ]
+        ),
         term!(
             "Gate",
             GateData,

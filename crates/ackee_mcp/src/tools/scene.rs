@@ -95,6 +95,7 @@ pub const SECTIONS: &[&str] = &[
     "gate",
     "gate_progress",
     "snap_points",
+    "road_network",
     "water_body",
     "buoyancy",
     "swimmer",

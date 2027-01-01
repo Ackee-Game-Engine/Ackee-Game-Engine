@@ -71,6 +71,7 @@ use ackee_scene::character::CharacterAsset;
 use ackee_scene::format::{
     EntityDesc, MaterialDesc, MeshDesc, ModelSettings, PhysicsMaterialDesc, SceneFile, ShapeDesc,
 };
+use ackee_scene::road_network::{ROAD_NETWORK_SUFFIX, RoadNetworkDesc};
 use ackee_scene::texture_settings::{TEXTURE_SETTINGS_SUFFIX, TextureSettings};
 use ackee_vfs::PackWriter;
 
@@ -1723,6 +1724,12 @@ fn cook_one(
                 .map_err(|e| format!("`{name}`: {e}"))?;
             (CookKind::Data, bytes, true)
         }
+        "ron" if name.ends_with(ROAD_NETWORK_SUFFIX) => {
+            let network = RoadNetworkDesc::parse(utf8(name, &bytes)?)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            context.check_references(name, network.references())?;
+            (CookKind::Data, bytes, true)
+        }
         _ => {
             utf8(name, &bytes)?;
             (CookKind::Data, bytes, true)
@@ -3134,6 +3141,34 @@ mod tests {
         );
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].0, "source/vase.glb");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A network of roads that does not add up, or wears a material that is not there, fails the
+    /// cook and not the game.
+    #[test]
+    fn a_road_network_is_checked_by_the_cook() {
+        let root = std::env::temp_dir().join(format!("ackee-cook-roads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cooked = |to: u32, material: &str| {
+            let text = format!(
+                "(styles: {{\"street\": (materials: [{material}])}}, \
+                 nodes: [(id: 1, at: (0, 0, 0)), (id: 2, at: (90, 0, 0))], \
+                 roads: [(id: 1, style: \"street\", from: 1, to: {to})])"
+            );
+            std::fs::write(root.join("town.roads.ron"), text).unwrap();
+            cook(&CookOptions {
+                root: root.clone(),
+                ..CookOptions::default()
+            })
+            .map(|(_, report)| report.files.len())
+        };
+        assert_eq!(cooked(2, ""), Ok(1));
+        let error = cooked(3, "").unwrap_err();
+        assert!(error.contains("there is no node 3"), "{error}");
+        let error = cooked(2, "Some(File(\"tar.material.ron\"))").unwrap_err();
+        assert!(error.contains("tar.material.ron"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

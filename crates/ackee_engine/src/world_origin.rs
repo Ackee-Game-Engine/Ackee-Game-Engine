@@ -184,6 +184,12 @@ pub fn shift_world(world: &mut World, delta: Vec3) {
     if let Some(nav) = world.resource_mut::<ackee_nav::NavWorld>() {
         nav.shift_origin(delta);
     }
+    if let Some(settings) = world.resource_mut::<crate::navigation::NavigationSettings>() {
+        crate::navigation::shift_bounds(&mut settings.0, delta);
+    }
+    if let Some(follow) = world.resource_mut::<crate::nav_follow::NavFollow>() {
+        follow.shift_origin(delta);
+    }
     ackee_script_host::shift_latent_moves(world, delta);
     ackee_script_host::shift_traffic(world, delta);
     ackee_script_host::shift_gates(world, delta);

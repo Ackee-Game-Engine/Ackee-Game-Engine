@@ -535,6 +535,7 @@ pub(crate) fn game_file(project: &Project, parts: GameParts) -> GameFile {
         texture_groups: project.manifest.texture_groups.clone(),
         graphics: project.manifest.graphics.clone(),
         rules: project.manifest.rules.clone(),
+        streaming: project.manifest.streaming.clone(),
     }
 }
 

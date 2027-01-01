@@ -23,6 +23,10 @@ scene = "../blaster_assets/level.ron"   # relative to this file
 input = "../blaster_assets/input.ron"
 save_world_edits = false   # true: save slots keep the ground, tunnels, roads and water the game changed
 
+[streaming]
+look_ahead = 0.0           # seconds ahead of a moving source that a large world is read, up to 30;
+                           # see the far field chapter
+
 [window]
 title = "Ackee Blaster (Rust)"          # default: the project name
 width = 1280

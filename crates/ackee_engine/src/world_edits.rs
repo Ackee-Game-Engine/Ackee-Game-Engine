@@ -35,6 +35,7 @@ pub(crate) fn capture(world: &World) -> Option<Box<WorldEditsDesc>> {
         terrains,
         roads,
         junctions,
+        networks: ackee_script_host::save_road_networks(world),
         bounds: (world.resource::<WorldBounds>()).map(|bounds| (bounds.min, bounds.max)),
         tunnels: ackee_script_host::save_tunnels(world, id),
         placed_water: ackee_script_host::save_placed_water(world, id),
@@ -83,6 +84,11 @@ pub(crate) fn restore(world: &mut World, edits: &WorldEditsDesc) -> [Vec<Option<
             ackee_core::log::error!("cannot build a saved road again");
         }
     }
+    for saved in &edits.networks {
+        if ackee_script_host::load_saved_network(world, saved).is_none() {
+            ackee_core::log::error!(file = %saved.file, "cannot lay a saved road network again");
+        }
+    }
     let mut junctions = Vec::new();
     for saved in &edits.junctions {
         junctions.push(ackee_script_host::load_junction(world, saved));
@@ -116,6 +122,7 @@ pub(crate) fn restore(world: &mut World, edits: &WorldEditsDesc) -> [Vec<Option<
 pub(crate) fn clear(world: &mut World) {
     world.remove_resource::<WorldBounds>();
     world.remove_resource::<ackee_script_host::Overlays>();
+    ackee_script_host::clear_road_networks(world);
     ackee_script_host::clear_lanes(world);
     ackee_script_host::clear_gates(world);
     ackee_script_host::clear_roads(world);

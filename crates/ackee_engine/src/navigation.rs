@@ -952,6 +952,14 @@ pub fn collect_input_in(
     input
 }
 
+/// The world moved by `-delta`: the scene's bounds, by which a rebuild reads the ground, with it.
+pub(crate) fn shift_bounds(desc: &mut NavigationDesc, delta: Vec3) {
+    if let Some(bounds) = &mut desc.bounds {
+        bounds.min = (Vec3::from(bounds.min) - delta).into();
+        bounds.max = (Vec3::from(bounds.max) - delta).into();
+    }
+}
+
 /// Collects the world's input and bakes every agent type.
 pub fn bake_world(world: &mut World, desc: &NavigationDesc) -> (NavInput, NavData) {
     let input = collect_input(world, desc);
@@ -974,6 +982,12 @@ pub fn build_navigation(world: &mut World, desc: Option<&NavigationDesc>, nav_fi
         return;
     }
     let started = std::time::Instant::now();
+    // A save of a world whose origin has moved has everything from there but the scene's bounds.
+    let mut local = desc.clone();
+    if let Some(origin) = world.resource::<ackee_scene::world_origin::WorldOrigin>() {
+        shift_bounds(&mut local, -origin.local([0.0; 3]));
+    }
+    let desc = &local;
     let input = collect_input(world, desc);
     let settings = bake_settings(desc, &input);
     let agents = agent_types(desc);

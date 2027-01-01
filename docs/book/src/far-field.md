@@ -62,6 +62,21 @@ tree, press **Build partition** in the World panel (or call `world.build` over M
 the same files beside the scene. A partition whose index no longer matches the scene is
 ignored and the scene is partitioned in memory as it loads (without HLOD), with a warning.
 
+## Crossing it fast
+
+```toml
+# ackee.toml
+[streaming]
+look_ahead = 2.0
+```
+
+With `look_ahead`, cells, sub-levels and terrain are also read where each streaming source will be
+in up to that many seconds at the speed it has now, 30 at most. Only the reading is early: what is
+in the world, and when, stays as it was, so a replay does the same with it and without it. In the
+engine's own test, a flight on a disk that takes 20 ms a read, the clock was held for 35 ticks without
+it and 3 with it. A source under 8 m/s needs none and gets none. A disk slower than the travel still holds it. Two or three seconds
+suit a car; ask for more in an aircraft.
+
 ## HLOD
 
 With an `hlod` section, each cell of that grid layer gets:

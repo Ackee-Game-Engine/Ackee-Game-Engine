@@ -79,6 +79,8 @@ struct Built {
     /// What it was given, by slot; 0 for the engine's own.
     given: Vec<u32>,
     collider: bool,
+    /// It is a network's, which builds it again itself.
+    of_network: bool,
 }
 
 /// The world's roads and junctions, in the order they were built (a resource, made with the
@@ -89,7 +91,7 @@ pub struct Roads {
 }
 
 /// An end moved by `by`.
-fn moved(end: &RoadEnd, by: Vec3) -> RoadEnd {
+pub(crate) fn moved(end: &RoadEnd, by: Vec3) -> RoadEnd {
     RoadEnd {
         middle: end.middle + by,
         heading: end.heading,
@@ -163,6 +165,7 @@ fn put(
         own_materials,
         given: materials.to_vec(),
         collider,
+        of_network: false,
     });
     entity
 }
@@ -188,7 +191,7 @@ fn margin(points: &[RoadPoint], shape: &RoadShape) -> f32 {
 }
 
 /// Builds a road through points of the world on the ground as it is.
-fn build(
+pub(crate) fn build(
     world: &mut World,
     points: &[RoadPoint],
     shape: RoadShape,
@@ -226,6 +229,43 @@ fn build(
         },
     );
     Some(entity)
+}
+
+/// Levels the ground a road lies on, `shoulder` metres past its sides.
+pub(crate) fn level_bed(
+    world: &mut World,
+    points: &[RoadPoint],
+    shape: &RoadShape,
+    shoulder: f32,
+    falloff: f32,
+) {
+    let (lo, hi) = around(points.iter().map(|p| p.position), margin(points, shape));
+    let ground = Ground::between(world, lo, hi);
+    let beds = road::beds(points, shape, |x, z| ground.height(x, z));
+    let (first, last) = (shape.section[0], shape.section[shape.section.len() - 1]);
+    let width = 2.0 * (first.offset.abs().max(last.offset.abs()) + shoulder);
+    for bed in beds {
+        edit_terrains(world, |stream, origin| {
+            let points = (bed.iter())
+                .map(|p| {
+                    let (x, z) = ackee_terrain::local_xz(p.x, p.z, origin);
+                    Vec3::new(x as f32, p.y - origin.y, z as f32)
+                })
+                .collect();
+            edit::flatten_path(
+                stream,
+                &PathFlatten {
+                    points,
+                    width,
+                    falloff,
+                    clear: Clearing {
+                        trees: true,
+                        grass: true,
+                    },
+                },
+            )
+        });
+    }
 }
 
 pub(crate) fn road_build(
@@ -289,40 +329,14 @@ pub(crate) fn road_build(
         return AckeeEntity::default();
     }
     if desc.flags & ACKEE_ROAD_LEVEL_GROUND != 0 {
-        let (lo, hi) = around(points.iter().map(|p| p.position), margin(&points, &shape));
-        let ground = Ground::between(world, lo, hi);
-        let beds = road::beds(&points, &shape, |x, z| ground.height(x, z));
-        let (first, last) = (shape.section[0], shape.section[shape.section.len() - 1]);
-        let width = 2.0 * (first.offset.abs().max(last.offset.abs()) + desc.shoulder);
-        for bed in beds {
-            edit_terrains(world, |stream, origin| {
-                let points = (bed.iter())
-                    .map(|p| {
-                        let (x, z) = ackee_terrain::local_xz(p.x, p.z, origin);
-                        Vec3::new(x as f32, p.y - origin.y, z as f32)
-                    })
-                    .collect();
-                edit::flatten_path(
-                    stream,
-                    &PathFlatten {
-                        points,
-                        width,
-                        falloff: desc.falloff,
-                        clear: Clearing {
-                            trees: true,
-                            grass: true,
-                        },
-                    },
-                )
-            });
-        }
+        level_bed(world, &points, &shape, desc.shoulder, desc.falloff);
     }
     let collider = desc.flags & ACKEE_ROAD_NO_COLLIDER == 0;
     build(world, &points, shape, materials, collider).map_or_else(Default::default, to_abi_entity)
 }
 
 /// Builds a junction between ends in the world.
-fn join(
+pub(crate) fn join(
     world: &mut World,
     ends: Vec<RoadEnd>,
     surface: u32,
@@ -373,6 +387,44 @@ fn meeting(roads: &[[RoadEnd; 2]]) -> Vec<RoadEnd> {
         .collect()
 }
 
+/// Levels the ground a junction lies on. False where the ends make none.
+pub(crate) fn level_junction(world: &mut World, ends: &[RoadEnd], surface: u32) -> bool {
+    let Some(plan) = road::junction(ends, surface, 0.0, |_, _| None) else {
+        return false;
+    };
+    let lowest = (ends.iter().flat_map(|e| &e.edge))
+        .map(|p| p.y)
+        .fold(f32::INFINITY, f32::min);
+    let radius = plan.reach * 1.25 + 2.0;
+    edit_terrains(world, |stream, origin| {
+        edit::sculpt(
+            stream,
+            &Sculpt {
+                tool: SculptTool::Flatten,
+                center: ackee_terrain::local_xz(plan.anchor.x, plan.anchor.z, origin),
+                radius,
+                hardness: (plan.reach + 1.0) / radius,
+                amount: 1.0,
+                target: lowest - 0.1 - origin.y,
+                noise_size: 1.0,
+                seed: 0,
+                clear: Clearing {
+                    trees: true,
+                    grass: true,
+                },
+            },
+        )
+    });
+    true
+}
+
+/// Has the road or junction built last be a network's.
+pub(crate) fn for_network(world: &mut World) {
+    if let Some(built) = (world.resource_mut::<Roads>()).and_then(|all| all.built.last_mut()) {
+        built.of_network = true;
+    }
+}
+
 pub(crate) fn road_junction_build(
     _: &mut HostState,
     world: &mut World,
@@ -404,33 +456,8 @@ pub(crate) fn road_junction_build(
     }
     let ends = meeting(&arms);
     let collider = flags & ACKEE_ROAD_NO_COLLIDER == 0;
-    if flags & ACKEE_ROAD_LEVEL_GROUND != 0 {
-        let Some(plan) = road::junction(&ends, surface_slot, line_width, |_, _| None) else {
-            return AckeeEntity::default();
-        };
-        let lowest = (ends.iter().flat_map(|e| &e.edge))
-            .map(|p| p.y)
-            .fold(f32::INFINITY, f32::min);
-        let radius = plan.reach * 1.25 + 2.0;
-        edit_terrains(world, |stream, origin| {
-            edit::sculpt(
-                stream,
-                &Sculpt {
-                    tool: SculptTool::Flatten,
-                    center: ackee_terrain::local_xz(plan.anchor.x, plan.anchor.z, origin),
-                    radius,
-                    hardness: (plan.reach + 1.0) / radius,
-                    amount: 1.0,
-                    target: lowest - 0.1 - origin.y,
-                    noise_size: 1.0,
-                    seed: 0,
-                    clear: Clearing {
-                        trees: true,
-                        grass: true,
-                    },
-                },
-            )
-        });
+    if flags & ACKEE_ROAD_LEVEL_GROUND != 0 && !level_junction(world, &ends, surface_slot) {
+        return AckeeEntity::default();
     }
     join(world, ends, surface_slot, line_width, materials, collider)
         .map_or_else(Default::default, to_abi_entity)
@@ -454,6 +481,12 @@ pub(crate) fn road_line(world: &World, road: Entity, offset: f32) -> Option<Vec<
         return None;
     };
     let at = world_transform(world, road)?.translation;
+    let line = surface_line(points, shape, offset);
+    Some(line.into_iter().map(|p| p + at).collect())
+}
+
+/// The line `offset` metres to the right of a road's middle, on its surface.
+pub(crate) fn surface_line(points: &[RoadPoint], shape: &RoadShape, offset: f32) -> Vec<Vec3> {
     // The surface there, between the section's points on either side.
     let height = (shape.section.windows(2))
         .find(|w| (w[0].offset..=w[1].offset).contains(&offset))
@@ -461,8 +494,15 @@ pub(crate) fn road_line(world: &World, road: Entity, offset: f32) -> Option<Vec<
             let wide = (w[1].offset - w[0].offset).max(1e-6);
             w[0].height + (w[1].height - w[0].height) * (offset - w[0].offset) / wide
         });
-    let line = road::line(points, offset, height);
-    Some(line.into_iter().map(|p| p + at).collect())
+    road::line(points, offset, height)
+}
+
+/// Where a road comes into a junction by this end: its middle, its way in, and half its width.
+pub(crate) fn mouth(end: &RoadEnd) -> (Vec3, Vec3, f32) {
+    let half = (end.edge.iter())
+        .map(|p| p.distance(end.middle))
+        .fold(0.0, f32::max);
+    (end.middle, end.heading, half)
 }
 
 /// Where each road of a junction comes into it: its middle, its way in, and half its width.
@@ -472,25 +512,19 @@ pub(crate) fn junction_mouths(world: &World, junction: Entity) -> Option<Vec<(Ve
         return None;
     };
     let at = world_transform(world, junction)?.translation;
-    let half = |end: &RoadEnd| {
-        (end.edge.iter())
-            .map(|p| p.distance(end.middle))
-            .fold(0.0, f32::max)
-    };
-    Some(
-        (ends.iter())
-            .map(|end| (end.middle + at, end.heading, half(end)))
-            .collect(),
-    )
+    let mouths = ends.iter().map(mouth);
+    Some(mouths.map(|(m, h, half)| (m + at, h, half)).collect())
 }
 
 /// Where [`save_roads`] writes a road, or a junction (true): its place in the list.
 pub(crate) fn saved_place(world: &World, entity: Entity) -> Option<(bool, u32)> {
     let built = &world.resource::<Roads>()?.built;
     let junction = |b: &Built| matches!(b.plan, Plan::Junction { .. });
-    let at = built.iter().position(|b| b.entity == entity)?;
+    let at = (built.iter()).position(|b| b.entity == entity && !b.of_network)?;
     let kind = junction(&built[at]);
-    let before = built[..at].iter().filter(|b| junction(b) == kind).count();
+    let before = (built[..at].iter())
+        .filter(|b| junction(b) == kind && !b.of_network)
+        .count();
     Some((kind, before as u32))
 }
 
@@ -536,7 +570,8 @@ fn end_desc(end: &RoadEnd) -> RoadEndDesc {
 pub fn save_roads(world: &World) -> (Vec<RoadEditDesc>, Vec<JunctionEditDesc>) {
     let origin = world.resource::<WorldOrigin>().copied().unwrap_or_default();
     let (mut roads, mut junctions) = (Vec::new(), Vec::new());
-    for built in world.resource::<Roads>().map_or(&[][..], |all| &all.built) {
+    let all = world.resource::<Roads>().map_or(&[][..], |all| &all.built);
+    for built in all.iter().filter(|b| !b.of_network) {
         let Some(at) = world_transform(world, built.entity) else {
             continue;
         };

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 64
+#define ACKEE_API_VERSION_MINOR 65
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -652,6 +652,10 @@
 
 // [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
 #define ACKEE_TRAFFIC_PULLS_OVER (1 << 4)
+
+// The first minor version with networks of roads (ABI 1.65, ADR 0166):
+// [`AckeeApi::road_network_load`] to [`AckeeApi::road_network_lanes`].
+#define ACKEE_ROAD_NETWORKS_MINOR 65
 
 // The first minor version with building tools and players' content (ABI 1.64, ADR 0165):
 // [`AckeeApi::place_cast`] to [`AckeeApi::workshop_open`].
@@ -1939,6 +1943,9 @@
 // The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
 #define ACKEE_API_1_62_SIZE 5104
 
+// The size of [`AckeeApi`] in ABI 1.64.
+#define ACKEE_API_1_64_SIZE 5416
+
 // The size of [`AckeeApi`] in ABI 1.63.
 #define ACKEE_API_1_63_SIZE 5240
 
@@ -3225,6 +3232,33 @@ typedef struct {
     uint32_t flags;
     uint32_t _reserved;
 } AckeeWorkshopItem;
+
+// A road of a network ([`AckeeApi::road_network_roads`], ABI 1.65).
+typedef struct {
+    // Its id in the file, and its nodes'.
+    uint32_t id;
+    uint32_t from;
+    uint32_t to;
+    // What its style says a map draws it as.
+    uint32_t map;
+    float length;
+    float width;
+    // As it stands, with the query term `Road`; zeroed while it is not built.
+    AckeeEntity road;
+} AckeeNetworkRoad;
+
+// A node of a network ([`AckeeApi::road_network_nodes`], ABI 1.65).
+typedef struct {
+    AckeeVec3 position;
+    // Metres from it that its roads stop short.
+    float radius;
+    // Its id in the file.
+    uint32_t id;
+    // How many roads meet there.
+    uint32_t roads;
+    // The junction, with the query term `RoadJunction`; zeroed while there is none built.
+    AckeeEntity junction;
+} AckeeNetworkNode;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -6725,6 +6759,40 @@ typedef struct {
     // Opens an item's page in the store's overlay, or the game's whole Workshop at 0 (ABI 1.64),
     // where the player finds, rates and reports items. Whether there was an overlay to open.
     bool (*workshop_open)(void *host, uint64_t item);
+    // Lays a network of roads from a `*.roads.ron` of the game's (ABI 1.65) and answers its entity,
+    // which has the query term `RoadNetwork`; despawning it takes the network away. Its lanes are
+    // there at once. Its roads and junctions are built within `reach` metres of a streaming source,
+    // or all of them at 0. Zeroed where the file cannot be used, with the reason in the log.
+    AckeeEntity (*road_network_load)(void *host, const char *file, size_t file_length, float reach);
+    // A network's roads, in the file's order (ABI 1.65). Answers how many; `out` gets as many as
+    // fit.
+    uint32_t (*road_network_roads)(void *host,
+                                   AckeeEntity network,
+                                   AckeeNetworkRoad *out,
+                                   uint32_t capacity);
+    // A network's nodes, in the file's order (ABI 1.65). Answers how many; `out` gets as many as
+    // fit.
+    uint32_t (*road_network_nodes)(void *host,
+                                   AckeeEntity network,
+                                   AckeeNetworkNode *out,
+                                   uint32_t capacity);
+    // The line of a road of a network, by the file's id, `offset` metres to the right of its middle
+    // on its surface, from its first node's end (ABI 1.65): what a map draws. It is there whether
+    // the road is built or not. Answers how many points; `out` gets as many as fit.
+    uint32_t (*road_network_line)(void *host,
+                                  AckeeEntity network,
+                                  uint32_t road,
+                                  float offset,
+                                  AckeeVec3 *out,
+                                  uint32_t capacity);
+    // The lanes of a road of a network, by the file's id: those from its first node to its second,
+    // then those back, each from the inside out (ABI 1.65). Answers how many; `out` gets as many as
+    // fit.
+    uint32_t (*road_network_lanes)(void *host,
+                                   AckeeEntity network,
+                                   uint32_t road,
+                                   uint32_t *out,
+                                   uint32_t capacity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -7272,6 +7340,20 @@ typedef struct {
     uint32_t passes;
     AckeeEntity last;
 } AckeeGateData;
+
+// A network of roads as a query's column holds it: the term `RoadNetwork` (ABI 1.65).
+typedef struct {
+    // Metres from a streaming source within which its roads are built; everywhere at 0. A system's
+    // to write; the rest is the engine's.
+    float reach;
+    // Metres of all its roads together.
+    float length;
+    uint32_t roads;
+    uint32_t junctions;
+    uint32_t lanes;
+    // The roads and junctions that are built now.
+    uint32_t built;
+} AckeeRoadNetworkData;
 
 // The data of `gate.Pass`, raised on the gate (ABI 1.64).
 typedef struct {

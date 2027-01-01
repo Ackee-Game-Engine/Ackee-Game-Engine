@@ -247,6 +247,31 @@ impl BoundsInputs {
     }
 }
 
+/// The depths the slices are laid between: those of everything that is binned, and no more.
+///
+/// Nothing nearer than the nearest sphere or past the farthest reads a list that matters, so a
+/// view from a roof, or one whose far plane is kilometres off, gives its slices to where the
+/// lights are and not to the metre before the camera. Rounded out to quarter powers of two, so
+/// the boxes stay as they are while the camera moves a little.
+pub fn slice_range<'a>(
+    near: f32,
+    far: f32,
+    spheres: impl IntoIterator<Item = &'a CullLight>,
+) -> (f32, f32) {
+    let (from, to) = spheres.into_iter().fold((far, near), |(from, to), sphere| {
+        let [_, _, z, radius] = sphere.center_radius;
+        (from.min(-z - radius), to.max(-z + radius))
+    });
+    let quarter = |depth: f32, round: fn(f32) -> f32| (round(depth.log2() * 4.0) / 4.0).exp2();
+    let from = quarter(from.min(far).max(near), f32::floor).max(near);
+    let to = quarter(to.min(far).max(near), f32::ceil).min(far);
+    match to > from * 1.5 {
+        true => (from, to),
+        // Everything at one depth, or nothing at all.
+        false => (near, far),
+    }
+}
+
 /// A light as culling sees it, in view space.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -305,6 +330,30 @@ impl LightClusters {
 mod tests {
     use super::*;
     use ackee_core::math::camera::rh::proj::directx::perspective;
+
+    /// The slices cover every sphere's reach inside the view and leave the rest of it out.
+    #[test]
+    fn slices_are_laid_where_the_spheres_are() {
+        let at = |depth: f32, radius| {
+            CullLight::new(&Mat4::IDENTITY, Vec3::new(3.0, 1.0, -depth), radius, None)
+        };
+        let (from, to) = slice_range(0.1, 6000.0, &[at(60.0, 10.0), at(300.0, 20.0)]);
+        assert!(from <= 50.0 && from > 40.0, "{from}");
+        assert!((320.0..400.0).contains(&to), "{to}");
+        // A lamp around the camera, and one reaching past the far plane.
+        assert_eq!(
+            slice_range(0.1, 100.0, &[at(1.0, 5.0), at(99.0, 9.0)]),
+            (0.1, 100.0)
+        );
+        // Nothing to bin, or nothing with a depth of its own, leaves the whole view.
+        assert_eq!(slice_range(0.1, 100.0, &[]), (0.1, 100.0));
+        assert_eq!(slice_range(0.1, 100.0, &[at(-50.0, 2.0)]), (0.1, 100.0));
+        // A small move of the camera keeps the same slices.
+        assert_eq!(
+            slice_range(0.1, 6000.0, &[at(60.0, 10.0), at(300.0, 20.0)]),
+            slice_range(0.1, 6000.0, &[at(60.3, 10.0), at(300.3, 20.0)])
+        );
+    }
 
     #[test]
     fn cluster_boxes_tile_the_frustum() {

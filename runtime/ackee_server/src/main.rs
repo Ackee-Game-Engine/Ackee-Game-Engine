@@ -90,6 +90,8 @@ struct Args {
     physics_layers: ackee_project::PhysicsLayersSection,
     /// `[rules]` (ADR 0156).
     rules: ackee_project::RulesSection,
+    /// `[streaming]` (ADR 0166).
+    streaming: ackee_project::StreamingSection,
     net: Option<ackee_project::NetSection>,
     /// `--token-key`: backends' keys whose connect tokens the server takes (Phase 69c).
     token_keys: Vec<PathBuf>,
@@ -207,6 +209,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|e| format!("invalid `{path}`: {e}"))?;
                 args.physics_layers = manifest.physics.layers;
                 args.rules = manifest.rules;
+                args.streaming = manifest.streaming;
                 args.net = Some(manifest.net);
                 args.cvars_section = Some(manifest.cvars);
                 if args.threads.is_none() {
@@ -293,6 +296,9 @@ fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
     }
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
+    }
+    if args.streaming.is_default() {
+        args.streaming = config.streaming.clone();
     }
     if args.rules.is_empty() {
         args.rules = config.rules.clone();
@@ -446,6 +452,10 @@ fn run() -> Result<(), String> {
         physics_layers,
         net: net.clone(),
     });
+    app.world_mut()
+        .insert_resource(ackee_engine::look_ahead::LookAhead::new(
+            args.streaming.look_ahead,
+        ));
     ackee_engine::rules::start_off(app.world_mut(), &args.rules.disabled);
     let mut simulation = app.into_simulation().map_err(|e| e.to_string())?;
     simulation.world_mut().insert_resource(security(&args)?);

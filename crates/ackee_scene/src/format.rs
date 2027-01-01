@@ -1375,6 +1375,10 @@ pub struct EntityDesc {
     /// Places on it that others snap to when a game puts them down.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snap_points: Option<Vec<crate::building::SnapPointDesc>>,
+    /// The roads of a `*.roads.ron` (ABI 1.65, ADR 0166), which are where the file says and not
+    /// where the entity is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub road_network: Option<crate::road_network::RoadNetworkPlace>,
     /// A body of water placed here (see [`crate::water::WaterBodyDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub water_body: Option<crate::water::WaterBodyDesc>,
@@ -6687,6 +6691,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         gate,
         gate_progress,
         snap_points,
+        road_network,
         water_body,
         buoyancy,
         swimmer,
@@ -8174,6 +8179,7 @@ mod tests {
             gate: Some(crate::building::GateDesc::default()),
             gate_progress: Some(vec![crate::building::GateProgressDesc::default()]),
             snap_points: Some(vec![crate::building::SnapPointDesc::default()]),
+            road_network: Some(crate::road_network::RoadNetworkPlace::default()),
             water_body: Some(crate::water::WaterBodyDesc::default()),
             buoyancy: Some(crate::water::BuoyancyDesc::default()),
             swimmer: Some(crate::water::SwimmerDesc::default()),

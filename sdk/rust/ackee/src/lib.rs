@@ -64,6 +64,8 @@ mod agents;
 mod animators;
 mod audio;
 mod building;
+mod road_networks;
+pub use road_networks::{NetworkNode, NetworkRoad};
 mod characters;
 mod cinematics;
 mod clock;
@@ -167,7 +169,8 @@ pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use engine_data::{
     Camera, ComponentField, ComponentSchema, DirectionalLight, Gate, InWater, PointLight, Road,
-    RoadJunction, ScheduledRoute, SpotLight, TrafficDriver, Tunnel, Velocity, WaterBody,
+    RoadJunction, RoadNetwork, ScheduledRoute, SpotLight, TrafficDriver, Tunnel, Velocity,
+    WaterBody,
 };
 pub use far_field::GridCell;
 pub use functions::{OwnedValue, RuleFunction};
@@ -257,8 +260,8 @@ pub mod prelude {
         Query, Res, ResMut, Resource, SystemCtx, With, Without, rule_function, system,
     };
     pub use crate::{
-        Camera, DirectionalLight, Gate, InWater, PointLight, Road, RoadJunction, ScheduledRoute,
-        SpotLight, TrafficDriver, Tunnel, Velocity, WaterBody,
+        Camera, DirectionalLight, Gate, InWater, PointLight, Road, RoadJunction, RoadNetwork,
+        ScheduledRoute, SpotLight, TrafficDriver, Tunnel, Velocity, WaterBody,
     };
     pub use crate::{
         ContactForceEvent, EventData, Events, GatePass, NetEvent, PhysicsEvent, SystemEvent,
@@ -273,6 +276,7 @@ pub mod prelude {
         GroundArea, GroundReport, HeightmapPlacement, OverlayGrid, RoadPoint, RoadProfile,
     };
     pub use crate::{MaterialRef, MeshData, MeshFlags, MeshHandle, RuntimeMaterial, Submesh};
+    pub use crate::{NetworkNode, NetworkRoad};
     pub use crate::{Sculpt, SculptTool, TerrainClear};
 }
 

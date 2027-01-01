@@ -132,6 +132,13 @@ frames = 240
 name = "building"
 frames = 300
 
+# ABI 1.65: a town of 17 roads from one file, built where the camera flies, with cars on lanes that
+# are there either way, a route across it and its map.
+[[sample]]
+name = "road_network"
+frames = 300
+package = true
+
 [[sample]]
 # The reflections showroom. The denoiser accumulates over frames, so the screenshot is taken
 # well past the start: at 300 the camera is a fifth of the way round the hall, the water is

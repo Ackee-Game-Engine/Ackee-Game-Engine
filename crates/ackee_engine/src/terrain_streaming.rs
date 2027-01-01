@@ -121,7 +121,25 @@ pub fn stream_terrain_with_views(world: &mut World, views: &[Vec3]) {
         let Some(stream) = world.get_mut::<TerrainStream>(entity) else {
             continue;
         };
-        let update = stream.0.update(&requests);
+        // Where the cameras are about to be, at a distance behind what is there now.
+        let side = stream.0.layout().tile_size();
+        let ahead: Vec<(StreamingRequest, f32)> = (sources.iter().zip(&requests))
+            .filter(|(source, _)| source.view)
+            .flat_map(|(source, here)| {
+                (crate::look_ahead::places(world, source.entity, side).into_iter()).map(|by| {
+                    let there = StreamingRequest {
+                        position: here.position + by,
+                        reach: load_radius,
+                        required: 0.0,
+                    };
+                    (there, by.length())
+                })
+            })
+            .collect();
+        let Some(stream) = world.get_mut::<TerrainStream>(entity) else {
+            continue;
+        };
+        let update = stream.0.update_ahead(&requests, &ahead);
         let renderer = world.get::<TerrainRenderer>(entity).copied();
         if let Some(renderer) = renderer
             && !ackee_render::is_headless(world)

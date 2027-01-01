@@ -15,6 +15,12 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Large open worlds (ABI 1.65): a whole network of roads from one `*.roads.ron` file, by
+  `road_network` in a scene or `road_network_load`. Its lanes are there at once; its roads,
+  junctions and colliders are built near streaming sources; `road_network_line` is what a map draws.
+  `[streaming] look_ahead` reads a large world ahead of a fast source. The graphics setting
+  `light_fade` leaves out lights too small on the screen to matter. See `samples/road_network_rust`
+  and `samples/road_network_cpp` ([A whole network from a file](docs/book/src/gameplay-api.md#a-whole-network-from-a-file)).
 - Building tools and players' content (ABI 1.64): `place_cast` says where a thing would stand, on a
   grid, a snap point or along a surface, and what stands against it. `curve_sample` and
   `surface_brush` are for drawing and painting. Gates (`gate_set`, `gate` in a scene, the `Gate`
@@ -172,6 +178,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- When a floating origin moves, navigation that follows the ground no longer bakes everything again,
+  and a rebuild in a scene with navigation `bounds` no longer loses the terrain under it.
+- `ackee parity` finds packaged games on macOS, where a package is an app bundle.
 - A game with physics no longer stops for good now and then. The physics waited for a job that the
   sleeping workers had missed; the worker pool now wakes one to take it.
 - A parallel layer whose systems were out of insertion order ran some of them with another

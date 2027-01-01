@@ -16038,12 +16038,27 @@ impl RenderFrame {
                 &shadow_settings,
             )
         };
+        // Those too small on the screen to matter fade out and are left out (`light_fade`), which
+        // is what keeps a town's thousands of far lamps from crowding the near ones' clusters.
+        let local_lights: std::borrow::Cow<'_, [LocalLight]> = match self.scalability.light_fade {
+            0.0 => (&content.local_lights).into(),
+            _ => (content.local_lights.iter())
+                .filter_map(|light| {
+                    let far = light.position.distance(camera_position);
+                    let size = light.range * camera.projection.y_axis.y.abs() / far.max(1e-3);
+                    let share = self.scalability.light_share(size);
+                    (share > 0.0).then_some(LocalLight {
+                        intensity: light.intensity * share,
+                        ..*light
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        };
         // Point and spot lights whose range reaches into the view (perspective cameras only),
         // nearest first when there are more than the tier's budget, binned into clusters.
         let camera_frustum = Frustum::new(&view_proj);
-        let mut local_lights: Vec<&LocalLight> = content
-            .local_lights
-            .iter()
+        let mut local_lights: Vec<&LocalLight> = (local_lights.iter())
             .filter(|l| {
                 let reach = Aabb {
                     min: l.position - Vec3::splat(l.range),
@@ -16238,6 +16253,7 @@ impl RenderFrame {
         // Bit 0: the decals are in the clusters' lists; bit 1: the fog volumes are.
         let scene_list_flags =
             u32::from(!decal_frame.spheres.is_empty()) | u32::from(!fog_spheres.is_empty()) << 1;
+        let mut slices = (camera.near, camera.far);
         if !local_lights.is_empty() || decal_count > 0 || !fog_spheres.is_empty() {
             let cull_lights: Vec<CullLight> = local_lights
                 .iter()
@@ -16248,7 +16264,14 @@ impl RenderFrame {
                     CullLight::new(&view, l.position, l.cull_radius(), spot)
                 })
                 .collect();
-            let inputs = BoundsInputs::new(&camera.projection, camera.near, camera.far);
+            slices = crate::clustered::slice_range(
+                camera.near,
+                camera.far,
+                (cull_lights.iter())
+                    .chain(&decal_frame.spheres)
+                    .chain(&fog_spheres),
+            );
+            let inputs = BoundsInputs::new(&camera.projection, slices.0, slices.1);
             compute_work = self.clusters.prepare(
                 &self.queue,
                 bytemuck::cast_slice(&uniforms),
@@ -16562,10 +16585,10 @@ impl RenderFrame {
                 .set_cloud_targets(&self.device, self.clouds.targets());
         }
         let cloud_params = self.clouds.frame_params();
-        let [tiles_x, tiles_y, slices] = CLUSTER_DIMS.map(|d| d as f32);
+        let [tiles_x, tiles_y, slice_count] = CLUSTER_DIMS.map(|d| d as f32);
         let cluster_params = [
-            camera.near,
-            slices / (camera.far / camera.near).ln(),
+            slices.0,
+            slice_count / (slices.1 / slices.0).ln(),
             tiles_x / self.width as f32,
             tiles_y / self.height as f32,
         ];

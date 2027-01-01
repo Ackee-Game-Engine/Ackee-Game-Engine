@@ -309,6 +309,58 @@ fn the_light_budget_lists_the_nearest() {
     }
 }
 
+/// `light_fade` leaves out the lamps that are small on the screen, fading them on the way, and
+/// leaves the near ones and the default picture alone.
+#[test]
+fn the_light_fade_leaves_out_the_small_ones() {
+    let _guard = gpu_lock();
+    for tier in TIERS {
+        let Some(mut renderer) = headless_renderer(tier) else {
+            continue;
+        };
+        let mut world = World::new();
+        camera(
+            &mut world,
+            Vec3::new(0.0, 3.0, 0.0),
+            Vec3::new(0.0, 0.0, -20.0),
+        );
+        // Reaches of 4 m at 10, 100 and 400 m: some 0.7, 0.07 and 0.017 of half the view.
+        for z in [-10.0, -100.0, -400.0] {
+            world.spawn_bundle((
+                Transform::from_xyz(0.0, 2.0, z),
+                PointLight {
+                    intensity: 1000.0,
+                    range: 4.0,
+                    ..Default::default()
+                },
+            ));
+        }
+        let mut lights = |light_fade| {
+            renderer.set_scalability(Scalability {
+                light_fade,
+                ..Default::default()
+            });
+            render(&mut renderer, &world);
+            renderer.stats().local_lights
+        };
+        let whole = lights(0.0);
+        assert_eq!(
+            lights(0.03),
+            whole.min(2),
+            "{tier:?}: the farthest is left out"
+        );
+        assert_eq!(lights(0.3), 1, "{tier:?}: only the near one is left");
+        assert_eq!(lights(0.0), whole, "{tier:?}: and they come back");
+    }
+    let setting = Scalability {
+        light_fade: 0.1,
+        ..Default::default()
+    };
+    assert_eq!(setting.light_share(0.1), 0.0);
+    assert!((setting.light_share(0.125) - 0.5).abs() < 1e-5);
+    assert_eq!(setting.light_share(0.2), 1.0);
+}
+
 /// `fog_beams` gives the most spot lights a shaft (the Full tier's fog draws shafts).
 #[test]
 fn fog_beams_caps_the_shafts() {

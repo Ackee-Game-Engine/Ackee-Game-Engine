@@ -34,6 +34,7 @@ pub fn asset_type(name: &str, text: Option<&str>) -> &'static str {
         (".creator.ron", "Character recipe"),
         (".sky.ron", "Sky"),
         (".water.ron", "Water"),
+        (".roads.ron", "Road network"),
         (".table.ron", "Data table"),
         (".effect.ron", "Effect"),
         (".atlas.ron", "Sprite atlas"),

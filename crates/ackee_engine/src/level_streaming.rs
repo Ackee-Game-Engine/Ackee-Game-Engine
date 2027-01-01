@@ -100,6 +100,13 @@ pub fn distance_to_box(transform: &Transform, half: Vec3, point: Vec3) -> f32 {
 /// Where the streaming sources are: the `streaming_source` entities, or the active camera
 /// where there are none. In entity order.
 pub fn sources(world: &World) -> Vec<Vec3> {
+    (source_entities(world).into_iter())
+        .map(|(_, at)| at)
+        .collect()
+}
+
+/// [`sources`], each with its entity.
+pub fn source_entities(world: &World) -> Vec<(Entity, Vec3)> {
     let mut entities: Vec<Entity> = world
         .query_ref::<(Entity, &StreamingSource)>()
         .map(|(e, _)| e)
@@ -116,7 +123,7 @@ pub fn sources(world: &World) -> Vec<Vec3> {
     entities.sort_by_key(|e| e.to_bits());
     entities
         .into_iter()
-        .filter_map(|e| world_transform(world, e).map(|t| t.translation))
+        .filter_map(|e| world_transform(world, e).map(|t| (e, t.translation)))
         .collect()
 }
 
@@ -128,6 +135,12 @@ pub fn reaches(world: &World) -> BTreeMap<String, Reach> {
         .collect();
     volumes.sort_by_key(|(e, _)| e.to_bits());
     let sources = sources(world);
+    // A level the sources are about to come near is preloaded, as one they are near is.
+    let ahead: Vec<Vec3> = (source_entities(world).into_iter())
+        .flat_map(|(e, at)| {
+            (crate::look_ahead::places(world, e, 64.0).into_iter()).map(move |by| at + by)
+        })
+        .collect();
     let mut reach = BTreeMap::new();
     for (entity, volume) in volumes {
         let Some(transform) = world_transform(world, entity) else {
@@ -139,7 +152,10 @@ pub fn reaches(world: &World) -> BTreeMap<String, Reach> {
             .fold(f32::INFINITY, f32::min);
         let here = if nearest <= 0.0 {
             Reach::Inside
-        } else if nearest <= volume.margin {
+        } else if nearest <= volume.margin
+            || (ahead.iter())
+                .any(|&p| distance_to_box(&transform, volume.half_extents, p) <= volume.margin)
+        {
             Reach::Near
         } else {
             Reach::Far

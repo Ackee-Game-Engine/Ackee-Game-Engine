@@ -213,6 +213,7 @@ fn get(world: &World, name: &str) -> f32 {
         "shadow_distance" => renderer.scalability().shadow_distance,
         "shadow_cascades" => renderer.scalability().shadow_cascades as f32,
         "light_budget" => renderer.light_budget() as f32,
+        "light_fade" => renderer.scalability().light_fade,
         "fog_beams" => renderer.scalability().fog_beams as f32,
         "shadow_filter" => renderer.scalability().shadow_filter as f32,
         "particle_density" => renderer.scalability().particle_density,
@@ -509,7 +510,7 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // so a menu learns it asked for something that is not there.
         "texture_quality" | "mesh_quality" | "lod_bias" | "foliage_density"
         | "foliage_distance" | "shadow_resolution" | "shadow_distance" | "shadow_cascades"
-        | "light_budget" | "fog_beams" | "shadow_filter" | "texture_budget_mb"
+        | "light_budget" | "light_fade" | "fog_beams" | "shadow_filter" | "texture_budget_mb"
         | "particle_density" => {
             let Some(scalability) = scalability_with(renderer.scalability(), name, value) else {
                 return false;
@@ -577,6 +578,7 @@ fn scalability_with(
         }
         "shadow_cascades" => out.shadow_cascades = whole(0.0, 4.0)?,
         "light_budget" => out.light_budget = whole(0.0, budget)?,
+        "light_fade" => out.light_fade = (0.0..=1.0).contains(&value).then_some(value)?,
         "fog_beams" => out.fog_beams = whole(0.0, budget)?,
         "shadow_filter" => out.shadow_filter = whole(0.0, 2.0)?,
         "particle_density" => {
@@ -899,6 +901,7 @@ mod tests {
             ("shadow_distance", 0.0),
             ("shadow_cascades", 0.0),
             ("light_budget", tier_budget),
+            ("light_fade", 0.0),
             ("fog_beams", 4096.0),
             ("shadow_filter", 0.0),
             ("particle_density", 1.0),
@@ -919,6 +922,7 @@ mod tests {
             ("shadow_distance", 50.0),
             ("shadow_cascades", 2.0),
             ("light_budget", 48.0),
+            ("light_fade", 0.02),
             ("fog_beams", 1.0),
             ("shadow_filter", 2.0),
             ("particle_density", 0.25),
@@ -939,6 +943,7 @@ mod tests {
             ("shadow_resolution", 8192.0),
             ("shadow_cascades", 5.0),
             ("light_budget", -1.0),
+            ("light_fade", 1.5),
             ("fog_beams", 0.5),
             ("shadow_filter", 3.0),
             ("particle_density", 1.5),

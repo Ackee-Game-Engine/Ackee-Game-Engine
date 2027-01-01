@@ -244,6 +244,10 @@ where
 /// thread, using a pool of exactly one worker. It has to: a library that calls rayon would
 /// otherwise reach rayon's own global pool, which is sized to the machine, and
 /// `ACKEE_THREADS=1` would not be single-threaded at all.
+///
+/// A body that spawns a job and then blocks until it is done, as rapier's step does, is safe here
+/// when it is called from outside the pool: while it runs, a sleeping worker is woken every few
+/// milliseconds to take a job the others missed.
 pub fn install<R: Send>(body: impl FnOnce() -> R + Send) -> R {
     imp::install(body)
 }
@@ -323,6 +327,8 @@ impl<'scope> Scope<'scope, '_> {
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use std::sync::OnceLock;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
 
     use rayon::ThreadPool;
     use rayon::prelude::*;
@@ -472,13 +478,43 @@ mod imp {
         match pool {
             Some(pool) => {
                 let tag = Inherited::here();
-                pool.install(move || {
+                let body = move || {
                     let _tag = tag.enter(&TASKS);
                     body()
-                })
+                };
+                // On a worker already it runs here, and there is nobody to keep watch.
+                match rayon::current_thread_index() {
+                    Some(_) => pool.install(body),
+                    None => watched(pool, body),
+                }
             }
             None => body(),
         }
+    }
+
+    /// Runs `body` on the pool and waits for it, waking a worker now and then meanwhile.
+    ///
+    /// rayon lets workers on their way to sleep miss a job pushed by another worker, since the
+    /// one that pushed it gets to it in the end. One that blocks until the job is done never
+    /// does, and everything stops. A job from outside always wakes a worker, and a worker that
+    /// wakes looks through the others' queues first.
+    fn watched<R: Send>(pool: &ThreadPool, body: impl FnOnce() -> R + Send) -> R {
+        const LOOK_AGAIN: Duration = Duration::from_millis(4);
+        let (done, wait) = mpsc::channel();
+        pool.in_place_scope(|scope| {
+            scope.spawn(move |_| {
+                let _ = done.send(body());
+            });
+            loop {
+                match wait.recv_timeout(LOOK_AGAIN) {
+                    Ok(result) => break Some(result),
+                    Err(RecvTimeoutError::Timeout) => scope.spawn(|_| {}),
+                    // It panicked, which the scope passes on.
+                    Err(RecvTimeoutError::Disconnected) => break None,
+                }
+            }
+        })
+        .expect("the scope has passed a panic on")
     }
 
     pub fn par_map<T, R>(items: Vec<T>, body: impl Fn(T) -> R + Send + Sync) -> Vec<R>
@@ -717,6 +753,34 @@ mod tests {
         });
         assert_eq!(here, there);
         assert!(par_chunks_here(&[] as &[u32], 4, |_, c| c.len()).is_empty());
+    }
+
+    #[test]
+    #[cfg(all(not(target_arch = "wasm32"), not(miri)))]
+    fn a_body_that_waits_for_a_job_it_spawned_is_not_left_waiting() {
+        // About one in two thousand of these jobs was taken by nobody.
+        let mut random = 1u32;
+        for _ in 0..12_000 {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let spin = |times: u32| (0..times).for_each(|_| std::hint::spin_loop());
+            // So that the workers are on their way to sleep now and then.
+            spin(random >> 17);
+            let taken = install(|| {
+                spin((random >> 7) & 0x3fff);
+                let (done, wait) = std::sync::mpsc::channel();
+                rayon::spawn(move || done.send(()).unwrap_or_default());
+                // One worker has nobody to take it.
+                rayon::current_num_threads() == 1
+                    || (wait.recv_timeout(std::time::Duration::from_secs(2))).is_ok()
+            });
+            assert!(taken);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "from the pool")]
+    fn a_panic_in_an_installed_body_reaches_the_caller() {
+        install(|| panic!("from the pool"));
     }
 
     #[test]

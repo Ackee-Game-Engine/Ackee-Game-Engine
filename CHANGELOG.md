@@ -156,6 +156,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- A game with physics no longer stops for good now and then. The physics waited for a job that the
+  sleeping workers had missed; the worker pool now wakes one to take it.
 - A parallel layer whose systems were out of insertion order ran some of them with another
   system's view of the world, which a debug build caught as an undeclared access.
 - A transform set on a spawned prefab in the frame it was spawned now takes. It used to be

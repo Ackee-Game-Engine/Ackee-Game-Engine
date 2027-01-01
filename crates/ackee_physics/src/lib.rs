@@ -105,6 +105,17 @@ pub struct RigidBody(pub RigidBodyDesc);
 
 impl Component for RigidBody {}
 
+/// What a body weighs with what is built on it, and where that is, in the entity's space (ABI 1.67):
+/// in place of what its own collider would weigh. Colliders on its children weigh theirs besides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyMass {
+    /// Kilograms, over 0.
+    pub mass: f32,
+    pub centre: Vec3,
+}
+
+impl Component for BodyMass {}
+
 /// A collision shape. Without a `RigidBody` (on the entity or an ancestor), the entity becomes
 /// a fixed body.
 #[derive(Debug, Clone, PartialEq)]
@@ -365,6 +376,8 @@ struct BodyRecord {
     collider: Option<ColliderHandle>,
     /// Transform as of the last sync, to detect teleports made by gameplay code.
     synced: Transform,
+    /// The [`BodyMass`] its collider was given.
+    mass: Option<BodyMass>,
 }
 
 /// A collider on a child entity, part of an ancestor's body.
@@ -902,6 +915,7 @@ impl Physics {
             self.attach(world, entity, owner);
         }
 
+        self.sync_masses(world);
         self.sync_joints(world);
 
         // Teleports: a world transform that differs from what physics last wrote. Only a body
@@ -954,6 +968,50 @@ impl Physics {
         }
         self.sync_vehicles(world);
         self.sync_floats(world);
+    }
+
+    /// Gives the bodies whose [`BodyMass`] is another than it was theirs, or the mass their
+    /// description says where it has gone.
+    fn sync_masses(&mut self, world: &World) {
+        let mut wanted: Vec<(Entity, Option<BodyMass>)> = (world
+            .query_ref::<(Entity, &BodyMass)>())
+        .map(|(entity, mass)| (entity, Some(*mass)))
+        .collect();
+        wanted.extend(
+            (self.records.iter())
+                .filter(|(entity, r)| r.mass.is_some() && !world.has::<BodyMass>(**entity))
+                .map(|(entity, _)| (*entity, None)),
+        );
+        wanted.sort_unstable_by_key(|(entity, _)| entity.to_bits());
+        for (entity, mass) in wanted {
+            let Some(record) = self.records.get_mut(&entity) else {
+                continue;
+            };
+            if record.mass == mass {
+                continue;
+            }
+            record.mass = mass;
+            let own = world.get::<RigidBody>(entity).and_then(|body| body.0.mass);
+            let density = world.get::<Collider>(entity).map_or(1.0, |c| c.0.density);
+            let Some(collider) = (record.collider).and_then(|c| self.world.colliders.get_mut(c))
+            else {
+                continue;
+            };
+            match (mass, own) {
+                (Some(BodyMass { mass, centre }), _) if mass > 0.0 => {
+                    // As hard to turn as its shape is, were it that heavy.
+                    let mut all = collider.shape().mass_properties(1.0);
+                    all.set_mass(mass, true);
+                    all.local_com = centre;
+                    collider.set_mass_properties(all);
+                }
+                (_, Some(own)) => collider.set_mass(own),
+                _ => collider.set_density(density),
+            }
+            if let Some(body) = self.world.bodies.get_mut(record.body) {
+                body.wake_up(true);
+            }
+        }
     }
 
     /// A body for `entity`, with its own collider if it has one.
@@ -1046,6 +1104,7 @@ impl Physics {
                 body: body_handle,
                 collider: collider_handle,
                 synced: transform,
+                mass: None,
             },
         );
     }

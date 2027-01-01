@@ -1,0 +1,11 @@
+// It sits beside the engine.
+(
+    name: Some("Turbo"),
+    children: [
+        (
+            transform: (translation: (0.0, 0.0, 0.0), scale: (0.34, 0.34, 0.2)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.85, 0.6, 0.2, 1.0), roughness: 0.5)),
+        ),
+    ],
+)

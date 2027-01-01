@@ -1,0 +1,23 @@
+// What everything else goes on.
+(
+    name: "Frame",
+    kind: "frame",
+    mass: 420.0,
+    prefab: "prefabs/frame.ron",
+    places: [
+        (name: "engine", takes: ["engine"], at: (0.0, 0.3, 0.9), needed: true),
+        (name: "wing", takes: ["wing"], at: (0.0, 0.75, 1.45)),
+    ],
+    values: {
+        "front.spring": Set(26000.0),
+        "rear.spring": Set(30000.0),
+        "vehicle.final_drive": Set(3.6),
+        "price": Add(900.0),
+    },
+    tunes: {
+        "front.spring": (18000.0, 45000.0),
+        "rear.spring": (18000.0, 45000.0),
+        "front.camber": (-4.0, 0.0),
+        "vehicle.final_drive": (2.8, 4.6),
+    },
+)

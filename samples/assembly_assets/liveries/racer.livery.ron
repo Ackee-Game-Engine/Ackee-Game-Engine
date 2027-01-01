@@ -1,0 +1,9 @@
+// Blue, a white band over it and an arrow on both sides.
+(
+    size: 512,
+    paint: (color: (0.05, 0.16, 0.5), metallic: 0.2, roughness: 0.3, clearcoat: 1.0),
+    layers: [
+        (way: Through, rotation: (90.0, 0.0, 0.0), size: (0.3, 1.2, 1.2), color: (0.9, 0.9, 0.9, 1.0)),
+        (way: Through, image: "liveries/arrow.png", rotation: (0.0, 90.0, 0.0), size: (0.5, 0.5, 1.2), color: (1.0, 0.75, 0.1, 1.0)),
+    ],
+)

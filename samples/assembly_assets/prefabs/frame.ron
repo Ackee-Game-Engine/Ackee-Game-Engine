@@ -1,0 +1,26 @@
+// The frame: two rails, a floor and a nose.
+(
+    name: Some("Frame"),
+    children: [
+        (
+            transform: (translation: (-0.55, 0.0, 0.0), scale: (0.14, 0.16, 3.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.3, 0.32, 0.36, 1.0), roughness: 0.5)),
+        ),
+        (
+            transform: (translation: (0.55, 0.0, 0.0), scale: (0.14, 0.16, 3.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.3, 0.32, 0.36, 1.0), roughness: 0.5)),
+        ),
+        (
+            transform: (translation: (0.0, -0.02, -0.1), scale: (1.0, 0.06, 2.6)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.16, 0.17, 0.2, 1.0), roughness: 0.5)),
+        ),
+        (
+            transform: (translation: (0.0, 0.15, -1.35), scale: (1.2, 0.3, 0.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.12, 0.35, 0.7, 1.0), roughness: 0.5)),
+        ),
+    ],
+)

@@ -1,0 +1,16 @@
+// Two litres.
+(
+    name: Some("Big engine"),
+    children: [
+        (
+            transform: (translation: (0.0, 0.15, 0.0), scale: (0.7, 0.5, 0.75)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.62, 0.6, 0.55, 1.0), roughness: 0.5)),
+        ),
+        (
+            transform: (translation: (0.0, 0.45, 0.0), scale: (0.4, 0.14, 0.65)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.7, 0.15, 0.1, 1.0), roughness: 0.5)),
+        ),
+    ],
+)

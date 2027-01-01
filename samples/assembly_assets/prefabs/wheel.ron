@@ -1,0 +1,6 @@
+(
+    name: Some("Wheel"),
+    transform: (scale: (0.3, 0.7, 0.7)),
+    mesh: Some(Sphere),
+    material: Some((base_color: (0.05, 0.05, 0.06, 1.0), roughness: 0.9)),
+)

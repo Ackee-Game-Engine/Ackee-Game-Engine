@@ -154,6 +154,8 @@ A vehicle that was just spawned from a prefab is one from the next step on; unti
 
 Systems read and write the query terms [`Drivetrain`, `VehicleAids` and `VehicleDamage`](data-and-systems.md#the-engines-own-data): setting the harm to 0 is a repair. An impact that harms raises `vehicle.Damaged` on the vehicle. A save keeps how warm, worn and harmed it is.
 
+The query term `VehicleSetup` has its springs, pressures, gears and wings in real units for a system to change, and [parts](assemblies.md) can set all of it up.
+
 ### Replacing a part of it
 
 Its step is three [rules](data-and-systems.md), which a game can switch off or replace:

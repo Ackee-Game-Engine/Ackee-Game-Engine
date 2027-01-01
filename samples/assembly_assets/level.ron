@@ -1,0 +1,63 @@
+// The assembly sample (ABI 1.67), for samples/assembly_rust and samples/assembly_cpp.
+//
+// A cart that is built from parts, a stand beside it, a painted shell, a spare one, and `Workshop`, which swaps
+// their parts, tunes them, holds them against the rules in parts/street.limits.ron and drives off.
+(
+    environment: (exposure: 1.0, seed: 167),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-48.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.0, ambient: (0.1, 0.11, 0.13))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (5.5, 3.2, 3.0), look_at: Some((0.5, 0.5, -2.0))),
+            camera: Some((fov_degrees: 60.0, far: 800.0, clear_color: (0.55, 0.66, 0.78, 1.0))),
+        ),
+        (
+            name: Some("Floor"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (300.0, 0.5, 300.0)))),
+            children: [
+                (
+                    transform: (scale: (600.0, 1.0, 600.0)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.2, 0.21, 0.23, 1.0), roughness: 0.95)),
+                ),
+            ],
+        ),
+        (
+            name: Some("Cart"),
+            transform: (translation: (0.0, 0.9, 0.0)),
+            rigid_body: Some((mass: Some(300.0))),
+            collider: Some((shape: Cuboid(half_extents: (0.8, 0.25, 1.5)))),
+            vehicle: Some((dynamics: Some((
+                axles: [(wheels: [0, 1]), (wheels: [2, 3], drive_share: 1.0)],
+                aero: (surfaces: [(name: "wing", angle: 0.0, least: 0.0, most: 15.0, down: 0.05, drag: 0.01, front: 0.0)]),
+            )))),
+            assembly: Some((file: "parts/cart.assembly.ron")),
+        ),
+        (
+            name: Some("Stand"),
+            transform: (translation: (-2.6, 0.5, -1.5)),
+        ),
+        (
+            name: Some("Shell"),
+            transform: (translation: (2.6, 0.9, -3.0), scale: (1.6, 1.6, 1.6)),
+            mesh: Some(Sphere),
+            livery: Some((file: "liveries/racer.livery.ron")),
+        ),
+        (
+            name: Some("Spare"),
+            transform: (translation: (-0.4, 0.5, 2.0)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.2, 0.6, 0.3, 1.0), roughness: 0.6)),
+        ),
+        (
+            name: Some("Workshop"),
+            components: [(type: "Workshop")],
+        ),
+    ],
+)

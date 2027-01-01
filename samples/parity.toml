@@ -146,6 +146,12 @@ name = "vehicle_dynamics"
 frames = 420
 package = true
 
+# A cart whose parts are swapped, tuned and worn out, and a shell with a livery.
+[[sample]]
+name = "assembly"
+frames = 420
+package = true
+
 [[sample]]
 # The reflections showroom. The denoiser accumulates over frames, so the screenshot is taken
 # well past the start: at 300 the camera is a fifth of the way round the hall, the water is

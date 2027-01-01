@@ -62,8 +62,12 @@ macro_rules! host_call {
 mod action;
 mod agents;
 mod animators;
+mod assembly;
 mod audio;
 mod building;
+pub use assembly::{
+    AssemblyInput, AssemblyPlace, AssemblyValue, Fitted, LayerWay, LiveryLayer, Paint, PlaceText,
+};
 mod vehicle_dynamics;
 pub use vehicle_dynamics::{
     DeformPart, DeformableProfile, DriverStyle, LinePace, LinePlace, RoutePoint, TyreCondition,
@@ -172,6 +176,7 @@ pub use data::{
 pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
+pub use engine_data::{Assembly, EngineModel, VehicleSetup};
 pub use engine_data::{
     Camera, ComponentField, ComponentSchema, DirectionalLight, Gate, InWater, PointLight, Road,
     RoadJunction, RoadNetwork, ScheduledRoute, SpotLight, TrafficDriver, Tunnel, Velocity,
@@ -232,7 +237,7 @@ pub use traffic::{
 pub use transform::Transform;
 pub use triggers::{
     ContactForceEvent, DeformDent, DeformPartOff, EventData, Events, GatePass, NetEvent,
-    PhysicsEvent, SystemEvent, VehicleDamaged, WaterEvent,
+    PartFailed, PhysicsEvent, SystemEvent, VehicleDamaged, WaterEvent,
 };
 pub use two_d::{Move2d, Skeleton2dEvent, Skeleton2dEventKind};
 pub use ui::AccessRole;
@@ -267,6 +272,11 @@ pub mod prelude {
     pub use crate::{
         Added, Changed, Commands, CrowdAgentData, Data, GlobalTransform, Marked, Mut, Parent,
         Query, Res, ResMut, Resource, SystemCtx, With, Without, rule_function, system,
+    };
+    pub use crate::{Assembly, EngineModel, PartFailed, VehicleSetup};
+    pub use crate::{
+        AssemblyInput, AssemblyPlace, AssemblyValue, Fitted, LayerWay, LiveryLayer, Paint,
+        PlaceText,
     };
     pub use crate::{
         Camera, DirectionalLight, Gate, InWater, PointLight, Road, RoadJunction, RoadNetwork,

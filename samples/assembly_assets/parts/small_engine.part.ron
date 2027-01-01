@@ -1,0 +1,23 @@
+// One litre, which wears out within the sample: `life` is in hours of hard work.
+(
+    name: "Small engine",
+    kind: "engine",
+    mass: 85.0,
+    centre: (0.0, 0.1, 0.0),
+    prefab: "prefabs/small_engine.ron",
+    places: [(name: "turbo", takes: ["turbo"], at: (0.45, 0.15, 0.0))],
+    values: {
+        "engine.bore": Set(0.07),
+        "engine.stroke": Set(0.065),
+        "engine.compression": Set(10.0),
+        "engine.limit": Set(6500.0),
+        "price": Add(400.0),
+    },
+    tunes: {"engine.ignition": (-20.0, 5.0)},
+    wear: Some((
+        by: Work,
+        life: 0.0003,
+        worn: {"engine.output": Times(0.85)},
+        failed: {"engine.output": Times(0.3)},
+    )),
+)

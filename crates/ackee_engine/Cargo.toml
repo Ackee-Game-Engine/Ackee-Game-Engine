@@ -35,6 +35,7 @@ ackee_terragen.workspace = true
 ackee_pcg.workspace = true
 ackee_water.workspace = true
 ackee_destruction.workspace = true
+ackee_assembly.workspace = true
 ackee_synth.workspace = true
 ackee_crowd.workspace = true
 ackee_voice.workspace = true

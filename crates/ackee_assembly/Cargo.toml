@@ -1,0 +1,21 @@
+[package]
+name = "ackee_assembly"
+description = "Things built from parts (ADR 0168): the numbers and curves parts come to, a combustion engine worked out from them, a vehicle set up by them, wear, limits, and paint and decals baked into a picture, the same to the bit on every run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_core.workspace = true
+ackee_scene.workspace = true
+ackee_vehicle.workspace = true
+ackee_vfs.workspace = true
+# The same angles and powers on every platform.
+libm.workspace = true
+ron.workspace = true
+
+[lints]
+workspace = true

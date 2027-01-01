@@ -1388,6 +1388,12 @@ pub struct EntityDesc {
     /// It dents, and parts come off it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deformable: Option<crate::deformable::DeformableDesc>,
+    /// It is built from parts (ABI 1.67, ADR 0168).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assembly: Option<crate::assembly::AssemblyDesc>,
+    /// Paint and decals on its mesh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub livery: Option<crate::livery::LiveryDesc>,
     /// A body of water placed here (see [`crate::water::WaterBodyDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub water_body: Option<crate::water::WaterBodyDesc>,
@@ -6713,6 +6719,8 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         driving_line,
         driver_agent,
         deformable,
+        assembly,
+        livery,
         water_body,
         buoyancy,
         swimmer,
@@ -8204,6 +8212,8 @@ mod tests {
             driving_line: Some(crate::vehicle_dynamics::DrivingLineDesc::default()),
             driver_agent: Some(crate::vehicle_dynamics::DriverAgentDesc::default()),
             deformable: Some(crate::deformable::DeformableDesc::default()),
+            assembly: Some(crate::assembly::AssemblyDesc::default()),
+            livery: Some(crate::livery::LiveryDesc::default()),
             water_body: Some(crate::water::WaterBodyDesc::default()),
             buoyancy: Some(crate::water::BuoyancyDesc::default()),
             swimmer: Some(crate::water::SwimmerDesc::default()),

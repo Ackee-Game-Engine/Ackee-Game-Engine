@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 66
+#define ACKEE_API_VERSION_MINOR 67
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -652,6 +652,51 @@
 
 // [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
 #define ACKEE_TRAFFIC_PULLS_OVER (1 << 4)
+
+// The first minor version with things built from parts, and liveries (ABI 1.67, ADR 0168):
+// [`AckeeApi::assembly_fit`] to [`AckeeApi::livery_remove`].
+#define ACKEE_ASSEMBLY_MINOR 67
+
+// What [`AckeeApi::assembly_fit`] answers: it is on.
+#define ACKEE_FIT_OK 0
+
+// There is no such place, or no more room.
+#define ACKEE_FIT_NO_PLACE 1
+
+// Another kind of part goes there.
+#define ACKEE_FIT_WRONG_KIND 2
+
+// The part's file cannot be used; the log says why.
+#define ACKEE_FIT_NO_PART 3
+
+// There is no such entity.
+#define ACKEE_FIT_NO_ENTITY 4
+
+// The fields of [`AckeeApi::assembly_place_text`]: the file of the part there, its name, its kind,
+// and what the place takes, one to a line.
+#define ACKEE_PLACE_PART 0
+
+#define ACKEE_PLACE_NAME 1
+
+#define ACKEE_PLACE_KIND 2
+
+#define ACKEE_PLACE_TAKES 3
+
+// What [`AckeeApi::assembly_export`] writes: all of it, or what was tuned.
+#define ACKEE_ASSEMBLY_WHOLE 0
+
+#define ACKEE_ASSEMBLY_TUNING 1
+
+// The most points [`AckeeApi::assembly_sample`] gives.
+#define ACKEE_ASSEMBLY_SAMPLES 4096
+
+// [`AckeeLiveryLayer::way`]: onto what is in its box and faces it; that and the far side, turned to
+// be read from there; straight by the mesh's texture coordinates.
+#define ACKEE_LAYER_PROJECTED 0
+
+#define ACKEE_LAYER_THROUGH 1
+
+#define ACKEE_LAYER_FLAT 2
 
 // The first minor version with vehicle dynamics, driving lines, drivers and dents (ABI 1.66, ADR
 // 0167): [`AckeeApi::vehicle_set_controls`] to [`AckeeApi::deform_part_off`].
@@ -1962,6 +2007,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
 #define ACKEE_API_1_62_SIZE 5104
+
+// The size of [`AckeeApi`] in ABI 1.66.
+#define ACKEE_API_1_66_SIZE 5592
 
 // The size of [`AckeeApi`] in ABI 1.65.
 #define ACKEE_API_1_65_SIZE 5456
@@ -3421,6 +3469,78 @@ typedef struct {
     AckeeVec3 half_extents;
     float mass;
 } AckeeDeformPartDesc;
+
+// A place on an assembly, and what is on it (ABI 1.67, [`AckeeApi::assembly_place`]).
+typedef struct {
+    // The entity its part is drawn with; none without one.
+    AckeeEntity model;
+    // Where it is in the assembly's space: metres and a rotation.
+    AckeeVec3 position;
+    AckeeQuat rotation;
+    // The assembly is not whole without a part here. 1 or 0.
+    uint32_t needed;
+    // There is one, and whether it has failed. 1 or 0.
+    uint32_t taken;
+    // 1 or 0.
+    uint32_t failed;
+    // From 0, new, to 1, and its kilograms.
+    float wear;
+    float mass;
+} AckeeAssemblyPlace;
+
+// One of an assembly's numbers (ABI 1.67, [`AckeeApi::assembly_value`]).
+typedef struct {
+    float value;
+    // Between what it may be tuned, where it may.
+    float least;
+    float most;
+    // A part lets it be tuned, and it is. 1 or 0.
+    uint32_t tunable;
+    // 1 or 0.
+    uint32_t tuned;
+} AckeeAssemblyValue;
+
+// Under what an assembly is asked what it would do (ABI 1.67, [`AckeeApi::assembly_sample`]).
+typedef struct {
+    // The first and the last x of the curve.
+    float from;
+    float to;
+    // 0 to 1.
+    float throttle;
+    // Degrees Celsius of its engine, and of the air.
+    float heat;
+    float air;
+    // For what a vehicle does: which gear it is in, and the best one at 0.
+    uint32_t gear;
+} AckeeAssemblyInput;
+
+// What a livery paints a mesh with before its layers (ABI 1.67, [`AckeeApi::livery_set_paint`]).
+typedef struct {
+    // Linear red, green and blue.
+    AckeeVec3 color;
+    // 0 to 1, as a material has them.
+    float metallic;
+    float roughness;
+    // A layer of lacquer over it, 0 to 1.
+    float clearcoat;
+} AckeePaint;
+
+// One decal of a livery (ABI 1.67, [`AckeeApi::livery_layer_set`]).
+typedef struct {
+    // The middle of it: metres in the mesh's space, or texture coordinates for a flat one.
+    AckeeVec3 at;
+    // Euler degrees, as a scene has them; a flat one turns by the last. It is put onto what faces
+    // its +Z.
+    AckeeVec3 rotation;
+    // Its width, its height and how deep it reaches.
+    AckeeVec3 size;
+    // Linear, over its picture's own, and how much it covers.
+    AckeeColor color;
+    // One of `ACKEE_LAYER_*`.
+    uint32_t way;
+    // Round, where it has no picture. 1 or 0.
+    uint32_t disc;
+} AckeeLiveryLayer;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -7033,6 +7153,154 @@ typedef struct {
     bool (*deform_repair)(void *host, AckeeEntity entity);
     // Takes a part off at once, as an impact would (ABI 1.66). Whether it was one that was on.
     bool (*deform_part_off)(void *host, AckeeEntity part);
+    // Puts a new part from a `*.part.ron` at a place of an entity's assembly, in place of the one
+    // there (ABI 1.67). The first part's place is the empty name, and a part there makes an
+    // assembly of an entity that is none. What was on the old part stays where the new one has
+    // such a place for it. One of `ACKEE_FIT_*`.
+    uint32_t (*assembly_fit)(void *host,
+                             AckeeEntity entity,
+                             const char *place,
+                             size_t place_length,
+                             const char *part,
+                             size_t part_length);
+    // Takes a part off, with what is on it; all of them for the empty name (ABI 1.67). Whether
+    // there was one.
+    bool (*assembly_take)(void *host, AckeeEntity entity, const char *place, size_t place_length);
+    // How many places an entity's assembly has, taken and free (ABI 1.67).
+    uint32_t (*assembly_place_count)(void *host, AckeeEntity entity);
+    // The name of a place, in the order of their names: those of the places it is under with `/`
+    // between, as in `engine/turbo` (ABI 1.67). Writes and answers as `entity_name` does.
+    size_t (*assembly_place_name)(void *host,
+                                  AckeeEntity entity,
+                                  uint32_t index,
+                                  char *out,
+                                  size_t capacity);
+    // A place of an assembly and what is on it (ABI 1.67). False where there is no such place.
+    bool (*assembly_place)(void *host,
+                           AckeeEntity entity,
+                           const char *place,
+                           size_t place_length,
+                           AckeeAssemblyPlace *out);
+    // One of `ACKEE_PLACE_*` of a place, empty where there is none (ABI 1.67). Writes and answers
+    // as `entity_name` does.
+    size_t (*assembly_place_text)(void *host,
+                                  AckeeEntity entity,
+                                  const char *place,
+                                  size_t place_length,
+                                  uint32_t field,
+                                  char *out,
+                                  size_t capacity);
+    // Sets how worn a part is, 0 to 1, and whether it has failed (ABI 1.67). Whether there is one.
+    bool (*assembly_set_wear)(void *host,
+                              AckeeEntity entity,
+                              const char *place,
+                              size_t place_length,
+                              float wear,
+                              bool failed);
+    // One of the numbers an assembly comes to, by its name (ABI 1.67). False where it has none of
+    // it.
+    bool (*assembly_value)(void *host,
+                           AckeeEntity entity,
+                           const char *name,
+                           size_t name_length,
+                           AckeeAssemblyValue *out);
+    // How many numbers an assembly comes to (ABI 1.67).
+    uint32_t (*assembly_value_count)(void *host, AckeeEntity entity);
+    // The name of one of an assembly's numbers, in the order of their names (ABI 1.67). Writes and
+    // answers as `entity_name` does.
+    size_t (*assembly_value_name)(void *host,
+                                  AckeeEntity entity,
+                                  uint32_t index,
+                                  char *out,
+                                  size_t capacity);
+    // Tunes one of an assembly's numbers, within what its parts let it be (ABI 1.67). False where
+    // none of them does.
+    bool (*assembly_tune)(void *host,
+                          AckeeEntity entity,
+                          const char *name,
+                          size_t name_length,
+                          float value);
+    // Tunes one of an assembly's curves to points with rising x, within what its parts let it be
+    // (ABI 1.67). False where none of them does.
+    bool (*assembly_tune_curve)(void *host,
+                                AckeeEntity entity,
+                                const char *name,
+                                size_t name_length,
+                                const AckeeVec2 *points,
+                                uint32_t count);
+    // Gives a number or a curve back to the parts, or all of them for an empty name (ABI 1.67).
+    // Whether any was tuned.
+    bool (*assembly_untune)(void *host, AckeeEntity entity, const char *name, size_t name_length);
+    // Holds an assembly against the limits in a `*.limits.ron` of the game's, or only against what
+    // it must be anyway for an empty path (ABI 1.67). Answers how many things are wrong, with one
+    // to a line in `out`, each after its place; -1 for no assembly and for limits that cannot be
+    // read.
+    int32_t (*assembly_validate)(void *host,
+                                 AckeeEntity entity,
+                                 const char *limits,
+                                 size_t limits_length,
+                                 char *out,
+                                 size_t capacity);
+    // What an assembly would do, without a world: as many points of a curve as `out` has room for,
+    // 4096 at most, evenly from `from` to `to` (ABI 1.67). `what` is `engine.torque`,
+    // `engine.power`, `engine.boost`, `engine.knock` or `engine.fuel` by revolutions a minute;
+    // `vehicle.force`, `vehicle.drag`, `vehicle.down_front` or `vehicle.down_rear`, newtons by
+    // metres a second; or one of its own curves. Answers how many, and 0 where it has none such.
+    uint32_t (*assembly_sample)(void *host,
+                                AckeeEntity entity,
+                                const char *what,
+                                size_t what_length,
+                                const AckeeAssemblyInput *input,
+                                AckeeVec2 *out,
+                                uint32_t capacity);
+    // An assembly as the text of a `*.assembly.ron`: one of `ACKEE_ASSEMBLY_*` (ABI 1.67). Writes
+    // and answers as `entity_name` does.
+    size_t (*assembly_export)(void *host,
+                              AckeeEntity entity,
+                              uint32_t what,
+                              char *out,
+                              size_t capacity);
+    // Builds on an entity what a text of `assembly_export` says (ABI 1.67). Tuning alone is given
+    // to what is on it. It is not held against any limits: `assembly_validate` is for that.
+    bool (*assembly_import)(void *host, AckeeEntity entity, const char *text, size_t text_length);
+    // Builds on an entity what a `*.assembly.ron` of the game's says (ABI 1.67). False, with the
+    // reason in the log, where the file cannot be used.
+    bool (*assembly_load)(void *host, AckeeEntity entity, const char *file, size_t file_length);
+    // Names what an assembly is: the same parts tuned the same give the same number, however worn
+    // they are (ABI 1.67). 0 for none.
+    uint64_t (*assembly_hash)(void *host, AckeeEntity entity);
+    // Paints an entity's mesh as a `*.livery.ron` of the game's says (ABI 1.67). False, with the
+    // reason in the log, where the file cannot be used.
+    bool (*livery_load)(void *host, AckeeEntity entity, const char *file, size_t file_length);
+    // Sets what an entity's mesh is painted with under its layers (ABI 1.67).
+    bool (*livery_set_paint)(void *host, AckeeEntity entity, const AckeePaint *paint);
+    // Changes a layer of an entity's livery, or puts one over the others at the number after the
+    // last (ABI 1.67). `image` is a picture of the game's; a plain shape for an empty name.
+    bool (*livery_layer_set)(void *host,
+                             AckeeEntity entity,
+                             uint32_t index,
+                             const AckeeLiveryLayer *layer,
+                             const char *image,
+                             size_t image_length);
+    // A layer of an entity's livery (ABI 1.67). False where there is none.
+    bool (*livery_layer)(void *host, AckeeEntity entity, uint32_t index, AckeeLiveryLayer *out);
+    // The picture of a layer (ABI 1.67). Writes and answers as `entity_name` does.
+    size_t (*livery_layer_image)(void *host,
+                                 AckeeEntity entity,
+                                 uint32_t index,
+                                 char *out,
+                                 size_t capacity);
+    // Takes a layer off (ABI 1.67). Whether there was one.
+    bool (*livery_layer_remove)(void *host, AckeeEntity entity, uint32_t index);
+    // How many layers an entity's livery has (ABI 1.67).
+    uint32_t (*livery_layer_count)(void *host, AckeeEntity entity);
+    // An entity's livery as the text of a `*.livery.ron` (ABI 1.67). Writes and answers as
+    // `entity_name` does.
+    size_t (*livery_export)(void *host, AckeeEntity entity, char *out, size_t capacity);
+    // Paints an entity's mesh as a text of `livery_export` says (ABI 1.67).
+    bool (*livery_import)(void *host, AckeeEntity entity, const char *text, size_t text_length);
+    // Gives an entity's mesh its own materials back (ABI 1.67). Whether it had a livery.
+    bool (*livery_remove)(void *host, AckeeEntity entity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -7704,6 +7972,97 @@ typedef struct {
     // 1 where it broke, 0 where it came off.
     uint32_t broken;
 } AckeeDeformPartOff;
+
+// What is built on an entity as a query's column holds it: the term `Assembly` (ABI 1.67), on
+// entities of `assembly_fit` and a scene's `assembly`. The engine's to write.
+typedef struct {
+    // Kilograms of its parts, and where they are in its own space, metres.
+    float mass;
+    AckeeVec3 centre;
+    // The parts on it, and those of them that have failed.
+    uint32_t parts;
+    uint32_t failed;
+    // How worn the most worn of them is, 0 to 1.
+    float wear;
+} AckeeAssemblyData;
+
+// The engine that an entity's parts make as a query's column holds it: the term `EngineModel` (ABI
+// 1.67). On an entity without a `vehicle` a system writes `rpm` and `throttle`; the rest is the
+// engine's.
+typedef struct {
+    // Revolutions a minute, and the throttle from 0 to 1.
+    float rpm;
+    float throttle;
+    // Degrees Celsius. A system may write it.
+    float heat;
+    // Newton-metres and watts at the crank.
+    float torque;
+    float power;
+    // Bar over the air about it.
+    float boost;
+    // Air to fuel against what burns all of both: below 1 is rich.
+    float mixture;
+    // Octane the fuel is short of; below 0 there is some to spare.
+    float knock;
+    // Kilograms of fuel a second.
+    float fuel;
+} AckeeEngineModelData;
+
+// How a vehicle with `dynamics` is set up, in real units as a query's column holds it: the term
+// `VehicleSetup` (ABI 1.67). A system may write all of it. Of a vehicle built from parts, only
+// what they let be tuned takes, within their bounds.
+typedef struct {
+    // Kilopascals when cold, at the first axle and at those behind it; 0 is the tyre's own.
+    float front_pressure;
+    float rear_pressure;
+    // Degrees the wheels lean, tops inwards below 0.
+    float front_camber;
+    float rear_camber;
+    // Degrees each wheel points inwards.
+    float front_toe;
+    float rear_toe;
+    // Newtons a metre at each wheel.
+    float front_spring;
+    float rear_spring;
+    // Newton-seconds a metre, pressed together and drawn apart.
+    float front_bump;
+    float rear_bump;
+    float front_rebound;
+    float rear_rebound;
+    // The anti-roll bars, newtons a metre.
+    float front_bar;
+    float rear_bar;
+    // Metres the springs stand higher.
+    float front_ride_height;
+    float rear_ride_height;
+    // Newton-metres a limited differential holds at rest.
+    float front_preload;
+    float rear_preload;
+    // The ratio after the gearbox, and those of its gears; 0 for one it has not.
+    float final_drive;
+    float gear1;
+    float gear2;
+    float gear3;
+    float gear4;
+    float gear5;
+    float gear6;
+    float gear7;
+    float gear8;
+    // Newton-metres of all the brakes together, and the share of them at the front.
+    float brake_torque;
+    float brake_bias;
+    // How many times further the steering wheel turns than the road wheels.
+    float steer_ratio;
+    // Degrees of its first wing or flap and of its second.
+    float wing1;
+    float wing2;
+} AckeeVehicleSetupData;
+
+// The data of `parts.Failed`, raised on the assembly (ABI 1.67).
+typedef struct {
+    // Which of its places the part is at, as `assembly_place_name` counts them.
+    uint32_t place;
+} AckeePartFailed;
 
 // The data of `gate.Pass`, raised on the gate (ABI 1.64).
 typedef struct {

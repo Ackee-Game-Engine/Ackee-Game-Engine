@@ -197,7 +197,16 @@ pub(crate) fn content_use(_: &mut HostState, world: &mut World, name: &str, rule
     ackee_vfs::unmount(&at);
     ackee_vfs::mount_source(at, Installed::new(pack, &folder));
     content(world).used.insert(name.to_owned());
+    forget(world, &folder);
     true
+}
+
+/// What was read from files of a package that others take the place of.
+fn forget(world: &mut World, folder: &str) {
+    let folder = format!("{folder}/");
+    crate::api_assembly::forget_files(world, &folder);
+    crate::api_dynamics::forget_files(world, &folder);
+    crate::api_livery::forget_files(world, &folder);
 }
 
 fn release(world: &mut World, name: &str) -> bool {
@@ -206,6 +215,7 @@ fn release(world: &mut World, name: &str) -> bool {
     }
     let root = (world.resource::<AssetRoot>()).map_or_else(PathBuf::new, |root| root.0.clone());
     ackee_vfs::unmount(root.join(mounted_at(name)));
+    forget(world, &mounted_at(name));
     true
 }
 

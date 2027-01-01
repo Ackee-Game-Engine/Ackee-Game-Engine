@@ -5606,3 +5606,17 @@ M2, release build.
 | 16 (960 a second) | 15.7 µs |
 
 Measured by `cargo test --release -p ackee_vehicle how_long -- --ignored --nocapture`.
+
+## Things built from parts (ADR 0168)
+
+Worked out again on each change, and painted on each change of a livery; nothing between. Apple M2,
+release build. The livery is ten layers over the whole of a mesh of 20,000 triangles.
+
+| | |
+|---|---|
+| Four parts that set up a vehicle | 95 µs |
+| A livery of 512 | 19 ms |
+| A livery of 1024 | 50 ms |
+| A livery of 2048 | 188 ms |
+
+Measured by `cargo test --release -p ackee_assembly how_long -- --ignored --nocapture`.

@@ -1,0 +1,8 @@
+(
+    name: "Wing",
+    kind: "wing",
+    mass: 9.0,
+    prefab: "prefabs/wing.ron",
+    values: {"vehicle.wing1": Set(6.0), "price": Add(150.0)},
+    tunes: {"vehicle.wing1": (0.0, 12.0)},
+)

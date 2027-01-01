@@ -197,3 +197,27 @@ fn a_rewound_drive_replays_to_the_same_hash() {
     assert_eq!(physics.world_hash(), at);
     assert_eq!(drive(&mut world, &mut physics, car), first);
 }
+
+/// What is built on a body is weighed where it is, and what it weighed before comes back.
+#[test]
+fn a_body_weighs_what_is_built_on_it() {
+    let (mut world, mut physics, car, _) = scene(|_| {});
+    physics.sync(&mut world);
+    physics.step_fixed(&mut world);
+    let own = physics.mass(car).unwrap();
+    let built = BodyMass {
+        mass: own * 2.0,
+        centre: Vec3::new(0.0, 0.1, -0.5),
+    };
+    world.insert(car, built).unwrap();
+    physics.sync(&mut world);
+    physics.step_fixed(&mut world);
+    assert!((physics.mass(car).unwrap() / own - 2.0).abs() < 1e-4);
+    let at = world.get::<Transform>(car).unwrap().translation;
+    let centre = physics.center_of_mass(car).unwrap() - at;
+    assert!(centre.distance(built.centre) < 0.02, "{centre}");
+    world.remove::<BodyMass>(car);
+    physics.sync(&mut world);
+    physics.step_fixed(&mut world);
+    assert!((physics.mass(car).unwrap() / own - 1.0).abs() < 1e-4);
+}

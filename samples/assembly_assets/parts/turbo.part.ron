@@ -1,0 +1,13 @@
+// Blows more air into whatever engine it is on, and has it run richer.
+(
+    name: "Turbo",
+    kind: "turbo",
+    mass: 12.0,
+    prefab: "prefabs/turbo.ron",
+    values: {
+        "engine.boost": Add(0.7),
+        "engine.octane": Add(5.0),
+        "engine.charge_cooling": Set(0.7),
+        "price": Add(700.0),
+    },
+)

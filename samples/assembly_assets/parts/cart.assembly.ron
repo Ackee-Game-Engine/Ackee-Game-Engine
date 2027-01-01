@@ -1,0 +1,9 @@
+// The cart as it comes.
+(
+    parts: [
+        (part: "parts/frame.part.ron"),
+        (place: "engine", part: "parts/small_engine.part.ron", wear: 0.2),
+        (place: "wing", part: "parts/wing.part.ron"),
+    ],
+    tuning: [(name: "front.camber", value: -1.5)],
+)

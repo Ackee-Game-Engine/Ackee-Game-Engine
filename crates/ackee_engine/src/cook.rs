@@ -67,6 +67,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ackee_asset::{CookedTexture, StreamedTexture, TextureUsage};
+use ackee_scene::assembly::AssemblyFile as _;
 use ackee_scene::character::CharacterAsset;
 use ackee_scene::format::{
     EntityDesc, MaterialDesc, MeshDesc, ModelSettings, PhysicsMaterialDesc, SceneFile, ShapeDesc,
@@ -1509,6 +1510,30 @@ fn cook_one(
                 .map_err(|e| e.to_string())?;
             (CookKind::Data, bytes, true)
         }
+        "ron" if name.ends_with(ackee_scene::assembly::PART_SUFFIX) => {
+            let own = ackee_scene::assembly::PartDesc::parse(utf8(name, &bytes)?, path)
+                .map_err(|e| e.to_string())?;
+            context.check_references(name, own.references())?;
+            (CookKind::Data, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_scene::assembly::ASSEMBLY_SUFFIX) => {
+            let own = ackee_scene::assembly::AssemblyDesc::parse(utf8(name, &bytes)?, path)
+                .map_err(|e| e.to_string())?;
+            context.check_references(name, own.references())?;
+            (CookKind::Data, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_scene::assembly::LIMITS_SUFFIX) => {
+            let own = ackee_scene::assembly::LimitsDesc::parse(utf8(name, &bytes)?, path)
+                .map_err(|e| e.to_string())?;
+            context.check_references(name, own.references())?;
+            (CookKind::Data, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_scene::livery::LIVERY_SUFFIX) => {
+            let own = ackee_scene::livery::LiveryDesc::parse(utf8(name, &bytes)?, path)
+                .map_err(|e| e.to_string())?;
+            context.check_references(name, own.references())?;
+            (CookKind::Data, bytes, true)
+        }
         "ron" if name.ends_with(ackee_scene::character::CHARACTER_SUFFIX) => {
             let text = utf8(name, &bytes)?;
             let character = CharacterAsset::parse(text, path).map_err(|e| e.to_string())?;
@@ -2713,6 +2738,10 @@ fn asset_references(entity: &EntityDesc) -> Vec<Cow<'_, str>> {
     });
     let layers = entity.terrain.iter().flat_map(|t| &t.layer_materials);
     let roads = entity.road_network.iter().map(|network| &network.file);
+    // What is built on it, and the pictures on its paint.
+    let built: Vec<&str> = (entity.assembly.iter().flat_map(|a| a.references()))
+        .chain(entity.livery.iter().flat_map(|l| l.references()))
+        .collect();
     let named = (tyres.chain(layers).chain(roads))
         .filter(|file| !file.is_empty())
         .map(|file| Some(file.as_str()));
@@ -2723,6 +2752,7 @@ fn asset_references(entity: &EntityDesc) -> Vec<Cow<'_, str>> {
         .chain(particles)
         .chain(std::iter::once(trail))
         .chain(named)
+        .chain(built.into_iter().map(Some))
         .flatten()
         .map(Cow::Borrowed)
         .chain(probes)
@@ -3187,6 +3217,36 @@ mod tests {
         assert!(error.contains("must be over 0"), "{error}");
         let error = cooked("()", "slick.tyre.ron").unwrap_err();
         assert!(error.contains("slick.tyre.ron"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A part that cannot be one, one that names what is not there, and an assembly of it, fail the
+    /// cook.
+    #[test]
+    fn parts_are_checked_by_the_cook() {
+        let root = std::env::temp_dir().join(format!("ackee-cook-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cooked = |part: &str, named: &str| {
+            std::fs::write(root.join("frame.part.ron"), part).unwrap();
+            let text = format!("(parts: [(part: \"{named}\")])");
+            std::fs::write(root.join("cart.assembly.ron"), text).unwrap();
+            let scene = "(entities: [(assembly: Some((file: \"cart.assembly.ron\")))])";
+            std::fs::write(root.join("level.ron"), scene).unwrap();
+            cook(&CookOptions {
+                root: root.clone(),
+                scene: Some(root.join("level.ron")),
+                ..CookOptions::default()
+            })
+            .map(|(_, report)| report.files.len())
+        };
+        assert_eq!(cooked("(mass: 20)", "frame.part.ron"), Ok(3));
+        let error = cooked("(mass: -1)", "frame.part.ron").unwrap_err();
+        assert!(error.contains("must be numbers"), "{error}");
+        let error = cooked("(prefab: \"frame.ron\")", "frame.part.ron").unwrap_err();
+        assert!(error.contains("frame.ron"), "{error}");
+        let error = cooked("()", "other.part.ron").unwrap_err();
+        assert!(error.contains("other.part.ron"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

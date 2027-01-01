@@ -1,0 +1,10 @@
+// What may go on the street: no turbo, and not too strong.
+(
+    needs: ["frame", "engine"],
+    most: {"engine": 1, "turbo": 0},
+    values: {
+        "mass": (350.0, 900.0),
+        "engine.peak_power": (0.0, 110000.0),
+        "price": (0.0, 3000.0),
+    },
+)

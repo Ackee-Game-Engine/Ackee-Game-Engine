@@ -201,6 +201,96 @@ struct Road {
 static_assert(sizeof(Road) == sizeof(AckeeRoadData));
 static_assert(offsetof(Road, grade) == offsetof(AckeeRoadData, grade));
 
+/// What is built on an entity (`AckeeAssemblyData`, ABI 1.67), on entities of `assembly_fit` and a
+/// scene's `assembly`. The engine's to write.
+struct Assembly {
+    /// Kilograms of its parts, and where they are in its own space, metres.
+    float mass = 0.0f;
+    Vec3 centre{};
+    /// The parts on it, and those of them that have failed.
+    std::uint32_t parts = 0;
+    std::uint32_t failed = 0;
+    /// How worn the most worn of them is, 0 to 1.
+    float wear = 0.0f;
+};
+static_assert(sizeof(Assembly) == sizeof(AckeeAssemblyData));
+static_assert(offsetof(Assembly, wear) == offsetof(AckeeAssemblyData, wear));
+
+/// The engine that an entity's parts make (`AckeeEngineModelData`, ABI 1.67). On an entity without
+/// a `vehicle` a system writes `rpm` and `throttle`; the rest is the engine's.
+struct EngineModel {
+    /// Revolutions a minute, and the throttle from 0 to 1.
+    float rpm = 0.0f;
+    float throttle = 0.0f;
+    /// Degrees Celsius. A system may write it.
+    float heat = 0.0f;
+    /// Newton-metres and watts at the crank.
+    float torque = 0.0f;
+    float power = 0.0f;
+    /// Bar over the air about it.
+    float boost = 0.0f;
+    /// Air to fuel against what burns all of both: below 1 is rich.
+    float mixture = 0.0f;
+    /// Octane the fuel is short of; below 0 there is some to spare.
+    float knock = 0.0f;
+    /// Kilograms of fuel a second.
+    float fuel = 0.0f;
+};
+static_assert(sizeof(EngineModel) == sizeof(AckeeEngineModelData));
+static_assert(offsetof(EngineModel, fuel) == offsetof(AckeeEngineModelData, fuel));
+
+/// How a vehicle with `dynamics` is set up, in real units (`AckeeVehicleSetupData`, ABI 1.67). A
+/// system may write all of it. Of a vehicle built from parts, only what they let be tuned takes,
+/// within their bounds.
+struct VehicleSetup {
+    /// Kilopascals when cold, at the first axle and at those behind it; 0 is the tyre's own.
+    float front_pressure = 0.0f;
+    float rear_pressure = 0.0f;
+    /// Degrees the wheels lean, tops inwards below 0.
+    float front_camber = 0.0f;
+    float rear_camber = 0.0f;
+    /// Degrees each wheel points inwards.
+    float front_toe = 0.0f;
+    float rear_toe = 0.0f;
+    /// Newtons a metre at each wheel.
+    float front_spring = 0.0f;
+    float rear_spring = 0.0f;
+    /// Newton-seconds a metre, pressed together and drawn apart.
+    float front_bump = 0.0f;
+    float rear_bump = 0.0f;
+    float front_rebound = 0.0f;
+    float rear_rebound = 0.0f;
+    /// The anti-roll bars, newtons a metre.
+    float front_bar = 0.0f;
+    float rear_bar = 0.0f;
+    /// Metres the springs stand higher.
+    float front_ride_height = 0.0f;
+    float rear_ride_height = 0.0f;
+    /// Newton-metres a limited differential holds at rest.
+    float front_preload = 0.0f;
+    float rear_preload = 0.0f;
+    /// The ratio after the gearbox, and those of its gears; 0 for one it has not.
+    float final_drive = 0.0f;
+    float gear1 = 0.0f;
+    float gear2 = 0.0f;
+    float gear3 = 0.0f;
+    float gear4 = 0.0f;
+    float gear5 = 0.0f;
+    float gear6 = 0.0f;
+    float gear7 = 0.0f;
+    float gear8 = 0.0f;
+    /// Newton-metres of all the brakes together, and the share of them at the front.
+    float brake_torque = 0.0f;
+    float brake_bias = 0.0f;
+    /// How many times further the steering wheel turns than the road wheels.
+    float steer_ratio = 0.0f;
+    /// Degrees of its first wing or flap and of its second.
+    float wing1 = 0.0f;
+    float wing2 = 0.0f;
+};
+static_assert(sizeof(VehicleSetup) == sizeof(AckeeVehicleSetupData));
+static_assert(offsetof(VehicleSetup, wing2) == offsetof(AckeeVehicleSetupData, wing2));
+
 /// A vehicle's drive (`AckeeDrivetrainData`, ABI 1.66), on vehicles whose scene gives them
 /// `dynamics`. A system may write its gearbox.
 struct Drivetrain {
@@ -462,6 +552,9 @@ ACKEE_DETAIL_ENGINE_TERM(Camera, "engine.Camera")
 ACKEE_DETAIL_ENGINE_TERM(Road, "engine.Road")
 ACKEE_DETAIL_ENGINE_TERM(RoadJunction, "engine.RoadJunction")
 ACKEE_DETAIL_ENGINE_TERM(Gate, "engine.Gate")
+ACKEE_DETAIL_ENGINE_TERM(Assembly, "engine.Assembly")
+ACKEE_DETAIL_ENGINE_TERM(EngineModel, "engine.EngineModel")
+ACKEE_DETAIL_ENGINE_TERM(VehicleSetup, "engine.VehicleSetup")
 ACKEE_DETAIL_ENGINE_TERM(Drivetrain, "engine.Drivetrain")
 ACKEE_DETAIL_ENGINE_TERM(VehicleAids, "engine.VehicleAids")
 ACKEE_DETAIL_ENGINE_TERM(VehicleDamage, "engine.VehicleDamage")
@@ -1047,6 +1140,14 @@ struct DeformPartOff {
 };
 static_assert(sizeof(DeformPartOff) == sizeof(AckeeDeformPartOff));
 static_assert(offsetof(DeformPartOff, broken) == offsetof(AckeeDeformPartOff, broken));
+
+/// What `parts.Failed` carries, raised on the assembly (ABI 1.67).
+struct PartFailed {
+    /// Which of its places the part is at, as `assembly_place_name` counts them.
+    std::uint32_t place = 0;
+};
+static_assert(sizeof(PartFailed) == sizeof(AckeePartFailed));
+static_assert(offsetof(PartFailed, place) == offsetof(AckeePartFailed, place));
 
 /// One thing that fired a system.
 class SystemEvent {

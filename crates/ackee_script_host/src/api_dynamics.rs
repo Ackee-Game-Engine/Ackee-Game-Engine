@@ -98,6 +98,13 @@ impl Component for TyreFiles {}
 #[derive(Debug, Default)]
 struct Tyres(HashMap<String, TyreDesc>);
 
+/// Forgets what was read from files under a folder, as others take their place.
+pub(crate) fn forget_files(world: &mut World, folder: &str) {
+    if let Some(files) = world.resource_mut::<Tyres>() {
+        files.0.retain(|name, _| !name.starts_with(folder));
+    }
+}
+
 /// A tyre, read once. An ordinary one for an empty name; `None`, logged, for a file that is none.
 fn tyre(world: &mut World, file: &str) -> Option<TyreDesc> {
     if file.is_empty() {
@@ -171,7 +178,18 @@ pub fn load_vehicle(world: &mut World, entity: Entity, desc: &VehicleDesc) {
 /// What a scene says of a vehicle, as it is now.
 pub fn save_vehicle(world: &World, entity: Entity) -> Option<VehicleDesc> {
     let vehicle = world.get::<Vehicle>(entity)?;
-    let mut desc = vehicle.desc.clone();
+    // One that parts set up is saved without them, and they beside it.
+    let mut desc = crate::api_assembly::vehicle_base(world, entity).map_or_else(
+        || vehicle.desc.clone(),
+        |base| {
+            let mut desc = base.clone();
+            if let (Some(own), Some(now)) = (&mut desc.dynamics, &vehicle.desc.dynamics) {
+                (own.substeps, own.aids) = (now.substeps, now.aids);
+                own.drivetrain.gearbox = now.drivetrain.gearbox;
+            }
+            desc
+        },
+    );
     if let (Some(dynamics), Some(state)) = (&mut desc.dynamics, &vehicle.state.dynamics) {
         let files = world.get::<TyreFiles>(entity);
         let file = |w: usize| files.and_then(|files| files.0.get(w)).cloned();
@@ -414,37 +432,56 @@ pub(crate) fn vehicle_set_tyre(
     if dynamic(world, entity).is_none_or(|v| wheels(v, wheel).is_empty()) {
         return false;
     }
-    let Some(tyre) = tyre(world, file) else {
-        return false;
-    };
     let Some(vehicle) = dynamic(world, entity) else {
         return false;
     };
-    let which = wheels(vehicle, wheel);
-    (vehicle.tyres).resize(vehicle.desc.wheels.len(), TyreDesc::default());
-    let air = vehicle.air;
-    for w in which.clone() {
-        vehicle.tyres[w] = tyre;
-        let mut new = Condition::new(&tyre, air);
-        if let Some(dynamics) = &vehicle.desc.dynamics {
-            let spec = Spec::new(&vehicle.desc, dynamics, &[]);
-            let pressure = spec.axles[spec.axle_of[w]].pressure;
-            if pressure > 0.0 {
-                new.pressure = pressure;
-            }
-        }
-        let brake = brake_heat(vehicle, w);
-        vehicle.edit(VehicleEdit::Tyre(w, new, brake));
-    }
+    let mut which = wheels(vehicle, wheel);
     let entity = from_abi_entity(entity);
-    if let Some(files) = world.get_mut::<TyreFiles>(entity) {
-        for w in which {
-            if let Some(own) = files.0.get_mut(w) {
-                file.clone_into(own);
-            }
+    which.all(|wheel| fit_tyre(world, entity, wheel, file))
+}
+
+/// Puts a new tyre on one wheel. False, with the reason in the log, where its file cannot be used.
+pub(crate) fn fit_tyre(world: &mut World, entity: Entity, wheel: usize, file: &str) -> bool {
+    let Some(tyre) = tyre(world, file) else {
+        return false;
+    };
+    let Some(vehicle) = world.get_mut::<Vehicle>(entity) else {
+        return false;
+    };
+    (vehicle.tyres).resize(vehicle.desc.wheels.len(), TyreDesc::default());
+    vehicle.tyres[wheel] = tyre;
+    let mut new = Condition::new(&tyre, vehicle.air);
+    if let Some(dynamics) = &vehicle.desc.dynamics {
+        let spec = Spec::new(&vehicle.desc, dynamics, &[]);
+        let pressure = spec.axles[spec.axle_of[wheel]].pressure;
+        if pressure > 0.0 {
+            new.pressure = pressure;
         }
+    }
+    let brake = brake_heat(vehicle, wheel);
+    vehicle.edit(VehicleEdit::Tyre(wheel, new, brake));
+    if let Some(own) = (world.get_mut::<TyreFiles>(entity)).and_then(|files| files.0.get_mut(wheel))
+    {
+        file.clone_into(own);
     }
     true
+}
+
+/// Blows one wheel's tyre up to a pressure when cold; to its own at 0.
+pub(crate) fn set_pressure(world: &mut World, entity: Entity, wheel: usize, pressure: f32) {
+    let Some(vehicle) = world.get_mut::<Vehicle>(entity) else {
+        return;
+    };
+    let tyre = vehicle.tyres.get(wheel).copied().unwrap_or_default();
+    let worn = (vehicle.state.dynamics.as_ref()).and_then(|s| s.wheels.get(wheel));
+    let mut now = worn.map_or_else(|| Condition::new(&tyre, vehicle.air), |w| w.tyre);
+    now.pressure = if pressure > 0.0 {
+        pressure
+    } else {
+        tyre.pressure
+    };
+    let brake = brake_heat(vehicle, wheel);
+    vehicle.edit(VehicleEdit::Tyre(wheel, now, brake));
 }
 
 fn brake_heat(vehicle: &Vehicle, wheel: usize) -> f32 {

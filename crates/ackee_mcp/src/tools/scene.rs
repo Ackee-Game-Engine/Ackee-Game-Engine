@@ -99,6 +99,8 @@ pub const SECTIONS: &[&str] = &[
     "driving_line",
     "driver_agent",
     "deformable",
+    "assembly",
+    "livery",
     "water_body",
     "buoyancy",
     "swimmer",

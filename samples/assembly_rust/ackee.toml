@@ -1,0 +1,9 @@
+[project]
+name = "assembly_rust"
+language = "rust"
+
+[game]
+scene = "../assembly_assets/level.ron"
+
+[window]
+title = "Ackee Assembly (Rust)"

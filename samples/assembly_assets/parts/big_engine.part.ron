@@ -1,0 +1,25 @@
+// Two litres, and a place for a turbo.
+(
+    name: "Big engine",
+    kind: "engine",
+    mass: 150.0,
+    centre: (0.0, 0.1, 0.0),
+    prefab: "prefabs/big_engine.ron",
+    places: [(name: "turbo", takes: ["turbo"], at: (0.6, 0.2, 0.0))],
+    values: {
+        "engine.bore": Set(0.086),
+        "engine.stroke": Set(0.086),
+        "engine.compression": Set(10.5),
+        "engine.limit": Set(7000.0),
+        "price": Add(1900.0),
+    },
+    tunes: {"engine.ignition": (-20.0, 5.0)},
+    wear: Some((
+        by: Work,
+        life: 0.00006,
+        heat: 3.0,
+        knock: 1.0,
+        worn: {"engine.output": Times(0.85)},
+        failed: {"engine.output": Times(0.3)},
+    )),
+)

@@ -6,6 +6,7 @@
 
 pub mod added;
 pub mod ai;
+pub mod assembly;
 pub mod building;
 pub mod character;
 pub mod deformable;
@@ -17,6 +18,7 @@ pub mod gameplay;
 pub mod hierarchy;
 pub mod ids;
 pub mod level_design;
+pub mod livery;
 pub mod locale_format;
 pub mod navigation;
 pub mod night;

@@ -41,7 +41,8 @@ pub mod data_systems;
 pub mod scripting_host {
     pub use ackee_script_host::{DataRuleStatus, RuleFunction, ScriptHost, SystemSummary};
 }
-pub mod deform;
+pub mod assemblies;
+mod deform;
 pub mod destruction;
 pub mod destruction_api;
 pub mod dev_console;
@@ -66,6 +67,7 @@ pub mod game;
 pub mod game_rules;
 pub mod game_rules_api;
 pub mod gameplay_cameras;
+mod livery;
 /// Gameplay frameworks (Phase 54): the components, libraries and systems live in `ackee_scene`,
 /// where the script host reaches them too.
 pub use ackee_scene::gameplay;

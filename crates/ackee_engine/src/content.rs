@@ -85,7 +85,7 @@ impl Capture<'_> {
 }
 
 /// An entity as its prefab and what differs: its place, its name, its components' properties, and
-/// a gate and snap points of its own.
+/// a gate, snap points, parts and a livery of its own.
 fn changes(saved: &EntityDesc, template: &EntityDesc, prefab: &str) -> EntityDesc {
     let mut transform = saved.transform;
     // An instance's scale is over its prefab's.
@@ -109,6 +109,11 @@ fn changes(saved: &EntityDesc, template: &EntityDesc, prefab: &str) -> EntityDes
         name: saved.name.clone().filter(|_| saved.name != template.name),
         transform,
         components,
+        assembly: (saved.assembly.clone()).filter(|_| saved.assembly != template.assembly),
+        livery: saved
+            .livery
+            .clone()
+            .filter(|_| saved.livery != template.livery),
         gate: saved.gate.filter(|_| saved.gate != template.gate),
         snap_points: (saved.snap_points.clone())
             .filter(|_| saved.snap_points != template.snap_points),

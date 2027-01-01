@@ -95,6 +95,7 @@
 - [Testing a game](testing.md)
 - [Behaviour trees and perception](behaviour.md)
 - [Vehicles](vehicles.md)
+- [Things built from parts](assemblies.md)
 - [Logs, crash reports and telemetry](crash-reports.md)
 - [AI assistants](assistants.md)
 - [Pipeline scripting and source control](pipeline.md)

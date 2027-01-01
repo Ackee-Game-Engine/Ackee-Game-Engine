@@ -15,6 +15,11 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Things built from parts (ABI 1.67): an `assembly` is parts from `*.part.ron` files on each other's
+  places, which add up to numbers and curves. They make an engine, set up a vehicle with `dynamics`, or
+  are the game's own. Parts can be swapped, tuned within bounds, worn out, held against a
+  `*.limits.ron`, sampled as curves and sent as text. A `livery` paints any mesh with layered decals. See
+  `samples/assembly_rust` and `samples/assembly_cpp` ([Things built from parts](docs/book/src/assemblies.md)).
 - Vehicle dynamics (ABI 1.66): `dynamics` on a `vehicle` gives it tyres from a `*.tyre.ron` that warm,
   wear and share their grip, a clutch and gearbox, differentials, brakes that fade, wings, driving
   aids and harm, solved up to 1000 times a second. Physics materials and terrain layers say what they

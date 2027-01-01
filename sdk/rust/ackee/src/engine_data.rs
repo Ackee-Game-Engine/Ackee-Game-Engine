@@ -128,6 +128,96 @@ engine_data! {
 }
 
 engine_data! {
+    /// What is built on an entity (`AckeeAssemblyData`, ABI 1.67), on entities of
+    /// [`Context::assembly_fit`] and a scene's `assembly`. The engine's to write.
+    Assembly = "engine.Assembly" as AckeeAssemblyData {
+        /// Kilograms of its parts, and where they are in its own space, metres.
+        mass: f32,
+        centre: Vec3,
+        /// The parts on it, and those of them that have failed.
+        parts: u32,
+        failed: u32,
+        /// How worn the most worn of them is, 0 to 1.
+        wear: f32,
+    }
+}
+
+engine_data! {
+    /// The engine that an entity's parts make (`AckeeEngineModelData`, ABI 1.67). On an entity
+    /// without a `vehicle` a system writes `rpm` and `throttle`; the rest is the engine's.
+    EngineModel = "engine.EngineModel" as AckeeEngineModelData {
+        /// Revolutions a minute, and the throttle from 0 to 1.
+        rpm: f32,
+        throttle: f32,
+        /// Degrees Celsius. A system may write it.
+        heat: f32,
+        /// Newton-metres and watts at the crank.
+        torque: f32,
+        power: f32,
+        /// Bar over the air about it.
+        boost: f32,
+        /// Air to fuel against what burns all of both: below 1 is rich.
+        mixture: f32,
+        /// Octane the fuel is short of; below 0 there is some to spare.
+        knock: f32,
+        /// Kilograms of fuel a second.
+        fuel: f32,
+    }
+}
+
+engine_data! {
+    /// How a vehicle with `dynamics` is set up, in real units (`AckeeVehicleSetupData`, ABI 1.67).
+    /// A system may write all of it. Of a vehicle built from parts, only what they let be tuned
+    /// takes, within their bounds.
+    VehicleSetup = "engine.VehicleSetup" as AckeeVehicleSetupData {
+        /// Kilopascals when cold, at the first axle and at those behind it; 0 is the tyre's own.
+        front_pressure: f32,
+        rear_pressure: f32,
+        /// Degrees the wheels lean, tops inwards below 0.
+        front_camber: f32,
+        rear_camber: f32,
+        /// Degrees each wheel points inwards.
+        front_toe: f32,
+        rear_toe: f32,
+        /// Newtons a metre at each wheel.
+        front_spring: f32,
+        rear_spring: f32,
+        /// Newton-seconds a metre, pressed together and drawn apart.
+        front_bump: f32,
+        rear_bump: f32,
+        front_rebound: f32,
+        rear_rebound: f32,
+        /// The anti-roll bars, newtons a metre.
+        front_bar: f32,
+        rear_bar: f32,
+        /// Metres the springs stand higher.
+        front_ride_height: f32,
+        rear_ride_height: f32,
+        /// Newton-metres a limited differential holds at rest.
+        front_preload: f32,
+        rear_preload: f32,
+        /// The ratio after the gearbox, and those of its gears; 0 for one it has not.
+        final_drive: f32,
+        gear1: f32,
+        gear2: f32,
+        gear3: f32,
+        gear4: f32,
+        gear5: f32,
+        gear6: f32,
+        gear7: f32,
+        gear8: f32,
+        /// Newton-metres of all the brakes together, and the share of them at the front.
+        brake_torque: f32,
+        brake_bias: f32,
+        /// How many times further the steering wheel turns than the road wheels.
+        steer_ratio: f32,
+        /// Degrees of its first wing or flap and of its second.
+        wing1: f32,
+        wing2: f32,
+    }
+}
+
+engine_data! {
     /// A vehicle's drive (`AckeeDrivetrainData`, ABI 1.66), on vehicles whose scene gives them
     /// `dynamics`. A system may write its gearbox.
     Drivetrain = "engine.Drivetrain" as AckeeDrivetrainData {

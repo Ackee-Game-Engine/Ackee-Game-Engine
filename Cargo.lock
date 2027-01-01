@@ -171,6 +171,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_assembly"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "ackee_scene",
+ "ackee_vehicle",
+ "ackee_vfs",
+ "libm",
+ "ron",
+]
+
+[[package]]
 name = "ackee_asset"
 version = "0.1.0"
 dependencies = [
@@ -409,6 +421,7 @@ dependencies = [
  "accesskit_winit",
  "ackee_2d",
  "ackee_anim",
+ "ackee_assembly",
  "ackee_asset",
  "ackee_assetdb",
  "ackee_audio",
@@ -867,6 +880,7 @@ dependencies = [
  "ackee",
  "ackee_2d",
  "ackee_abi_core",
+ "ackee_assembly",
  "ackee_asset",
  "ackee_audio",
  "ackee_content",
@@ -899,6 +913,7 @@ dependencies = [
  "pollster",
  "probe_rust",
  "ron",
+ "serde",
 ]
 
 [[package]]
@@ -1257,6 +1272,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "assembly_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

@@ -316,6 +316,17 @@ pub mod labels {
     pub const VEHICLE_WEAR: &str = "vehicle.wear";
     /// Fixed update, after [`PHYSICS`]: what systems read of vehicles, and `vehicle.Damaged`.
     pub const VEHICLE_STATE: &str = "vehicle state";
+    /// Fixed update, after [`VEHICLE_STATE`]: the engines of things built from parts warm, and parts
+    /// wear and fail (ABI 1.67).
+    pub const PARTS_WEAR: &str = "parts.wear";
+    /// Fixed update, after [`PARTS_WEAR`]: what systems read of assemblies and of how vehicles are
+    /// set up.
+    pub const ASSEMBLY_STATE: &str = "assembly state";
+    /// Update, before the engine's requests: parts that were put on or taken off get or lose their
+    /// entities.
+    pub const PART_MODELS: &str = "part models";
+    /// Update: paints liveries.
+    pub const LIVERIES: &str = "liveries";
     /// Fixed update, after [`PHYSICS`]: what was hit is dented and loses parts (ABI 1.66).
     pub const DEFORM: &str = "deform";
     /// Update: draws the dents.
@@ -948,6 +959,28 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            // A client's parts wear as its server says.
+            system(|world: &mut World| {
+                if world.resource::<crate::netplay::ClientSession>().is_none() {
+                    let step =
+                        (world.resource::<FixedTime>()).map_or(1.0 / 60.0, FixedTime::step_secs);
+                    ackee_script_host::wear_assemblies(world, step);
+                }
+            })
+            .label(PARTS_WEAR)
+            .after(VEHICLE_STATE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(|world: &mut World| {
+                ackee_script_host::show_assemblies(world);
+                ackee_script_host::show_vehicle_setup(world);
+            })
+            .label(ASSEMBLY_STATE)
+            .after(PARTS_WEAR),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             system(crate::deform::update_impacts)
                 .label(DEFORM)
                 .after(PHYSICS),
@@ -1219,6 +1252,20 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .after(ENGINE_REQUESTS)
             .before(WORLD_ROADS)
             .before(TERRAIN_EDITS),
+        )
+        .add_system(
+            Stage::Update,
+            system(crate::assemblies::update_models)
+                .label(PART_MODELS)
+                .resource_mut::<Renderer>()
+                .before(ENGINE_REQUESTS),
+        )
+        .add_system(
+            Stage::Update,
+            system(crate::livery::update)
+                .label(LIVERIES)
+                .resource_mut::<Renderer>()
+                .after(ENGINE_REQUESTS),
         )
         .add_system(
             Stage::Update,
@@ -3823,6 +3870,8 @@ pub fn release_entity(world: &mut World, member: Entity) {
     crate::crowds::release_agents(world, member);
     // A runtime mesh's materials are the runtime meshes', not the entity's (ABI 1.54).
     crate::runtime_meshes::release(world, member);
+    // The materials of its livery (ABI 1.67), before the shared ones are given back.
+    crate::livery::release(world, member);
     // An entity with material parameters of its own (Phase 74c) wears its shared materials
     // again, so they are given back below, and its copies are freed.
     crate::entity_materials::release(world, member);
@@ -4261,6 +4310,15 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         && !ackee_script_host::load_deformable(world, entity, deformable)
     {
         ackee_core::log::error!("a deformable entity's numbers are no numbers");
+    }
+    // What is built on it (ADR 0168), which sets up the vehicle above, and its paint.
+    if let Some(assembly) = &desc.assembly {
+        ackee_script_host::load_assembly(world, entity, assembly);
+    }
+    if let Some(livery) = &desc.livery
+        && !ackee_script_host::load_livery(world, entity, livery)
+    {
+        ackee_core::log::error!("a livery cannot be used");
     }
     // What passes it is noted, and how far it has come itself (ADR 0165).
     // The game's own word on either, given while its prefab was on the way, stands.
@@ -8018,6 +8076,10 @@ pub(crate) fn capture_entity(
     host: Option<&ScriptHost>,
     entity: Entity,
 ) -> Option<EntityDesc> {
+    // A part's is its assembly's to make again (ADR 0168).
+    if world.has::<ackee_script_host::PartModel>(entity) {
+        return None;
+    }
     let scene = world.get::<SceneEntity>(entity)?;
     let transform = world.get::<Transform>(entity)?;
     let physics = world.resource::<Physics>();
@@ -8044,6 +8106,8 @@ pub(crate) fn capture_entity(
     desc.driving_line = ackee_script_host::save_driving_line(world, entity);
     desc.driver_agent = ackee_script_host::save_driver_agent(world, entity);
     desc.deformable = ackee_script_host::save_deformable(world, entity);
+    desc.assembly = ackee_script_host::save_assembly(world, entity);
+    desc.livery = ackee_script_host::save_livery(world, entity);
     if let Some(off) = world.get::<ackee_script_host::CameOff>(entity) {
         let mut body = off.body;
         if let Some(velocity) = physics.and_then(|p| p.linear_velocity(entity)) {

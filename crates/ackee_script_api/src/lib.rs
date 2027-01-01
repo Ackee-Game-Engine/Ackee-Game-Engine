@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 66;
+pub const ACKEE_API_VERSION_MINOR: u32 = 67;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -546,6 +546,35 @@ pub const ACKEE_TRAFFIC_LOST: u32 = 1 << 2;
 pub const ACKEE_TRAFFIC_PHYSICAL: u32 = 1 << 3;
 /// [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
 pub const ACKEE_TRAFFIC_PULLS_OVER: u32 = 1 << 4;
+/// The first minor version with things built from parts, and liveries (ABI 1.67, ADR 0168):
+/// [`AckeeApi::assembly_fit`] to [`AckeeApi::livery_remove`].
+pub const ACKEE_ASSEMBLY_MINOR: u32 = 67;
+/// What [`AckeeApi::assembly_fit`] answers: it is on.
+pub const ACKEE_FIT_OK: u32 = 0;
+/// There is no such place, or no more room.
+pub const ACKEE_FIT_NO_PLACE: u32 = 1;
+/// Another kind of part goes there.
+pub const ACKEE_FIT_WRONG_KIND: u32 = 2;
+/// The part's file cannot be used; the log says why.
+pub const ACKEE_FIT_NO_PART: u32 = 3;
+/// There is no such entity.
+pub const ACKEE_FIT_NO_ENTITY: u32 = 4;
+/// The fields of [`AckeeApi::assembly_place_text`]: the file of the part there, its name, its kind,
+/// and what the place takes, one to a line.
+pub const ACKEE_PLACE_PART: u32 = 0;
+pub const ACKEE_PLACE_NAME: u32 = 1;
+pub const ACKEE_PLACE_KIND: u32 = 2;
+pub const ACKEE_PLACE_TAKES: u32 = 3;
+/// What [`AckeeApi::assembly_export`] writes: all of it, or what was tuned.
+pub const ACKEE_ASSEMBLY_WHOLE: u32 = 0;
+pub const ACKEE_ASSEMBLY_TUNING: u32 = 1;
+/// The most points [`AckeeApi::assembly_sample`] gives.
+pub const ACKEE_ASSEMBLY_SAMPLES: u32 = 4096;
+/// [`AckeeLiveryLayer::way`]: onto what is in its box and faces it; that and the far side, turned to
+/// be read from there; straight by the mesh's texture coordinates.
+pub const ACKEE_LAYER_PROJECTED: u32 = 0;
+pub const ACKEE_LAYER_THROUGH: u32 = 1;
+pub const ACKEE_LAYER_FLAT: u32 = 2;
 /// The first minor version with vehicle dynamics, driving lines, drivers and dents (ABI 1.66, ADR
 /// 0167): [`AckeeApi::vehicle_set_controls`] to [`AckeeApi::deform_part_off`].
 pub const ACKEE_DYNAMICS_MINOR: u32 = 66;
@@ -1463,6 +1492,18 @@ pub struct AckeeQuat {
     pub y: f32,
     pub z: f32,
     pub w: f32,
+}
+
+/// No rotation.
+impl Default for AckeeQuat {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 1.0,
+        }
+    }
 }
 
 #[repr(C)]
@@ -7050,6 +7091,231 @@ pub struct AckeeApi {
     pub deform_repair: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
     /// Takes a part off at once, as an impact would (ABI 1.66). Whether it was one that was on.
     pub deform_part_off: unsafe extern "C" fn(host: *mut c_void, part: AckeeEntity) -> bool,
+
+    // ----- ABI 1.67: things built from parts, and liveries (ADR 0168). ---------------------------
+    //
+    // `ACKEE_ASSEMBLY_MINOR`.
+    /// Puts a new part from a `*.part.ron` at a place of an entity's assembly, in place of the one
+    /// there (ABI 1.67). The first part's place is the empty name, and a part there makes an
+    /// assembly of an entity that is none. What was on the old part stays where the new one has
+    /// such a place for it. One of `ACKEE_FIT_*`.
+    pub assembly_fit: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        place: *const c_char,
+        place_length: usize,
+        part: *const c_char,
+        part_length: usize,
+    ) -> u32,
+    /// Takes a part off, with what is on it; all of them for the empty name (ABI 1.67). Whether
+    /// there was one.
+    pub assembly_take: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        place: *const c_char,
+        place_length: usize,
+    ) -> bool,
+    /// How many places an entity's assembly has, taken and free (ABI 1.67).
+    pub assembly_place_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// The name of a place, in the order of their names: those of the places it is under with `/`
+    /// between, as in `engine/turbo` (ABI 1.67). Writes and answers as `entity_name` does.
+    pub assembly_place_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        index: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// A place of an assembly and what is on it (ABI 1.67). False where there is no such place.
+    pub assembly_place: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        place: *const c_char,
+        place_length: usize,
+        out: *mut AckeeAssemblyPlace,
+    ) -> bool,
+    /// One of `ACKEE_PLACE_*` of a place, empty where there is none (ABI 1.67). Writes and answers
+    /// as `entity_name` does.
+    pub assembly_place_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        place: *const c_char,
+        place_length: usize,
+        field: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Sets how worn a part is, 0 to 1, and whether it has failed (ABI 1.67). Whether there is one.
+    pub assembly_set_wear: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        place: *const c_char,
+        place_length: usize,
+        wear: f32,
+        failed: bool,
+    ) -> bool,
+    /// One of the numbers an assembly comes to, by its name (ABI 1.67). False where it has none of
+    /// it.
+    pub assembly_value: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        name_length: usize,
+        out: *mut AckeeAssemblyValue,
+    ) -> bool,
+    /// How many numbers an assembly comes to (ABI 1.67).
+    pub assembly_value_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// The name of one of an assembly's numbers, in the order of their names (ABI 1.67). Writes and
+    /// answers as `entity_name` does.
+    pub assembly_value_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        index: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Tunes one of an assembly's numbers, within what its parts let it be (ABI 1.67). False where
+    /// none of them does.
+    pub assembly_tune: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        name_length: usize,
+        value: f32,
+    ) -> bool,
+    /// Tunes one of an assembly's curves to points with rising x, within what its parts let it be
+    /// (ABI 1.67). False where none of them does.
+    pub assembly_tune_curve: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        name_length: usize,
+        points: *const AckeeVec2,
+        count: u32,
+    ) -> bool,
+    /// Gives a number or a curve back to the parts, or all of them for an empty name (ABI 1.67).
+    /// Whether any was tuned.
+    pub assembly_untune: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        name_length: usize,
+    ) -> bool,
+    /// Holds an assembly against the limits in a `*.limits.ron` of the game's, or only against what
+    /// it must be anyway for an empty path (ABI 1.67). Answers how many things are wrong, with one
+    /// to a line in `out`, each after its place; -1 for no assembly and for limits that cannot be
+    /// read.
+    pub assembly_validate: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        limits: *const c_char,
+        limits_length: usize,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> i32,
+    /// What an assembly would do, without a world: as many points of a curve as `out` has room for,
+    /// 4096 at most, evenly from `from` to `to` (ABI 1.67). `what` is `engine.torque`,
+    /// `engine.power`, `engine.boost`, `engine.knock` or `engine.fuel` by revolutions a minute;
+    /// `vehicle.force`, `vehicle.drag`, `vehicle.down_front` or `vehicle.down_rear`, newtons by
+    /// metres a second; or one of its own curves. Answers how many, and 0 where it has none such.
+    pub assembly_sample: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        what: *const c_char,
+        what_length: usize,
+        input: *const AckeeAssemblyInput,
+        out: *mut AckeeVec2,
+        capacity: u32,
+    ) -> u32,
+    /// An assembly as the text of a `*.assembly.ron`: one of `ACKEE_ASSEMBLY_*` (ABI 1.67). Writes
+    /// and answers as `entity_name` does.
+    pub assembly_export: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        what: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Builds on an entity what a text of `assembly_export` says (ABI 1.67). Tuning alone is given
+    /// to what is on it. It is not held against any limits: `assembly_validate` is for that.
+    pub assembly_import: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        text: *const c_char,
+        text_length: usize,
+    ) -> bool,
+    /// Builds on an entity what a `*.assembly.ron` of the game's says (ABI 1.67). False, with the
+    /// reason in the log, where the file cannot be used.
+    pub assembly_load: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        file: *const c_char,
+        file_length: usize,
+    ) -> bool,
+    /// Names what an assembly is: the same parts tuned the same give the same number, however worn
+    /// they are (ABI 1.67). 0 for none.
+    pub assembly_hash: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u64,
+    /// Paints an entity's mesh as a `*.livery.ron` of the game's says (ABI 1.67). False, with the
+    /// reason in the log, where the file cannot be used.
+    pub livery_load: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        file: *const c_char,
+        file_length: usize,
+    ) -> bool,
+    /// Sets what an entity's mesh is painted with under its layers (ABI 1.67).
+    pub livery_set_paint: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        paint: *const AckeePaint,
+    ) -> bool,
+    /// Changes a layer of an entity's livery, or puts one over the others at the number after the
+    /// last (ABI 1.67). `image` is a picture of the game's; a plain shape for an empty name.
+    pub livery_layer_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        index: u32,
+        layer: *const AckeeLiveryLayer,
+        image: *const c_char,
+        image_length: usize,
+    ) -> bool,
+    /// A layer of an entity's livery (ABI 1.67). False where there is none.
+    pub livery_layer: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        index: u32,
+        out: *mut AckeeLiveryLayer,
+    ) -> bool,
+    /// The picture of a layer (ABI 1.67). Writes and answers as `entity_name` does.
+    pub livery_layer_image: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        index: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Takes a layer off (ABI 1.67). Whether there was one.
+    pub livery_layer_remove:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, index: u32) -> bool,
+    /// How many layers an entity's livery has (ABI 1.67).
+    pub livery_layer_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// An entity's livery as the text of a `*.livery.ron` (ABI 1.67). Writes and answers as
+    /// `entity_name` does.
+    pub livery_export: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Paints an entity's mesh as a text of `livery_export` says (ABI 1.67).
+    pub livery_import: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        text: *const c_char,
+        text_length: usize,
+    ) -> bool,
+    /// Gives an entity's mesh its own materials back (ABI 1.67). Whether it had a livery.
+    pub livery_remove: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
 }
 
 /// What a vehicle is asked to do ([`AckeeApi::vehicle_set_controls`], ABI 1.66).
@@ -7328,6 +7594,187 @@ pub struct AckeeDeformDent {
     pub depth: f32,
     /// What it hit.
     pub other: AckeeEntity,
+}
+
+/// A place on an assembly, and what is on it (ABI 1.67, [`AckeeApi::assembly_place`]).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeAssemblyPlace {
+    /// The entity its part is drawn with; none without one.
+    pub model: AckeeEntity,
+    /// Where it is in the assembly's space: metres and a rotation.
+    pub position: AckeeVec3,
+    pub rotation: AckeeQuat,
+    /// The assembly is not whole without a part here. 1 or 0.
+    pub needed: u32,
+    /// There is one, and whether it has failed. 1 or 0.
+    pub taken: u32,
+    /// 1 or 0.
+    pub failed: u32,
+    /// From 0, new, to 1, and its kilograms.
+    pub wear: f32,
+    pub mass: f32,
+}
+
+/// One of an assembly's numbers (ABI 1.67, [`AckeeApi::assembly_value`]).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeAssemblyValue {
+    pub value: f32,
+    /// Between what it may be tuned, where it may.
+    pub least: f32,
+    pub most: f32,
+    /// A part lets it be tuned, and it is. 1 or 0.
+    pub tunable: u32,
+    /// 1 or 0.
+    pub tuned: u32,
+}
+
+/// Under what an assembly is asked what it would do (ABI 1.67, [`AckeeApi::assembly_sample`]).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeAssemblyInput {
+    /// The first and the last x of the curve.
+    pub from: f32,
+    pub to: f32,
+    /// 0 to 1.
+    pub throttle: f32,
+    /// Degrees Celsius of its engine, and of the air.
+    pub heat: f32,
+    pub air: f32,
+    /// For what a vehicle does: which gear it is in, and the best one at 0.
+    pub gear: u32,
+}
+
+/// What a livery paints a mesh with before its layers (ABI 1.67, [`AckeeApi::livery_set_paint`]).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeePaint {
+    /// Linear red, green and blue.
+    pub color: AckeeVec3,
+    /// 0 to 1, as a material has them.
+    pub metallic: f32,
+    pub roughness: f32,
+    /// A layer of lacquer over it, 0 to 1.
+    pub clearcoat: f32,
+}
+
+/// One decal of a livery (ABI 1.67, [`AckeeApi::livery_layer_set`]).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeLiveryLayer {
+    /// The middle of it: metres in the mesh's space, or texture coordinates for a flat one.
+    pub at: AckeeVec3,
+    /// Euler degrees, as a scene has them; a flat one turns by the last. It is put onto what faces
+    /// its +Z.
+    pub rotation: AckeeVec3,
+    /// Its width, its height and how deep it reaches.
+    pub size: AckeeVec3,
+    /// Linear, over its picture's own, and how much it covers.
+    pub color: AckeeColor,
+    /// One of `ACKEE_LAYER_*`.
+    pub way: u32,
+    /// Round, where it has no picture. 1 or 0.
+    pub disc: u32,
+}
+
+/// What is built on an entity as a query's column holds it: the term `Assembly` (ABI 1.67), on
+/// entities of `assembly_fit` and a scene's `assembly`. The engine's to write.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeAssemblyData {
+    /// Kilograms of its parts, and where they are in its own space, metres.
+    pub mass: f32,
+    pub centre: AckeeVec3,
+    /// The parts on it, and those of them that have failed.
+    pub parts: u32,
+    pub failed: u32,
+    /// How worn the most worn of them is, 0 to 1.
+    pub wear: f32,
+}
+
+/// The engine that an entity's parts make as a query's column holds it: the term `EngineModel` (ABI
+/// 1.67). On an entity without a `vehicle` a system writes `rpm` and `throttle`; the rest is the
+/// engine's.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeEngineModelData {
+    /// Revolutions a minute, and the throttle from 0 to 1.
+    pub rpm: f32,
+    pub throttle: f32,
+    /// Degrees Celsius. A system may write it.
+    pub heat: f32,
+    /// Newton-metres and watts at the crank.
+    pub torque: f32,
+    pub power: f32,
+    /// Bar over the air about it.
+    pub boost: f32,
+    /// Air to fuel against what burns all of both: below 1 is rich.
+    pub mixture: f32,
+    /// Octane the fuel is short of; below 0 there is some to spare.
+    pub knock: f32,
+    /// Kilograms of fuel a second.
+    pub fuel: f32,
+}
+
+/// How a vehicle with `dynamics` is set up, in real units as a query's column holds it: the term
+/// `VehicleSetup` (ABI 1.67). A system may write all of it. Of a vehicle built from parts, only
+/// what they let be tuned takes, within their bounds.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVehicleSetupData {
+    /// Kilopascals when cold, at the first axle and at those behind it; 0 is the tyre's own.
+    pub front_pressure: f32,
+    pub rear_pressure: f32,
+    /// Degrees the wheels lean, tops inwards below 0.
+    pub front_camber: f32,
+    pub rear_camber: f32,
+    /// Degrees each wheel points inwards.
+    pub front_toe: f32,
+    pub rear_toe: f32,
+    /// Newtons a metre at each wheel.
+    pub front_spring: f32,
+    pub rear_spring: f32,
+    /// Newton-seconds a metre, pressed together and drawn apart.
+    pub front_bump: f32,
+    pub rear_bump: f32,
+    pub front_rebound: f32,
+    pub rear_rebound: f32,
+    /// The anti-roll bars, newtons a metre.
+    pub front_bar: f32,
+    pub rear_bar: f32,
+    /// Metres the springs stand higher.
+    pub front_ride_height: f32,
+    pub rear_ride_height: f32,
+    /// Newton-metres a limited differential holds at rest.
+    pub front_preload: f32,
+    pub rear_preload: f32,
+    /// The ratio after the gearbox, and those of its gears; 0 for one it has not.
+    pub final_drive: f32,
+    pub gear1: f32,
+    pub gear2: f32,
+    pub gear3: f32,
+    pub gear4: f32,
+    pub gear5: f32,
+    pub gear6: f32,
+    pub gear7: f32,
+    pub gear8: f32,
+    /// Newton-metres of all the brakes together, and the share of them at the front.
+    pub brake_torque: f32,
+    pub brake_bias: f32,
+    /// How many times further the steering wheel turns than the road wheels.
+    pub steer_ratio: f32,
+    /// Degrees of its first wing or flap and of its second.
+    pub wing1: f32,
+    pub wing2: f32,
+}
+
+/// The data of `parts.Failed`, raised on the assembly (ABI 1.67).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeePartFailed {
+    /// Which of its places the part is at, as `assembly_place_name` counts them.
+    pub place: u32,
 }
 
 /// The data of `deform.PartOff`, raised on the entity the part was on (ABI 1.66).
@@ -9410,7 +9857,11 @@ const _: () = {
     // ABI 1.66 (ADR 0167): seventeen calls, from `vehicle_set_controls` to `deform_part_off`.
     assert!(std::mem::offset_of!(AckeeApi, vehicle_set_controls) == ACKEE_API_1_65_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, deform_part_off) == ACKEE_API_1_65_SIZE + 16 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_65_SIZE + 17 * 8);
+    assert!(ACKEE_API_1_66_SIZE == ACKEE_API_1_65_SIZE + 17 * 8);
+    // ABI 1.67: assemblies and liveries.
+    assert!(std::mem::offset_of!(AckeeApi, assembly_fit) == ACKEE_API_1_66_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, livery_remove) == ACKEE_API_1_66_SIZE + 28 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_66_SIZE + 29 * 8);
     assert!(size_of::<AckeeVehicleControls>() == 24);
     assert!(size_of::<AckeeVehicleTyre>() == 60);
     assert!(size_of::<AckeeTyreCondition>() == 16);
@@ -9747,6 +10198,8 @@ pub const ACKEE_API_1_61_SIZE: usize = 5024;
 /// The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_62_SIZE: usize = 5104;
+/// The size of [`AckeeApi`] in ABI 1.66.
+pub const ACKEE_API_1_66_SIZE: usize = 5592;
 /// The size of [`AckeeApi`] in ABI 1.65.
 pub const ACKEE_API_1_65_SIZE: usize = 5456;
 /// The size of [`AckeeApi`] in ABI 1.64.

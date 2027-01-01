@@ -107,6 +107,14 @@ pub use api_deform::{
     CameOff, DEFORM_DENT, DEFORM_PART_OFF, Deformable, DeformableData, Dented, find_parts,
     hit as deform_hit, load_deformable, save_deformable,
 };
+mod api_assembly;
+pub use api_assembly::{
+    Assembly, AssemblyData, EngineModelData, PART_FAILED, PartModel, SETUP, VehicleSetupData,
+    load_assembly, models_of, save_assembly, show_assemblies, show_vehicle_setup,
+    take_vehicle_setup, wear_assemblies,
+};
+mod api_livery;
+pub use api_livery::{Livery, LiveryPictures, load_livery, save_livery};
 mod api_building;
 pub use api_building::{SnapPoints, set_snap_points};
 mod api_content;

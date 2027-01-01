@@ -197,6 +197,9 @@ these can be query terms too, read or written, with the same name in both SDKs:
 | `DrivingLine` (ABI 1.66) | `length`, `seconds`, `slowest`, `places`, `closed` | |
 | `DriverAgent` (ABI 1.66) | `line`, `skill`, `aggression`, `mistakes`, `pace`, `seed`, `distance`, `offset`, `rounds` | all but the last three |
 | `DeformableMesh` (ABI 1.66) | `harmless`, `give`, `radius`, `deepest`, `damage`, `dents`, `parts_off` | the first four |
+| `Assembly` (ABI 1.67) | `mass`, `centre`, `parts`, `failed`, `wear` | none |
+| `EngineModel` (ABI 1.67) | `rpm`, `throttle`, `heat`, `torque`, `power`, `boost`, `mixture`, `knock`, `fuel` | `heat`; without a vehicle also `rpm` and `throttle` |
+| `VehicleSetup` (ABI 1.67) | `front_` and `rear_` `pressure`, `camber`, `toe`, `spring`, `bump`, `rebound`, `bar`, `ride_height` and `preload`; `final_drive`, `gear1` to `gear8`, `brake_torque`, `brake_bias`, `steer_ratio`, `wing1`, `wing2` | all |
 | `RoadNetwork` (ABI 1.65) | `reach`, `length`, `roads`, `junctions`, `lanes`, `built` | `reach` |
 | `Gate` (ABI 1.64) | `half_extents`, `group`, `order`, `flags`, `layers`, `passes`, `last` | all but `passes` and `last` |
 | `TrafficDriver` (ABI 1.63) | `lane`, `distance`, `speed`, `side`, `goal_lane`, `goal_distance`, `state`, `kinds`, `length`, `pace`, `acceleration`, `braking`, `headway`, `gap` | all but `state` |

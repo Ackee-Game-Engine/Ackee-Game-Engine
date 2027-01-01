@@ -146,6 +146,8 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         driving_line: differs(&template.driving_line, &edited.driving_line),
         driver_agent: differs(&template.driver_agent, &edited.driver_agent),
         deformable: differs(&template.deformable, &edited.deformable),
+        assembly: differs(&template.assembly, &edited.assembly),
+        livery: differs(&template.livery, &edited.livery),
         made_from: None,
         water_body: differs(&template.water_body, &edited.water_body),
         buoyancy: differs(&template.buoyancy, &edited.buoyancy),

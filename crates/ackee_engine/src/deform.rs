@@ -189,7 +189,7 @@ fn entity_scale(world: &World, entity: Entity) -> Option<Vec3> {
 }
 
 /// The meshes a scene's entity is drawn with, in the order it is: one of its own, then its parts.
-fn whole_meshes(world: &mut World, entity: Entity) -> Option<Vec<MeshData>> {
+pub(crate) fn whole_meshes(world: &mut World, entity: Entity) -> Option<Vec<MeshData>> {
     let mesh = world.get::<SceneEntity>(entity)?.source.mesh.clone()?;
     Some(match mesh {
         MeshDesc::Cube => vec![MeshData::cube(1.0)],

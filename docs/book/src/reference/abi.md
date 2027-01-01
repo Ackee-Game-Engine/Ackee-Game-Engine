@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.66**). A module records the version it was built
+The API version is `major.minor` (currently **1.67**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -49,8 +49,8 @@ ended (`ACKEE_API_1_54_SIZE`), 1.56's where 1.55's ended (`ACKEE_API_1_55_SIZE`)
 1.58's ended (`ACKEE_API_1_58_SIZE`), 1.60's where 1.59's ended (`ACKEE_API_1_59_SIZE`), 1.61's
 where 1.60's ended (`ACKEE_API_1_60_SIZE`), 1.62's where 1.61's ended (`ACKEE_API_1_61_SIZE`), 1.63's
 where 1.62's ended (`ACKEE_API_1_62_SIZE`), 1.64's where 1.63's ended
-(`ACKEE_API_1_63_SIZE`), 1.65's where 1.64's ended (`ACKEE_API_1_64_SIZE`), and 1.66's where 1.65's
-ended (`ACKEE_API_1_65_SIZE`).
+(`ACKEE_API_1_63_SIZE`), 1.65's where 1.64's ended (`ACKEE_API_1_64_SIZE`), 1.66's where 1.65's
+ended (`ACKEE_API_1_65_SIZE`), and 1.67's where 1.66's ended (`ACKEE_API_1_66_SIZE`).
 
 Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
 that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
@@ -144,6 +144,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.64 | Building tools and players' content (`ACKEE_BUILDING_MINOR`, [ADR 0165](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0165-building-tools-and-players-content.md)), twenty-two calls after `traffic_set_physics`, at `ACKEE_API_1_63_SIZE` (5,240 bytes). `place_cast` takes an `AckeePlaceRules` and fills an `AckeePlacement`. `curve_sample`, `surface_brush`, `gate_standings` and `workshop_items` answer how many there are and fill as many as there is room for. `gate_set` takes an `AckeeGateDesc`; the query term is `"Gate"`, an `AckeeGateData`, and the event `gate.Pass` carries an `AckeeGatePass`. `content_save` takes its title, kind, version, author and description as an array of `AckeeStr` in the order of `ACKEE_CONTENT_*`. `content_validate` answers how many problems there are, a line each, or -1 with why it could not say. `content_name` and `content_text` answer the whole length, as other text calls do |
 | 1.65 | Networks of roads (`ACKEE_ROAD_NETWORKS_MINOR`, [ADR 0166](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0166-large-open-worlds.md)), five calls after the last of 1.64's, at `ACKEE_API_1_64_SIZE` (5,416 bytes). `road_network_load` takes a file's name and a reach, and answers the network's entity. `road_network_roads`, `road_network_nodes`, `road_network_line` and `road_network_lanes` answer how many there are and fill as many `AckeeNetworkRoad`, `AckeeNetworkNode`, `AckeeVec3` or lane ids as there is room for. The query term is `"RoadNetwork"`, an `AckeeRoadNetworkData`. An older module sees nothing new |
 | 1.66 | Vehicle dynamics, driving lines, drivers and dents (`ACKEE_DYNAMICS_MINOR`, [ADR 0167](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0167-vehicle-dynamics.md)), seventeen calls after the last of 1.65's, at `ACKEE_API_1_65_SIZE` (5,456 bytes). `vehicle_set_controls`, `vehicle_set_substeps`, `vehicle_set_tyre`, `vehicle_tyre`, `vehicle_tyre_set_condition`, `vehicle_steering_force` and `vehicle_set_aero_surface` are for vehicles with `dynamics`; the first works for any. `ACKEE_ALL_WHEELS` is every wheel and `ACKEE_GEAR_ANY` no gear in particular. `driving_line_set`, `driving_line_at` and `driving_line_nearest` make and ask a line, `driver_agent_set` and `driver_agent_remove` a driver, and `deformable_set`, `deformable_add_part`, `deform_dent`, `deform_repair` and `deform_part_off` what dents. The query terms are `"Drivetrain"`, `"VehicleAids"`, `"VehicleDamage"`, `"DrivingLine"`, `"DriverAgent"` and `"DeformableMesh"`; the events `vehicle.Damaged` (`AckeeVehicleDamaged`), `deform.Dent` (`AckeeDeformDent`) and `deform.PartOff` (`AckeeDeformPartOff`). An older module sees nothing new |
+| 1.67 | Things built from parts, and liveries (`ACKEE_ASSEMBLY_MINOR`, [ADR 0168](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0168-things-built-from-parts.md)), twenty-nine calls after the last of 1.66's, at `ACKEE_API_1_66_SIZE` (5,592 bytes). `assembly_fit` answers one of `ACKEE_FIT_*`. `assembly_place` fills an `AckeeAssemblyPlace` and `assembly_value` an `AckeeAssemblyValue`; the `_name`, `_text` and `_export` calls write text as `entity_name` does. `assembly_validate` answers how many things are wrong and writes them, one to a line, or -1 and why it could not say. `assembly_sample` takes an `AckeeAssemblyInput` and fills as many `AckeeVec2` as there is room for, `ACKEE_ASSEMBLY_SAMPLES` at most. `livery_set_paint` takes an `AckeePaint`, and `livery_layer_set` an `AckeeLiveryLayer` whose `way` is one of `ACKEE_LAYER_*`. The query terms are `"Assembly"`, `"EngineModel"` and `"VehicleSetup"`, and the event `parts.Failed` carries an `AckeePartFailed`. An older module sees nothing new |
 
 ### Engine events are polled, not delivered
 

@@ -24,7 +24,7 @@
 //! `net.ClientDisconnected`, `net.ClientAway` and `net.ClientRejoined` with a [`NetEvent`],
 //! `water.Enter` and `water.Exit` with a [`WaterEvent`], `gate.Pass` with a [`GatePass`],
 //! `vehicle.Damaged` with a [`VehicleDamaged`], `deform.Dent` with a [`DeformDent`],
-//! `deform.PartOff` with a [`DeformPartOff`], and `replicated.<component>.<field>` for a replicated field with a `notify`.
+//! `deform.PartOff` with a [`DeformPartOff`], `parts.Failed` with a [`PartFailed`], and `replicated.<component>.<field>` for a replicated field with a `notify`.
 
 use std::marker::PhantomData;
 
@@ -144,6 +144,15 @@ payload! {
         part: Entity,
         /// 1 where it broke, 0 where it came off.
         broken: u32,
+    }
+}
+
+payload! {
+    /// What `parts.Failed` carries, raised on the assembly (ABI 1.67).
+    PartFailed as AckeePartFailed {
+        /// Which of its places the part is at, as
+        /// [`Context::assembly_place_name`](crate::Context::assembly_place_name) counts them.
+        place: u32,
     }
 }
 

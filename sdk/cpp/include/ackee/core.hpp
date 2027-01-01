@@ -1438,6 +1438,109 @@ struct RoadProfile {
     }
 };
 
+/// What came of `Component::assembly_fit` (ABI 1.67).
+enum class Fitted : std::uint32_t {
+    Ok = ACKEE_FIT_OK,
+    /// There is no such place, or no more room.
+    NoPlace = ACKEE_FIT_NO_PLACE,
+    /// Another kind of part goes there.
+    WrongKind = ACKEE_FIT_WRONG_KIND,
+    /// The part's file cannot be used; the log says why.
+    NoPart = ACKEE_FIT_NO_PART,
+    /// There is no such entity, or the host is older than ABI 1.67.
+    NoEntity = ACKEE_FIT_NO_ENTITY,
+};
+
+/// What a place of an assembly is asked for (`Component::assembly_place_text`, ABI 1.67).
+enum class PlaceText : std::uint32_t {
+    /// The file of the part there, its name, and its kind.
+    Part = ACKEE_PLACE_PART,
+    Name = ACKEE_PLACE_NAME,
+    Kind = ACKEE_PLACE_KIND,
+    /// What the place takes, one to a line.
+    Takes = ACKEE_PLACE_TAKES,
+};
+
+/// How a `LiveryLayer` is put on (ABI 1.67).
+enum class LayerWay : std::uint32_t {
+    /// Onto what is in its box and faces it.
+    Projected = ACKEE_LAYER_PROJECTED,
+    /// The same, and on the far side, where it is turned to be read from there.
+    Through = ACKEE_LAYER_THROUGH,
+    /// By the mesh's texture coordinates.
+    Flat = ACKEE_LAYER_FLAT,
+};
+
+/// A place on an assembly, and what is on it (ABI 1.67, `Component::assembly_place`).
+struct AssemblyPlace {
+    /// The entity its part is drawn with; none without one.
+    Entity model{};
+    /// Where it is in the assembly's space: metres and a rotation.
+    Vec3 position{};
+    Quat rotation{};
+    /// The assembly is not whole without a part here.
+    bool needed = false;
+    /// There is one, and whether it has failed.
+    bool taken = false;
+    bool failed = false;
+    /// From 0, new, to 1, and its kilograms.
+    float wear = 0.0f;
+    float mass = 0.0f;
+};
+
+/// One of an assembly's numbers (ABI 1.67, `Component::assembly_value`).
+struct AssemblyValue {
+    float value = 0.0f;
+    /// Between what it may be tuned, where it may.
+    float least = 0.0f;
+    float most = 0.0f;
+    /// A part lets it be tuned, and it is.
+    bool tunable = false;
+    bool tuned = false;
+};
+
+/// Under what an assembly is asked what it would do (ABI 1.67, `Component::assembly_sample`).
+struct AssemblyInput {
+    /// The first and the last x of the curve.
+    float from = 0.0f;
+    float to = 1.0f;
+    /// 0 to 1.
+    float throttle = 1.0f;
+    /// Degrees Celsius of its engine, and of the air.
+    float heat = 90.0f;
+    float air = 20.0f;
+    /// For what a vehicle does: which gear it is in, and the best one at 0.
+    std::uint32_t gear = 0;
+};
+
+/// What a livery paints a mesh with before its layers (ABI 1.67, `Component::livery_set_paint`).
+struct Paint {
+    /// Linear red, green and blue.
+    Vec3 color{0.6f, 0.6f, 0.6f};
+    /// 0 to 1, as a material has them.
+    float metallic = 0.0f;
+    float roughness = 0.4f;
+    /// A layer of lacquer over it, 0 to 1.
+    float clearcoat = 0.0f;
+};
+
+/// One decal of a livery (ABI 1.67, `Component::livery_layer_set`).
+struct LiveryLayer {
+    /// The middle of it: metres in the mesh's space, or texture coordinates for a flat one.
+    Vec3 at{};
+    /// Euler degrees, as a scene has them; a flat one turns by the last. It is put onto what faces
+    /// its +Z.
+    Vec3 rotation{};
+    /// Its width, its height and how deep it reaches.
+    Vec3 size{0.5f, 0.5f, 1.0f};
+    /// Linear, over its picture's own, and how much it covers.
+    Color color{1.0f, 1.0f, 1.0f, 1.0f};
+    /// How it is put on.
+    LayerWay way = LayerWay::Projected;
+    /// Round, where it has no picture.
+    bool disc = false;
+};
+
 /// What a vehicle is asked to do (ABI 1.66, `Component::vehicle_set_controls`).
 struct VehicleControls {
     /// -1 to 1. Below 0 it brakes, and then drives backwards, where no gear is asked for.
@@ -8166,6 +8269,258 @@ protected:
         return std::pair{Vec3{min.x, min.y, min.z}, Vec3{max.x, max.y, max.z}};
     }
 
+    // ----- ABI 1.67: things built from parts, and liveries (ADR 0168) ---------------------------
+    //
+    // The Rust SDK's calls, answer for answer; nothing on a host older than 1.67.
+
+    [[nodiscard]] bool has_assemblies() const { return api().abi_minor >= ACKEE_ASSEMBLY_MINOR; }
+    /// Puts a new part from a `*.part.ron` at a place of an entity's assembly, in place of the one
+    /// there. The first part's place is the empty name, and a part there makes an assembly of an
+    /// entity that is none. What was on the old part stays where the new one has such a place for
+    /// it.
+    Fitted assembly_fit(Entity entity, std::string_view place, std::string_view part) {
+        if (!has_assemblies()) {
+            return Fitted::NoEntity;
+        }
+        return static_cast<Fitted>(
+            api().assembly_fit(context().host, entity.raw(), place.data(), place.size(), part.data(),
+                part.size()));
+    }
+    /// Takes a part off, with what is on it; all of them for the empty name. Whether there was one.
+    bool assembly_take(Entity entity, std::string_view place) {
+        return has_assemblies() && api().assembly_take(context().host, entity.raw(), place.data(),
+            place.size());
+    }
+    /// How many places an entity's assembly has, taken and free.
+    [[nodiscard]] std::uint32_t assembly_place_count(Entity entity) const {
+        return has_assemblies() ? api().assembly_place_count(context().host, entity.raw()) : 0;
+    }
+    /// The name of a place, in the order of their names: those of the places it is under with `/`
+    /// between, as in `engine/turbo`.
+    [[nodiscard]] std::string assembly_place_name(Entity entity, std::uint32_t index) const {
+        if (!has_assemblies()) {
+            return {};
+        }
+        return all_text([&](char* out, std::size_t capacity) {
+            return api().assembly_place_name(context().host, entity.raw(), index, out, capacity);
+        });
+    }
+    /// The names of all the places of an assembly.
+    [[nodiscard]] std::vector<std::string> assembly_places(Entity entity) const {
+        std::vector<std::string> names;
+        const std::uint32_t count = assembly_place_count(entity);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            names.push_back(assembly_place_name(entity, i));
+        }
+        return names;
+    }
+    /// A place of an assembly and what is on it. `nullopt` where there is no such place.
+    [[nodiscard]] std::optional<AssemblyPlace> assembly_place(Entity entity, std::string_view place) const {
+        AckeeAssemblyPlace out{};
+        if (!has_assemblies() || !api().assembly_place(context().host, entity.raw(), place.data(),
+            place.size(), &out)) {
+            return std::nullopt;
+        }
+        return AssemblyPlace{Entity(out.model), Vec3{out.position.x, out.position.y, out.position.z},
+            Quat{out.rotation.x, out.rotation.y, out.rotation.z, out.rotation.w}, out.needed != 0,
+            out.taken != 0, out.failed != 0, out.wear, out.mass};
+    }
+    /// The file, name or kind of the part at a place, or what the place takes, empty where there is
+    /// none.
+    [[nodiscard]] std::string assembly_place_text(Entity entity, std::string_view place,
+        PlaceText field) const {
+        if (!has_assemblies()) {
+            return {};
+        }
+        return all_text([&](char* out, std::size_t capacity) {
+            return api().assembly_place_text(context().host, entity.raw(), place.data(), place.size(),
+                static_cast<std::uint32_t>(field), out, capacity);
+        });
+    }
+    /// Sets how worn a part is, 0 to 1, and whether it has failed. Whether there is one.
+    bool assembly_set_wear(Entity entity, std::string_view place, float wear, bool failed) {
+        return has_assemblies() && api().assembly_set_wear(context().host, entity.raw(), place.data(),
+            place.size(), wear, failed);
+    }
+    /// One of the numbers an assembly comes to, by its name. `nullopt` where it has none of it.
+    [[nodiscard]] std::optional<AssemblyValue> assembly_value(Entity entity, std::string_view name) const {
+        AckeeAssemblyValue out{};
+        if (!has_assemblies() || !api().assembly_value(context().host, entity.raw(), name.data(),
+            name.size(), &out)) {
+            return std::nullopt;
+        }
+        return AssemblyValue{out.value, out.least, out.most, out.tunable != 0, out.tuned != 0};
+    }
+    /// How many numbers an assembly comes to.
+    [[nodiscard]] std::uint32_t assembly_value_count(Entity entity) const {
+        return has_assemblies() ? api().assembly_value_count(context().host, entity.raw()) : 0;
+    }
+    /// The name of one of an assembly's numbers, in the order of their names.
+    [[nodiscard]] std::string assembly_value_name(Entity entity, std::uint32_t index) const {
+        if (!has_assemblies()) {
+            return {};
+        }
+        return all_text([&](char* out, std::size_t capacity) {
+            return api().assembly_value_name(context().host, entity.raw(), index, out, capacity);
+        });
+    }
+    /// The names of all the numbers an assembly comes to.
+    [[nodiscard]] std::vector<std::string> assembly_values(Entity entity) const {
+        std::vector<std::string> names;
+        const std::uint32_t count = assembly_value_count(entity);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            names.push_back(assembly_value_name(entity, i));
+        }
+        return names;
+    }
+    /// Tunes one of an assembly's numbers, within what its parts let it be. False where none of
+    /// them does.
+    bool assembly_tune(Entity entity, std::string_view name, float value) {
+        return has_assemblies() && api().assembly_tune(context().host, entity.raw(), name.data(),
+            name.size(), value);
+    }
+    /// Tunes one of an assembly's curves to points with rising x, within what its parts let it be.
+    /// False where none of them does.
+    bool assembly_tune_curve(Entity entity, std::string_view name, std::span<const Vec2> points) {
+        std::vector<AckeeVec2> raw;
+        raw.reserve(points.size());
+        for (const Vec2& p : points) {
+            raw.push_back(AckeeVec2{p.x, p.y});
+        }
+        return has_assemblies() && api().assembly_tune_curve(context().host, entity.raw(), name.data(),
+            name.size(), raw.data(), static_cast<std::uint32_t>(raw.size()));
+    }
+    /// Gives a number or a curve back to the parts, or all of them for an empty name. Whether any
+    /// was tuned.
+    bool assembly_untune(Entity entity, std::string_view name) {
+        return has_assemblies() && api().assembly_untune(context().host, entity.raw(), name.data(),
+            name.size());
+    }
+    /// Holds an assembly against the limits in a `*.limits.ron` of the game's, or only against what
+    /// it must be anyway for an empty path. What is wrong with it, each after its place; an error
+    /// for no assembly and for limits that cannot be read.
+    [[nodiscard]] ContentCheck assembly_validate(Entity entity, std::string_view limits = {}) const {
+        if (!has_assemblies()) {
+            return ContentCheck{{}, "this engine has no assemblies"};
+        }
+        return checked([&](char* out, std::size_t capacity) {
+            return api().assembly_validate(context().host, entity.raw(), limits.data(), limits.size(), out,
+                capacity);
+        });
+    }
+    /// What an assembly would do, without a world: `count` points of a curve, 4096 at most, evenly
+    /// from `from` to `to`. `what` is `engine.torque`, `engine.power`, `engine.boost`,
+    /// `engine.knock` or `engine.fuel` by revolutions a minute; `vehicle.force`, `vehicle.drag`,
+    /// `vehicle.down_front` or `vehicle.down_rear`, newtons by metres a second; or one of its own
+    /// curves. None where it has none such.
+    [[nodiscard]] std::vector<Vec2> assembly_sample(
+        Entity entity, std::string_view what, const AssemblyInput& input, std::uint32_t count) const {
+        if (!has_assemblies()) {
+            return {};
+        }
+        const AckeeAssemblyInput raw{input.from, input.to, input.throttle, input.heat, input.air, input.gear};
+        std::vector<AckeeVec2> points(std::min(count, std::uint32_t{ACKEE_ASSEMBLY_SAMPLES}));
+        points.resize(api().assembly_sample(context().host, entity.raw(), what.data(), what.size(), &raw,
+                                            points.data(), static_cast<std::uint32_t>(points.size())));
+        std::vector<Vec2> out;
+        out.reserve(points.size());
+        for (const AckeeVec2& p : points) {
+            out.push_back(Vec2{p.x, p.y});
+        }
+        return out;
+    }
+    /// An assembly as the text of a `*.assembly.ron`, or only what was tuned of it. Empty for none.
+    [[nodiscard]] std::string assembly_export(Entity entity, bool tuning_only = false) const {
+        if (!has_assemblies()) {
+            return {};
+        }
+        return all_text([&](char* out, std::size_t capacity) {
+            return api().assembly_export(context().host, entity.raw(),
+                tuning_only ? ACKEE_ASSEMBLY_TUNING : ACKEE_ASSEMBLY_WHOLE, out, capacity);
+        });
+    }
+    /// Builds on an entity what a text of `assembly_export` says. Tuning alone is given to what is
+    /// on it. It is not held against any limits: `assembly_validate` is for that.
+    bool assembly_import(Entity entity, std::string_view text) {
+        return has_assemblies() && api().assembly_import(context().host, entity.raw(), text.data(),
+            text.size());
+    }
+    /// Builds on an entity what a `*.assembly.ron` of the game's says. False, with the reason in
+    /// the log, where the file cannot be used.
+    bool assembly_load(Entity entity, std::string_view file) {
+        return has_assemblies() && api().assembly_load(context().host, entity.raw(), file.data(),
+            file.size());
+    }
+    /// Names what an assembly is: the same parts tuned the same give the same number, however worn
+    /// they are. 0 for none.
+    [[nodiscard]] std::uint64_t assembly_hash(Entity entity) const {
+        return has_assemblies() ? api().assembly_hash(context().host, entity.raw()) : 0;
+    }
+    /// Paints an entity's mesh as a `*.livery.ron` of the game's says. False, with the reason in
+    /// the log, where the file cannot be used.
+    bool livery_load(Entity entity, std::string_view file) {
+        return has_assemblies() && api().livery_load(context().host, entity.raw(), file.data(), file.size());
+    }
+    /// Sets what an entity's mesh is painted with under its layers.
+    bool livery_set_paint(Entity entity, const Paint& paint) {
+        const AckeePaint raw{abi_vec3(paint.color), paint.metallic, paint.roughness, paint.clearcoat};
+        return has_assemblies() && api().livery_set_paint(context().host, entity.raw(), &raw);
+    }
+    /// Changes a layer of an entity's livery, or puts one over the others at the number after the
+    /// last. `image` is a picture of the game's; a plain shape for an empty name.
+    bool livery_layer_set(Entity entity, std::uint32_t index, const LiveryLayer& layer,
+        std::string_view image = {}) {
+        const AckeeLiveryLayer raw{abi_vec3(layer.at), abi_vec3(layer.rotation), abi_vec3(layer.size),
+            layer.color.to_abi(), static_cast<std::uint32_t>(layer.way), layer.disc ? 1u : 0u};
+        return has_assemblies() && api().livery_layer_set(context().host, entity.raw(), index, &raw,
+            image.data(), image.size());
+    }
+    /// A layer of an entity's livery. `nullopt` where there is none.
+    [[nodiscard]] std::optional<LiveryLayer> livery_layer(Entity entity, std::uint32_t index) const {
+        AckeeLiveryLayer out{};
+        if (!has_assemblies() || !api().livery_layer(context().host, entity.raw(), index, &out)) {
+            return std::nullopt;
+        }
+        return LiveryLayer{Vec3{out.at.x, out.at.y, out.at.z}, Vec3{out.rotation.x, out.rotation.y,
+            out.rotation.z}, Vec3{out.size.x, out.size.y, out.size.z}, Color{out.color.r, out.color.g,
+            out.color.b, out.color.a}, static_cast<LayerWay>(out.way), out.disc != 0};
+    }
+    /// The picture of a layer.
+    [[nodiscard]] std::string livery_layer_image(Entity entity, std::uint32_t index) const {
+        if (!has_assemblies()) {
+            return {};
+        }
+        return all_text([&](char* out, std::size_t capacity) {
+            return api().livery_layer_image(context().host, entity.raw(), index, out, capacity);
+        });
+    }
+    /// Takes a layer off. Whether there was one.
+    bool livery_layer_remove(Entity entity, std::uint32_t index) {
+        return has_assemblies() && api().livery_layer_remove(context().host, entity.raw(), index);
+    }
+    /// How many layers an entity's livery has.
+    [[nodiscard]] std::uint32_t livery_layer_count(Entity entity) const {
+        return has_assemblies() ? api().livery_layer_count(context().host, entity.raw()) : 0;
+    }
+    /// An entity's livery as the text of a `*.livery.ron`.
+    [[nodiscard]] std::string livery_export(Entity entity) const {
+        if (!has_assemblies()) {
+            return {};
+        }
+        return all_text([&](char* out, std::size_t capacity) {
+            return api().livery_export(context().host, entity.raw(), out, capacity);
+        });
+    }
+    /// Paints an entity's mesh as a text of `livery_export` says.
+    bool livery_import(Entity entity, std::string_view text) {
+        return has_assemblies() && api().livery_import(context().host, entity.raw(), text.data(),
+            text.size());
+    }
+    /// Gives an entity's mesh its own materials back. Whether it had a livery.
+    bool livery_remove(Entity entity) {
+        return has_assemblies() && api().livery_remove(context().host, entity.raw());
+    }
+
     // ----- ABI 1.66: vehicle dynamics, driving lines, drivers and dents (ADR 0167) --------------
     //
     // The Rust SDK's calls, answer for answer; nothing on a host older than 1.66.
@@ -8558,22 +8913,11 @@ protected:
         if (!has_building()) {
             return ContentCheck{{}, "this engine has no packages"};
         }
-        // Room for more than are ever listed; the text ends where the zeros begin.
-        std::string said(64 * 1024, '\0');
-        const std::int32_t found =
-            api().content_validate(context().host, name.data(), name.size(), rules.data(), rules.size(),
-                                   said.data(), said.size());
-        said.resize(std::min(said.find('\0'), said.size()));
-        if (found < 0) {
-            return ContentCheck{{}, said};
-        }
-        ContentCheck check;
-        for (std::size_t at = 0; at < said.size();) {
-            const std::size_t end = std::min(said.find('\n', at), said.size());
-            check.problems.push_back(said.substr(at, end - at));
-            at = end + 1;
-        }
-        return check;
+        return checked([&](char* out, std::size_t capacity) {
+            return api().content_validate(context().host, name.data(), name.size(), rules.data(),
+                rules.size(),
+                                          out, capacity);
+        });
     }
     /// Checks a package and, where nothing is wrong, makes its files the game's. Answers the prefab to
     /// spawn.
@@ -9975,6 +10319,24 @@ private:
             }
         }
         return out;
+    }
+    /// What a call that checks something found: one problem to a line, or why it could not say.
+    template <typename Call>
+    [[nodiscard]] static ContentCheck checked(const Call& call) {
+        // Room for more than are ever listed; the text ends where the zeros begin.
+        std::string said(64 * 1024, '\0');
+        const std::int32_t found = call(said.data(), said.size());
+        said.resize(std::min(said.find('\0'), said.size()));
+        if (found < 0) {
+            return ContentCheck{{}, said};
+        }
+        ContentCheck check;
+        for (std::size_t at = 0; at < said.size();) {
+            const std::size_t end = std::min(said.find('\n', at), said.size());
+            check.problems.push_back(said.substr(at, end - at));
+            at = end + 1;
+        }
+        return check;
     }
     template <class Call>
     [[nodiscard]] static std::string all_text(const Call& call) {

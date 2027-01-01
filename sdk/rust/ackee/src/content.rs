@@ -74,7 +74,7 @@ fn abi_str(text: &str) -> AckeeStr {
 }
 
 /// Text from a call that writes what fits and answers the whole length.
-fn text(mut read: impl FnMut(*mut std::ffi::c_char, usize) -> usize) -> String {
+pub(crate) fn text(mut read: impl FnMut(*mut std::ffi::c_char, usize) -> usize) -> String {
     let mut buffer = vec![0u8; 256];
     for _ in 0..3 {
         let length = read(buffer.as_mut_ptr().cast(), buffer.len());
@@ -85,6 +85,22 @@ fn text(mut read: impl FnMut(*mut std::ffi::c_char, usize) -> usize) -> String {
         }
     }
     String::from_utf8(buffer).unwrap_or_default()
+}
+
+/// What a call that checks something found: one problem to a line, or why it could not say.
+pub(crate) fn checked(
+    check: impl FnOnce(*mut std::ffi::c_char, usize) -> i32,
+) -> Result<Vec<String>, String> {
+    // Room for more than are ever listed; the text ends where the zeros begin.
+    let mut said = vec![0u8; 64 * 1024];
+    let found = check(said.as_mut_ptr().cast(), said.len());
+    said.truncate(said.iter().position(|b| *b == 0).unwrap_or(said.len()));
+    let said = String::from_utf8_lossy(&said).into_owned();
+    match found {
+        0 => Ok(Vec::new()),
+        1.. => Ok(said.lines().map(str::to_owned).collect()),
+        _ => Err(said),
+    }
 }
 
 impl Context<'_> {
@@ -176,25 +192,18 @@ impl Context<'_> {
         if !self.has_building() {
             return Err("this engine has no packages".into());
         }
-        // Room for more than are ever listed; the text ends where the zeros begin.
-        let mut said = vec![0u8; 64 * 1024];
-        let found = host_call!(
-            self,
-            content_validate,
-            name.as_ptr().cast(),
-            name.len(),
-            rules.as_ptr().cast(),
-            rules.len(),
-            said.as_mut_ptr().cast(),
-            said.len()
-        );
-        said.truncate(said.iter().position(|b| *b == 0).unwrap_or(said.len()));
-        let said = String::from_utf8_lossy(&said).into_owned();
-        match found {
-            0 => Ok(Vec::new()),
-            1.. => Ok(said.lines().map(str::to_owned).collect()),
-            _ => Err(said),
-        }
+        checked(|out, capacity| {
+            host_call!(
+                self,
+                content_validate,
+                name.as_ptr().cast(),
+                name.len(),
+                rules.as_ptr().cast(),
+                rules.len(),
+                out,
+                capacity
+            )
+        })
     }
 
     /// Checks a package and, where nothing is wrong, makes its files the game's. Answers the prefab

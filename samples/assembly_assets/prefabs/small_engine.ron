@@ -1,0 +1,11 @@
+// One litre.
+(
+    name: Some("Small engine"),
+    children: [
+        (
+            transform: (translation: (0.0, 0.1, 0.0), scale: (0.45, 0.4, 0.5)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.56, 0.6, 1.0), roughness: 0.5)),
+        ),
+    ],
+)

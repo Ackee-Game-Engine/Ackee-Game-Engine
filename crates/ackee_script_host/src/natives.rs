@@ -478,6 +478,35 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("deform_dent", DYNAMICS),
     ("deform_repair", DYNAMICS),
     ("deform_part_off", DYNAMICS),
+    ("assembly_fit", ASSEMBLY),
+    ("assembly_take", ASSEMBLY),
+    ("assembly_place_count", ASSEMBLY),
+    ("assembly_place_name", ASSEMBLY),
+    ("assembly_place", ASSEMBLY),
+    ("assembly_place_text", ASSEMBLY),
+    ("assembly_set_wear", ASSEMBLY),
+    ("assembly_value", ASSEMBLY),
+    ("assembly_value_count", ASSEMBLY),
+    ("assembly_value_name", ASSEMBLY),
+    ("assembly_tune", ASSEMBLY),
+    ("assembly_tune_curve", ASSEMBLY),
+    ("assembly_untune", ASSEMBLY),
+    ("assembly_validate", ASSEMBLY),
+    ("assembly_sample", ASSEMBLY),
+    ("assembly_export", ASSEMBLY),
+    ("assembly_import", ASSEMBLY),
+    ("assembly_load", ASSEMBLY),
+    ("assembly_hash", ASSEMBLY),
+    ("livery_load", ASSEMBLY),
+    ("livery_set_paint", ASSEMBLY),
+    ("livery_layer_set", ASSEMBLY),
+    ("livery_layer", ASSEMBLY),
+    ("livery_layer_image", ASSEMBLY),
+    ("livery_layer_remove", ASSEMBLY),
+    ("livery_layer_count", ASSEMBLY),
+    ("livery_export", ASSEMBLY),
+    ("livery_import", ASSEMBLY),
+    ("livery_remove", ASSEMBLY),
     (
         "system_delta",
         "a graph's Tick events carry their own time step",
@@ -485,6 +514,9 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
 ];
 
 /// Why the ABI 1.64 building calls have no node.
+const ASSEMBLY: &str = "parts, their limits and liveries are files and a scene's, and what changes one while the \
+     game runs is a workshop's code, with texts and curves in and out; `parts.Failed` reaches a graph as \
+     any event does; nodes are a follow-up";
 const DYNAMICS: &str = "tyres, wings, lines and drivers are set in the scene, and what is asked of them \
      while it runs is a struct of numbers every step; their events reach a graph as any do; nodes are a \
      follow-up";

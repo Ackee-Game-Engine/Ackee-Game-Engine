@@ -25,9 +25,10 @@ use ackee_physics::{Physics, RigidBody};
 use ackee_render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_script_api::*;
 use ackee_script_host::{
-    DeformableData, DriverAgentData, DrivetrainData, DrivingLineData, EngineField as F, EngineTerm,
-    GateData, RoadData, RoadJunctionData, RoadNetworkData, ScheduledRouteData, TrafficDriverData,
-    TunnelData, VehicleAidsData, VehicleDamageData, WaterBodyData,
+    AssemblyData, DeformableData, DriverAgentData, DrivetrainData, DrivingLineData,
+    EngineField as F, EngineModelData, EngineTerm, GateData, RoadData, RoadJunctionData,
+    RoadNetworkData, SETUP, ScheduledRouteData, TrafficDriverData, TunnelData, VehicleAidsData,
+    VehicleDamageData, VehicleSetupData, WaterBodyData,
 };
 use std::mem::offset_of;
 
@@ -435,6 +436,51 @@ pub fn add_systems(schedule: &mut Schedule) {
     );
 }
 
+/// A vehicle's setup, as `AckeeVehicleSetupData` lays it out: the numbers of [`SETUP`] in order.
+const SETUP_FIELDS: [F; SETUP.len()] = {
+    const NAMES: [&str; SETUP.len()] = [
+        "front_pressure",
+        "rear_pressure",
+        "front_camber",
+        "rear_camber",
+        "front_toe",
+        "rear_toe",
+        "front_spring",
+        "rear_spring",
+        "front_bump",
+        "rear_bump",
+        "front_rebound",
+        "rear_rebound",
+        "front_bar",
+        "rear_bar",
+        "front_ride_height",
+        "rear_ride_height",
+        "front_preload",
+        "rear_preload",
+        "final_drive",
+        "gear1",
+        "gear2",
+        "gear3",
+        "gear4",
+        "gear5",
+        "gear6",
+        "gear7",
+        "gear8",
+        "brake_torque",
+        "brake_bias",
+        "steer_ratio",
+        "wing1",
+        "wing2",
+    ];
+    let mut fields = [F::new("", ACKEE_PROPERTY_F32, 0); SETUP.len()];
+    let mut i = 0;
+    while i < SETUP.len() {
+        fields[i] = F::new(NAMES[i], ACKEE_PROPERTY_F32, i * size_of::<f32>());
+        i += 1;
+    }
+    fields
+};
+
 macro_rules! term {
     ($name:literal, $ty:ty, $fields:expr) => {
         EngineTerm {
@@ -453,7 +499,7 @@ macro_rules! term {
 }
 
 /// The query terms this module adds, with their schemas.
-pub fn engine_terms() -> [EngineTerm; 20] {
+pub fn engine_terms() -> [EngineTerm; 23] {
     const V3: u32 = ACKEE_PROPERTY_VEC3;
     const F32: u32 = ACKEE_PROPERTY_F32;
     const U32: u32 = ACKEE_PROPERTY_U32;
@@ -588,6 +634,36 @@ pub fn engine_terms() -> [EngineTerm; 20] {
                 F::new("torque", F32, offset_of!(DrivetrainData, torque)),
             ]
         ),
+        EngineTerm {
+            writable: false,
+            ..term!(
+                "Assembly",
+                AssemblyData,
+                &[
+                    F::new("mass", F32, offset_of!(AssemblyData, mass)),
+                    F::new("centre", V3, offset_of!(AssemblyData, centre)),
+                    F::new("parts", U32, offset_of!(AssemblyData, parts)),
+                    F::new("failed", U32, offset_of!(AssemblyData, failed)),
+                    F::new("wear", F32, offset_of!(AssemblyData, wear)),
+                ]
+            )
+        },
+        term!(
+            "EngineModel",
+            EngineModelData,
+            &[
+                F::new("rpm", F32, offset_of!(EngineModelData, rpm)),
+                F::new("throttle", F32, offset_of!(EngineModelData, throttle)),
+                F::new("heat", F32, offset_of!(EngineModelData, heat)),
+                F::new("torque", F32, offset_of!(EngineModelData, torque)),
+                F::new("power", F32, offset_of!(EngineModelData, power)),
+                F::new("boost", F32, offset_of!(EngineModelData, boost)),
+                F::new("mixture", F32, offset_of!(EngineModelData, mixture)),
+                F::new("knock", F32, offset_of!(EngineModelData, knock)),
+                F::new("fuel", F32, offset_of!(EngineModelData, fuel)),
+            ]
+        ),
+        term!("VehicleSetup", VehicleSetupData, &SETUP_FIELDS),
         term!(
             "VehicleAids",
             VehicleAidsData,

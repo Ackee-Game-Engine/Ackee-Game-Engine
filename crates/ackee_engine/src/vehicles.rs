@@ -21,6 +21,7 @@ impl Component for TerrainSurfaces {}
 /// Before the rules of a vehicle's step.
 pub(crate) fn begin(world: &mut World) {
     ackee_script_host::take_vehicle_data(world);
+    ackee_script_host::take_vehicle_setup(world);
     if let Some(physics) = world.resource_mut::<Physics>() {
         physics.set_vehicle_parts(VehicleParts {
             input: false,

@@ -160,7 +160,7 @@ pub fn check(pack: &Pack, rules: &Rules, has: &dyn Fn(&str) -> bool) -> Vec<Stri
         return problems.done();
     }
     for entry in pack.entries() {
-        check_file(pack, &entry.name, rules, &mut problems);
+        check_file(pack, &entry.name, rules, has, &mut problems);
     }
     let mut walk = Walk {
         pack,
@@ -198,7 +198,13 @@ pub fn check(pack: &Pack, rules: &Rules, has: &dyn Fn(&str) -> bool) -> Vec<Stri
     problems.done()
 }
 
-fn check_file(pack: &Pack, name: &str, rules: &Rules, problems: &mut Problems) {
+fn check_file(
+    pack: &Pack,
+    name: &str,
+    rules: &Rules,
+    has: &dyn Fn(&str) -> bool,
+    problems: &mut Problems,
+) {
     if name == MANIFEST {
         return;
     }
@@ -256,6 +262,8 @@ fn check_file(pack: &Pack, name: &str, rules: &Rules, problems: &mut Problems) {
             ));
         } else if let Some(assets) = &rules.assets
             && names_a_file(&text)
+            // `front.spring` is a number of a vehicle's, unless the game has a file of that name.
+            && (text.contains('/') || has(&text))
             && !assets.iter().any(|pattern| glob_match(pattern, &text))
         {
             problems.add(format!("`{name}` uses `{text}`, which content may not"));
@@ -566,6 +574,17 @@ mod tests {
         }
         assert!(problems(&[("main.ron", main)], "(max_entities: 3)").contains("more than 3"));
         assert!(problems(&[("main.ron", main)], "(max_bytes: 9)").contains("may come to 9"));
+    }
+
+    #[test]
+    fn the_numbers_of_a_part_are_no_files() {
+        let part =
+            r#"(values: {"front.spring": Set(3), "price": Add(1)}, prefab: "game/wing.ron")"#;
+        let files = [("main.ron", "()"), ("a.part.ron", part)];
+        let rules = r#"(assets: Some(["parts/**"]))"#;
+        let found = problems(&files, rules);
+        assert!(found.contains("game/wing.ron"), "{found}");
+        assert!(!found.contains("front.spring"), "{found}");
     }
 
     #[test]

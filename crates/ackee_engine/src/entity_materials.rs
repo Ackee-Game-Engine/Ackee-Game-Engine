@@ -64,7 +64,7 @@ pub fn clear_parameters(world: &mut World, entity: Entity) -> bool {
 
 /// The shared materials an entity wears, in slot order: its mesh renderer's or skinned mesh
 /// renderer's, then its further primitives'.
-fn slots(world: &World, entity: Entity) -> Vec<Handle<Material>> {
+pub(crate) fn slots(world: &World, entity: Entity) -> Vec<Handle<Material>> {
     let mut out = Vec::new();
     if let Some(r) = world.get::<MeshRenderer>(entity) {
         out.push(r.material);
@@ -86,7 +86,12 @@ fn slots(world: &World, entity: Entity) -> Vec<Handle<Material>> {
 }
 
 /// Puts `to` in every slot of the entity that wears `from`.
-fn swap_slot(world: &mut World, entity: Entity, from: Handle<Material>, to: Handle<Material>) {
+pub(crate) fn swap_slot(
+    world: &mut World,
+    entity: Entity,
+    from: Handle<Material>,
+    to: Handle<Material>,
+) {
     if let Some(r) = world.get_mut::<MeshRenderer>(entity)
         && r.material == from
     {

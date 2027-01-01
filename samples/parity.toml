@@ -120,6 +120,13 @@ name = "roads"
 frames = 240
 
 [[sample]]
+# ABI 1.63: a crossing with lanes, ten cars, one of them sent places, a bus with a timetable and a
+# light. The report's "traffic" is a hash of every driver's place and speed.
+name = "traffic"
+frames = 240
+simulate_frames = 3600
+
+[[sample]]
 # The reflections showroom. The denoiser accumulates over frames, so the screenshot is taken
 # well past the start: at 300 the camera is a fifth of the way round the hall, the water is
 # near full and the robot is part way along.

@@ -128,6 +128,66 @@ engine_data! {
 }
 
 engine_data! {
+    /// A driver (`AckeeTrafficDriverData`, ABI 1.63), on entities of
+    /// [`Context::traffic_driver_add`]. A system may write where it goes, how it drives and where
+    /// it is.
+    TrafficDriver = "engine.TrafficDriver" as AckeeTrafficDriverData {
+        /// The lane it is on and metres from its start.
+        lane: u32,
+        distance: f32,
+        speed: f32,
+        /// Metres to the right of the lane's middle, while it changes lanes.
+        side: f32,
+        /// Where it goes; lane 0 for nowhere in particular.
+        goal_lane: u32,
+        goal_distance: f32,
+        /// `ACKEE_TRAFFIC_*`; see the methods. The engine's to write.
+        state: u32,
+        kinds: u32,
+        length: f32,
+        /// A share of each lane's speed it drives at.
+        pace: f32,
+        acceleration: f32,
+        braking: f32,
+        /// Seconds it keeps behind the one in front, and metres between them when they stand.
+        headway: f32,
+        gap: f32,
+    }
+}
+
+impl TrafficDriver {
+    /// It stands where it was sent.
+    pub fn arrived(&self) -> bool {
+        self.state & ACKEE_TRAFFIC_ARRIVED != 0
+    }
+
+    /// It waits for its turn, a closed lane or room to go on to.
+    pub fn waiting(&self) -> bool {
+        self.state & ACKEE_TRAFFIC_WAITING != 0
+    }
+
+    /// No way leads to where it was sent, or its lane has gone.
+    pub fn lost(&self) -> bool {
+        self.state & ACKEE_TRAFFIC_LOST != 0
+    }
+
+    /// The physics moves it, as a vehicle near a camera.
+    pub fn physical(&self) -> bool {
+        self.state & ACKEE_TRAFFIC_PHYSICAL != 0
+    }
+}
+
+engine_data! {
+    /// A driver's timetable (`AckeeScheduledRouteData`, ABI 1.63). A system may write both to send
+    /// it elsewhere.
+    ScheduledRoute = "engine.ScheduledRoute" as AckeeScheduledRouteData {
+        timetable: u32,
+        /// The stop it goes to or stands at, from 0.
+        stop: u32,
+    }
+}
+
+engine_data! {
     /// A junction (`AckeeRoadJunctionData`, ABI 1.62), on the entity
     /// [`Context::road_junction_build`] answers. The engine's to write.
     RoadJunction = "engine.RoadJunction" as AckeeRoadJunctionData {

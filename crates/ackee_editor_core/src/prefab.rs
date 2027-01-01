@@ -138,6 +138,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         perception: differs(&template.perception, &edited.perception),
         perceivable: differs(&template.perceivable, &edited.perceivable),
         vehicle: differs(&template.vehicle, &edited.vehicle),
+        traffic: differs(&template.traffic, &edited.traffic),
         water_body: differs(&template.water_body, &edited.water_body),
         buoyancy: differs(&template.buoyancy, &edited.buoyancy),
         swimmer: differs(&template.swimmer, &edited.swimmer),

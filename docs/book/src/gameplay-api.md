@@ -287,6 +287,45 @@ Set `save_world_edits = true` under `[game]` in `ackee.toml`, and `save_game` ke
 
 `samples/roads_rust` and `samples/roads_cpp` build three roads, a bridge and a junction on the island and level plots beside them, with O for an overlay of how steep the ground is.
 
+## Lanes and traffic
+
+ABI 1.63. Lanes are one-way lines that drivers keep to. Drivers are entities the rule `traffic` moves along them: they keep their distance, take turns where ways cross, change lanes and find their way.
+
+```rust
+let lanes = RoadLanes { forward: 2, backward: 2, lane: LaneProfile { speed: 14.0, ..Default::default() }, ..Default::default() };
+for road in roads {
+    ctx.lanes_from_road(road, &lanes);
+}
+ctx.lanes_join(junction, 8.0);
+
+let car = ctx.spawn_prefab("prefabs/car.ron", &Transform::default());
+let profile = DriverProfile { length: 4.2, height: 0.6, seed: 7, ..Default::default() };
+ctx.traffic_driver_add(car, LanePlace::new(home, 12.0), &profile);
+ctx.traffic_driver_go(car, Some(LanePlace::new(work, 40.0)));
+```
+
+The same calls are methods of `Component` in C++.
+
+| Call | |
+|---|---|
+| `lane_add`, `lane_connect`, `lanes_beside` | A lane through points; a way from the end of one into another; two lanes that drivers may change between |
+| `lanes_from_road`, `lanes_join` | The lanes of a road from `road_build`, and the ways over a junction. They go when it goes |
+| `lane_set_open`, `lane_set_speed`, `lane_remove` | A closed lane is not entered: a light, a barrier, works |
+| `lane_state`, `lane_nearest`, `route_find` | A place along a lane and how full it is; the lane nearest a point; the quickest way between two places |
+| `traffic_driver_add`, `traffic_driver_go`, `traffic_driver_remove` | Puts an entity in the traffic, sends it to a place, takes it out. One that is not sent anywhere wanders |
+| `timetable_add`, `traffic_driver_keep` | Stops called at round and round, and a driver that keeps to them |
+| `traffic_set_physics` | Drivers that are vehicles are driven by the physics within so many metres of a camera |
+
+`kinds` says who may use a lane, as bits whose meaning is yours: bit 0 for cars, bit 1 for trams. A driver uses the lanes that share a bit with it. Where ways cross, the lane with the greater `priority` goes first, and a driver that has waited long goes before one that has not. A light is a game's own timer that closes the ways on from some lanes and opens them from others.
+
+The entity's position follows from its driver, so don't move it yourself: write to its [`TrafficDriver`](data-and-systems.md#the-engines-own-data) instead. `arrived()` says it stands where it was sent, `waiting()` that it waits its turn, and `lost()` that no way leads there. `height` is how far the entity's origin is over the lane. An entity with a parent cannot drive.
+
+Drivers see each other and vehicles that are not in the traffic, such as the player's. They don't see people or things lying on the road: close the lane, or write to the driver.
+
+A scene file holds lanes under `lanes` and a driver under its entity's `traffic`. Saves hold both when the scene had lanes or the project sets `save_world_edits`. Lanes laid on roads the game built need `save_world_edits`, which brings the roads back with them.
+
+`samples/traffic_rust` and `samples/traffic_cpp` lay lanes on four roads and their crossing, with cars that wander, one that is sent from place to place, a bus with a timetable and a light.
+
 ## Game state
 
 | Rust | C++ | |

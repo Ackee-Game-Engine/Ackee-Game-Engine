@@ -191,6 +191,8 @@ these can be query terms too, read or written, with the same name in both SDKs:
 | `InWater` (ABI 1.61) | `body`, `depth`, `submerged` | none |
 | `Road` (ABI 1.62) | `length`, `width`, `raised`, `grade` | none |
 | `RoadJunction` (ABI 1.62) | `reach`, `roads` | none |
+| `TrafficDriver` (ABI 1.63) | `lane`, `distance`, `speed`, `side`, `goal_lane`, `goal_distance`, `state`, `kinds`, `length`, `pace`, `acceleration`, `braking`, `headway`, `gap` | all but `state` |
+| `ScheduledRoute` (ABI 1.63) | `timetable`, `stop` | both |
 
 Each is the engine's copy of the runtime values of a component whose own layout isn't frozen:
 rigid bodies get a `Velocity`, lights and cameras their data component, and both go when their

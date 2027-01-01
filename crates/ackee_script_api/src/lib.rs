@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 62;
+pub const ACKEE_API_VERSION_MINOR: u32 = 63;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -525,6 +525,27 @@ pub const ACKEE_GROUND_BLOCKED: u32 = 1 << 4;
 pub const ACKEE_GROUND_OUT_OF_BOUNDS: u32 = 1 << 5;
 /// [`AckeeOverlayDesc::flags`]: values are blended between cells, not one colour to a cell.
 pub const ACKEE_OVERLAY_SMOOTH: u32 = 1 << 0;
+/// The first minor version with lanes and traffic (ABI 1.63, ADR 0164): [`AckeeApi::lane_add`] to
+/// [`AckeeApi::traffic_set_physics`].
+pub const ACKEE_TRAFFIC_MINOR: u32 = 63;
+/// [`AckeeRoadLanes::flags`]: traffic keeps to the left of a road, not the right.
+pub const ACKEE_LANES_KEEP_LEFT: u32 = 1 << 0;
+/// [`AckeeLaneState::flags`]: drivers may enter it.
+pub const ACKEE_LANE_OPEN: u32 = 1 << 0;
+/// [`AckeeLaneState::flags`]: it is a way over a junction, laid by `lane_connect`.
+pub const ACKEE_LANE_CONNECTOR: u32 = 1 << 1;
+/// [`AckeeTrafficDriverDesc::flags`]: once it has arrived it is out of others' way, as if parked.
+pub const ACKEE_TRAFFIC_PULL_OVER: u32 = 1 << 0;
+/// [`AckeeTrafficDriverData::state`]: it stands where it was sent.
+pub const ACKEE_TRAFFIC_ARRIVED: u32 = 1 << 0;
+/// [`AckeeTrafficDriverData::state`]: it waits for its turn, a closed lane or room to go on to.
+pub const ACKEE_TRAFFIC_WAITING: u32 = 1 << 1;
+/// [`AckeeTrafficDriverData::state`]: no way leads to where it was sent, or its lane has gone.
+pub const ACKEE_TRAFFIC_LOST: u32 = 1 << 2;
+/// [`AckeeTrafficDriverData::state`]: the physics moves it, as a vehicle near a camera.
+pub const ACKEE_TRAFFIC_PHYSICAL: u32 = 1 << 3;
+/// [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
+pub const ACKEE_TRAFFIC_PULLS_OVER: u32 = 1 << 4;
 /// The most bytes [`AckeeApi::event_send`] carries.
 pub const ACKEE_EVENT_MAX_DATA: u32 = 4096;
 /// [`AckeeComponentSchema::flags`]: systems may write it.
@@ -6502,6 +6523,123 @@ pub struct AckeeApi {
     /// The world's bounds (ABI 1.62). False when it has none.
     pub world_bounds:
         unsafe extern "C" fn(host: *mut c_void, min: *mut AckeeVec3, max: *mut AckeeVec3) -> bool,
+
+    // ----- ABI 1.63: traffic (ADR 0164). ------------------------------------------------------
+    //
+    // `ACKEE_TRAFFIC_MINOR`.
+    /// Adds a one-way lane through `points` (ABI 1.63) and answers its id, 0 where there is none to
+    /// add: fewer than 2 points apart or more than 4096, and no width, speed or kinds. Ids are not
+    /// used again.
+    pub lane_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        points: *const AckeeVec3,
+        point_count: u32,
+        desc: *const AckeeLaneDesc,
+    ) -> u32,
+    /// Lays lanes along a road of `road_build` (ABI 1.63), those beside each other joined for
+    /// changing lanes, and answers how many. `out` gets as many ids as fit: first those that go the
+    /// way the road was built, from its middle outwards, then those that come back. They go with
+    /// the road.
+    pub lanes_from_road: unsafe extern "C" fn(
+        host: *mut c_void,
+        road: AckeeEntity,
+        desc: *const AckeeRoadLanes,
+        out: *mut u32,
+        capacity: u32,
+    ) -> u32,
+    /// Connects the lanes that end at a junction of `road_junction_build` with those that leave it
+    /// (ABI 1.63), none back into the road it came by, and answers how many ways were laid. They are
+    /// driven at `speed`, and go with the junction.
+    pub lanes_join:
+        unsafe extern "C" fn(host: *mut c_void, junction: AckeeEntity, speed: f32) -> u32,
+    /// Lets drivers go from the end of one lane into another (ABI 1.63). Where the ends are apart a
+    /// curved way is laid between them, itself a lane, driven at `speed`; where ways cross, drivers
+    /// take turns, the greater `priority` first. Answers the lane driven after `from`, 0 for lanes
+    /// that are not there or share no kinds.
+    pub lane_connect: unsafe extern "C" fn(
+        host: *mut c_void,
+        from: u32,
+        to: u32,
+        speed: f32,
+        priority: i32,
+    ) -> u32,
+    /// Lets drivers change between two lanes that go the same way side by side (ABI 1.63). A lane
+    /// has up to two beside it.
+    pub lanes_beside: unsafe extern "C" fn(host: *mut c_void, a: u32, b: u32) -> bool,
+    /// Takes a lane away (ABI 1.63), with the ways over junctions that led into and out of it.
+    pub lane_remove: unsafe extern "C" fn(host: *mut c_void, lane: u32) -> bool,
+    /// Opens a lane, or closes it to drivers not yet on it (ABI 1.63): a red light, a barrier, works.
+    /// They wait at its start.
+    pub lane_set_open: unsafe extern "C" fn(host: *mut c_void, lane: u32, open: bool) -> bool,
+    /// Sets the speed drivers keep to on a lane (ABI 1.63), in metres a second.
+    pub lane_set_speed: unsafe extern "C" fn(host: *mut c_void, lane: u32, speed: f32) -> bool,
+    /// What a lane is like `distance` metres from its start (ABI 1.63). False for a lane that is not
+    /// there.
+    pub lane_state: unsafe extern "C" fn(
+        host: *mut c_void,
+        lane: u32,
+        distance: f32,
+        out: *mut AckeeLaneState,
+    ) -> bool,
+    /// The place on a lane nearest `position` (ABI 1.63), within `reach` metres, of lanes that any of
+    /// `kinds` may use. Only lanes that go roughly along `heading` count, unless it is zero. False
+    /// for none.
+    pub lane_nearest: unsafe extern "C" fn(
+        host: *mut c_void,
+        position: AckeeVec3,
+        heading: AckeeVec3,
+        reach: f32,
+        kinds: u32,
+        out: *mut AckeeLanePlace,
+    ) -> bool,
+    /// Finds the quickest way from one place to another for any of `kinds` (ABI 1.63), round lanes
+    /// that are full, and answers how many lanes it takes, 0 for no way. `out` gets as many of them
+    /// as fit, in order, and `seconds` the time it takes.
+    pub route_find: unsafe extern "C" fn(
+        host: *mut c_void,
+        from: AckeeLanePlace,
+        to: AckeeLanePlace,
+        kinds: u32,
+        out: *mut u32,
+        capacity: u32,
+        seconds: *mut f32,
+    ) -> u32,
+    /// Has an entity drive along the lanes from `place` (ABI 1.63), with the query term
+    /// `"TrafficDriver"`. It wanders, until `traffic_driver_go` or a timetable sends it somewhere.
+    /// The rule `traffic` moves it each fixed step. On an entity that drives already it is put
+    /// there. False for a lane that is not there, and an entity with a parent.
+    pub traffic_driver_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        place: AckeeLanePlace,
+        desc: *const AckeeTrafficDriverDesc,
+    ) -> bool,
+    /// Takes an entity out of the traffic and leaves it where it is (ABI 1.63).
+    pub traffic_driver_remove: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// Sends a driver to a place by the quickest way (ABI 1.63), off any timetable; with lane 0 it
+    /// wanders. False for a lane that is not there.
+    pub traffic_driver_go:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, place: AckeeLanePlace) -> bool,
+    /// Makes a timetable (ABI 1.63) of 1 to 1024 stops called at one after another, round and round,
+    /// and answers its number, from 1; 0 for none. Drivers leave a stop at least `headway` seconds
+    /// after the one before them.
+    pub timetable_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        stops: *const AckeeTrafficStop,
+        stop_count: u32,
+        headway: f32,
+    ) -> u32,
+    /// Has a driver keep a timetable from the stop `first` on (ABI 1.63), with the query term
+    /// `"ScheduledRoute"`.
+    pub traffic_driver_keep: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        timetable: u32,
+        first: u32,
+    ) -> bool,
+    /// Has drivers that are vehicles moved by the physics within `reach` metres of an active camera
+    /// (ABI 1.63); by none at 0, as it starts. Further off they follow their lanes exactly.
+    pub traffic_set_physics: unsafe extern "C" fn(host: *mut c_void, reach: f32) -> bool,
 }
 
 /// One thing that fired a triggered system ([`AckeeApi::system_event`], ABI 1.58).
@@ -6734,6 +6872,137 @@ pub struct AckeeGroundReport {
     pub slope: f32,
     /// Something that blocks it; zeroed for nothing.
     pub blocked_by: AckeeEntity,
+}
+
+/// A one-way lane ([`AckeeApi::lane_add`], ABI 1.63). A versioned struct, so set `struct_size` to
+/// `sizeof(AckeeLaneDesc)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeLaneDesc {
+    pub struct_size: u32,
+    /// Who may use it, as bits a game gives its own meaning: cars, buses, boats.
+    pub kinds: u32,
+    pub width: f32,
+    /// Metres a second drivers keep to.
+    pub speed: f32,
+    /// Who goes first where lanes cross: the greater.
+    pub priority: i32,
+}
+
+/// The lanes of a road ([`AckeeApi::lanes_from_road`], ABI 1.63). A versioned struct, so set
+/// `struct_size` to `sizeof(AckeeRoadLanes)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeRoadLanes {
+    pub struct_size: u32,
+    /// `ACKEE_LANES_*`.
+    pub flags: u32,
+    pub kinds: u32,
+    /// Lanes the way the road was built, and the other way; 8 of each at most.
+    pub forward: u32,
+    pub backward: u32,
+    pub width: f32,
+    /// Metres between the two directions.
+    pub median: f32,
+    pub speed: f32,
+    pub priority: i32,
+}
+
+/// A place on a lane (ABI 1.63).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeLanePlace {
+    /// 0 for none.
+    pub lane: u32,
+    /// Metres from the lane's start.
+    pub distance: f32,
+}
+
+/// A lane at a place along it ([`AckeeApi::lane_state`], ABI 1.63).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeLaneState {
+    pub position: AckeeVec3,
+    /// The way it goes there.
+    pub heading: AckeeVec3,
+    pub length: f32,
+    pub width: f32,
+    pub speed: f32,
+    /// How full it is, 0 to 1.
+    pub busy: f32,
+    pub kinds: u32,
+    /// `ACKEE_LANE_*`.
+    pub flags: u32,
+}
+
+/// How a driver drives ([`AckeeApi::traffic_driver_add`], ABI 1.63). A versioned struct, so set
+/// `struct_size` to `sizeof(AckeeTrafficDriverDesc)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTrafficDriverDesc {
+    pub struct_size: u32,
+    /// `ACKEE_TRAFFIC_PULL_OVER`.
+    pub flags: u32,
+    /// Which lanes it may use.
+    pub kinds: u32,
+    /// What the ways it wanders are picked by; the same for the same seed.
+    pub seed: u32,
+    pub length: f32,
+    /// How high the entity stands over the lane, in metres.
+    pub height: f32,
+    /// A share of each lane's speed it drives at.
+    pub pace: f32,
+    /// Metres a second squared it speeds up by, and slows comfortably by.
+    pub acceleration: f32,
+    pub braking: f32,
+    /// Seconds it keeps behind the one in front, and metres between them when they stand.
+    pub headway: f32,
+    pub gap: f32,
+}
+
+/// A driver as a query column holds it (ABI 1.63): the query term `"TrafficDriver"`, on entities of
+/// `traffic_driver_add`. A system may write where it goes, how it drives, and where it is.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTrafficDriverData {
+    /// Where it is.
+    pub lane: u32,
+    pub distance: f32,
+    pub speed: f32,
+    /// Metres to the right of the lane's middle, while it changes lanes.
+    pub side: f32,
+    /// Where it goes; lane 0 for nowhere in particular.
+    pub goal_lane: u32,
+    pub goal_distance: f32,
+    /// `ACKEE_TRAFFIC_*`. The engine's to write.
+    pub state: u32,
+    pub kinds: u32,
+    pub length: f32,
+    pub pace: f32,
+    pub acceleration: f32,
+    pub braking: f32,
+    pub headway: f32,
+    pub gap: f32,
+}
+
+/// A stop of a timetable ([`AckeeApi::timetable_add`], ABI 1.63).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTrafficStop {
+    pub place: AckeeLanePlace,
+    /// The least seconds a driver stands there.
+    pub dwell: f32,
+}
+
+/// A driver's timetable as a query column holds it (ABI 1.63): the query term `"ScheduledRoute"`. A
+/// system may write both to send it elsewhere.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeScheduledRouteData {
+    /// The number `timetable_add` answered.
+    pub timetable: u32,
+    /// The stop it goes to or stands at, from 0.
+    pub stop: u32,
 }
 
 /// Where a data overlay lies and how its values are coloured ([`AckeeApi::overlay_set`], ABI
@@ -8228,7 +8497,19 @@ const _: () = {
     // ABI 1.62 (ADR 0162): ten calls, from `road_build` to `world_bounds`.
     assert!(std::mem::offset_of!(AckeeApi, road_build) == ACKEE_API_1_61_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, world_bounds) == ACKEE_API_1_61_SIZE + 9 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_61_SIZE + 10 * 8);
+    assert!(ACKEE_API_1_62_SIZE == ACKEE_API_1_61_SIZE + 10 * 8);
+    // ABI 1.63 (ADR 0164): seventeen calls, from `lane_add` to `traffic_set_physics`.
+    assert!(std::mem::offset_of!(AckeeApi, lane_add) == ACKEE_API_1_62_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, traffic_set_physics) == ACKEE_API_1_62_SIZE + 16 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_62_SIZE + 17 * 8);
+    assert!(size_of::<AckeeLaneDesc>() == 20);
+    assert!(size_of::<AckeeRoadLanes>() == 36);
+    assert!(size_of::<AckeeLanePlace>() == 8);
+    assert!(size_of::<AckeeLaneState>() == 48);
+    assert!(size_of::<AckeeTrafficDriverDesc>() == 44);
+    assert!(size_of::<AckeeTrafficDriverData>() == 56);
+    assert!(size_of::<AckeeTrafficStop>() == 12);
+    assert!(size_of::<AckeeScheduledRouteData>() == 8);
     assert!(size_of::<AckeeRoadPoint>() == 16);
     assert!(size_of::<AckeeRoadSectionPoint>() == 12);
     assert!(size_of::<AckeeRoadDesc>() == 40);
@@ -8522,6 +8803,10 @@ pub const ACKEE_API_1_60_SIZE: usize = 4952;
 /// The size of [`AckeeApi`] as ABI 1.61 laid it out, which is where the 1.62 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_61_SIZE: usize = 5024;
+
+/// The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_62_SIZE: usize = 5104;
 
 #[cfg(test)]
 mod tests {

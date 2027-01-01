@@ -1,0 +1,10 @@
+// The bus of the traffic sample (ABI 1.63): only drawn, and moved by the rule `traffic`.
+(
+    name: Some("Bus"),
+    children: [
+        (transform: (scale: (2.3, 2.4, 10.0)), mesh: Some(Cube),
+         material: Some((base_color: (0.95, 0.72, 0.1, 1.0), roughness: 0.5))),
+        (transform: (translation: (0.0, 0.45, 0.0), scale: (2.34, 0.9, 9.4)), mesh: Some(Cube),
+         material: Some((base_color: (0.08, 0.1, 0.13, 1.0), roughness: 0.2))),
+    ],
+)

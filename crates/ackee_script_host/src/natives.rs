@@ -417,12 +417,33 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("overlay_remove", OVERLAYS),
     ("world_set_bounds", TERRAFORMING),
     ("world_bounds", TERRAFORMING),
+    ("lane_add", TRAFFIC),
+    ("lanes_from_road", TRAFFIC),
+    ("lanes_join", TRAFFIC),
+    ("lane_connect", TRAFFIC),
+    ("lanes_beside", TRAFFIC),
+    ("lane_remove", TRAFFIC),
+    ("lane_set_open", TRAFFIC),
+    ("lane_set_speed", TRAFFIC),
+    ("lane_state", TRAFFIC),
+    ("lane_nearest", TRAFFIC),
+    ("route_find", TRAFFIC),
+    ("traffic_driver_add", TRAFFIC),
+    ("traffic_driver_remove", TRAFFIC),
+    ("traffic_driver_go", TRAFFIC),
+    ("timetable_add", TRAFFIC),
+    ("traffic_driver_keep", TRAFFIC),
+    ("traffic_set_physics", TRAFFIC),
     (
         "system_delta",
         "a graph's Tick events carry their own time step",
     ),
 ];
 
+/// Why the ABI 1.63 traffic calls have no node.
+const TRAFFIC: &str = "lanes are laid from arrays of points and drivers from a versioned settings \
+     struct, by code that builds a world; nodes for sending a driver and closing a lane are a \
+     follow-up";
 /// Why the ABI 1.62 overlay calls have no node.
 const OVERLAYS: &str = "an overlay's grid is an array of thousands of numbers that code fills in; \
      nodes for showing one by name are a follow-up";

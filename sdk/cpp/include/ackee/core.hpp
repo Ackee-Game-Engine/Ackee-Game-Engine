@@ -1438,6 +1438,103 @@ struct RoadProfile {
     }
 };
 
+/// A lane's name (ABI 1.63). They are not used again, so one kept after its lane has gone names
+/// nothing.
+struct LaneId {
+    std::uint32_t id = 0;
+    friend bool operator==(const LaneId&, const LaneId&) = default;
+    friend auto operator<=>(const LaneId&, const LaneId&) = default;
+};
+
+/// A timetable's number (ABI 1.63, `Component::timetable_add`).
+struct Timetable {
+    std::uint32_t number = 0;
+    friend bool operator==(const Timetable&, const Timetable&) = default;
+};
+
+/// A place on a lane (ABI 1.63).
+struct LanePlace {
+    LaneId lane;
+    /// Metres from the lane's start.
+    float distance = 0.0f;
+    friend bool operator==(const LanePlace&, const LanePlace&) = default;
+};
+
+/// What a lane is like (ABI 1.63, `Component::lane_add`).
+struct LaneProfile {
+    /// Who may use it, as bits with the game's own meaning.
+    std::uint32_t kinds = 1;
+    float width = 3.5f;
+    /// Metres a second drivers keep to.
+    float speed = 14.0f;
+    /// Who goes first where lanes cross: the greater.
+    std::int32_t priority = 0;
+};
+
+/// The lanes of a road (ABI 1.63, `Component::lanes_from_road`).
+struct RoadLanes {
+    /// Lanes the way the road was built, and the other way; 8 of each at most.
+    std::uint32_t forward = 1;
+    std::uint32_t backward = 1;
+    /// Metres between the two directions.
+    float median = 0.0f;
+    /// Traffic keeps to the left of the road.
+    bool keep_left = false;
+    LaneProfile lane;
+};
+
+/// A lane at a place along it (ABI 1.63, `Component::lane_state`).
+struct LaneState {
+    Vec3 position;
+    /// The way it goes there.
+    Vec3 heading;
+    float length = 0.0f;
+    float width = 0.0f;
+    float speed = 0.0f;
+    /// How full it is, 0 to 1.
+    float busy = 0.0f;
+    std::uint32_t kinds = 0;
+    /// Drivers may enter it.
+    bool open = false;
+    /// It is a way over a junction.
+    bool connector = false;
+};
+
+/// The quickest way between two places (ABI 1.63, `Component::route_find`).
+struct Route {
+    /// The lanes in the order they are driven.
+    std::vector<LaneId> lanes;
+    float seconds = 0.0f;
+};
+
+/// How a driver drives (ABI 1.63, `Component::traffic_driver_add`).
+struct DriverProfile {
+    /// Which lanes it may use.
+    std::uint32_t kinds = 1;
+    float length = 4.5f;
+    /// How high the entity stands over the lane, in metres.
+    float height = 0.0f;
+    /// A share of each lane's speed it drives at.
+    float pace = 1.0f;
+    /// Metres a second squared it speeds up by, and slows comfortably by.
+    float acceleration = 1.8f;
+    float braking = 2.5f;
+    /// Seconds it keeps behind the one in front, and metres between them when they stand.
+    float headway = 1.2f;
+    float gap = 2.0f;
+    /// Once it has arrived it is out of others' way, as if parked.
+    bool pulls_over = false;
+    /// What the ways it wanders are picked by.
+    std::uint32_t seed = 0;
+};
+
+/// A stop of a timetable (ABI 1.63, `Component::timetable_add`).
+struct TrafficStop {
+    LanePlace place;
+    /// The least seconds a driver stands there.
+    float dwell = 0.0f;
+};
+
 /// A rectangle of ground (ABI 1.62, `Component::terrain_buildable`).
 struct GroundArea {
     /// Its middle; `y` is not read.
@@ -7755,6 +7852,186 @@ protected:
         return std::pair{Vec3{min.x, min.y, min.z}, Vec3{max.x, max.y, max.z}};
     }
 
+    // ----- ABI 1.63: lanes and the traffic on them (ADR 0164) ---------------------------------
+    //
+    // The Rust SDK's calls, answer for answer; nothing on a host older than 1.63.
+
+    [[nodiscard]] bool has_traffic() const { return api().abi_minor >= ACKEE_TRAFFIC_MINOR; }
+    /// Adds a one-way lane through `points`, in the order they are driven. None for fewer than 2
+    /// points apart or more than 4,096, and no width, speed or kinds.
+    std::optional<LaneId> lane_add(std::span<const Vec3> points, const LaneProfile& profile = {}) {
+        if (!has_traffic()) {
+            return std::nullopt;
+        }
+        std::vector<AckeeVec3> raw;
+        raw.reserve(points.size());
+        for (const Vec3& p : points) {
+            raw.push_back(AckeeVec3{p.x, p.y, p.z});
+        }
+        const AckeeLaneDesc desc{static_cast<std::uint32_t>(sizeof(AckeeLaneDesc)), profile.kinds,
+                                 profile.width, profile.speed, profile.priority};
+        return some_lane(api().lane_add(context().host, raw.data(), count(raw), &desc));
+    }
+    /// Lays lanes along a road of `road_build` and answers them: first those that go the way the
+    /// road was built, from its middle outwards, then those that come back. They go with the road.
+    std::vector<LaneId> lanes_from_road(Entity road, const RoadLanes& lanes = {}) {
+        if (!has_traffic()) {
+            return {};
+        }
+        const AckeeRoadLanes desc{static_cast<std::uint32_t>(sizeof(AckeeRoadLanes)),
+                                  lanes.keep_left ? static_cast<std::uint32_t>(ACKEE_LANES_KEEP_LEFT) : 0u,
+                                  lanes.lane.kinds,
+                                  lanes.forward,
+                                  lanes.backward,
+                                  lanes.lane.width,
+                                  lanes.median,
+                                  lanes.lane.speed,
+                                  lanes.lane.priority};
+        std::array<std::uint32_t, 16> out{};
+        const std::uint32_t laid = api().lanes_from_road(context().host, road.raw(), &desc, out.data(),
+                                                         static_cast<std::uint32_t>(out.size()));
+        return lane_ids(std::span{out}.first(std::min<std::size_t>(laid, out.size())));
+    }
+    /// Connects the lanes that end at a junction of `road_junction_build` with those that leave it,
+    /// none back into the road it came by, and answers how many ways were laid. They are driven at
+    /// `speed`, and go with the junction.
+    std::uint32_t lanes_join(Entity junction, float speed = 8.0f) {
+        return has_traffic() ? api().lanes_join(context().host, junction.raw(), speed) : 0u;
+    }
+    /// Lets drivers go from the end of one lane into another, over a curved way laid between them
+    /// where they are apart. Where ways cross, drivers take turns, the greater `priority` first.
+    /// Answers the lane driven after `from`.
+    std::optional<LaneId> lane_connect(LaneId from, LaneId to, float speed = 8.0f,
+                                       std::int32_t priority = 0) {
+        if (!has_traffic()) {
+            return std::nullopt;
+        }
+        return some_lane(api().lane_connect(context().host, from.id, to.id, speed, priority));
+    }
+    /// Lets drivers change between two lanes that go the same way side by side.
+    bool lanes_beside(LaneId a, LaneId b) {
+        return has_traffic() && api().lanes_beside(context().host, a.id, b.id);
+    }
+    /// Takes a lane away, with the ways over junctions that led into and out of it.
+    bool lane_remove(LaneId lane) {
+        return has_traffic() && api().lane_remove(context().host, lane.id);
+    }
+    /// Opens a lane, or closes it to drivers not yet on it: a red light, a barrier, works.
+    bool lane_set_open(LaneId lane, bool open) {
+        return has_traffic() && api().lane_set_open(context().host, lane.id, open);
+    }
+    /// Sets the speed drivers keep to on a lane, in metres a second.
+    bool lane_set_speed(LaneId lane, float speed) {
+        return has_traffic() && api().lane_set_speed(context().host, lane.id, speed);
+    }
+    /// What a lane is like `distance` metres from its start. None once it has gone.
+    [[nodiscard]] std::optional<LaneState> lane_state(LaneId lane, float distance = 0.0f) const {
+        AckeeLaneState out{};
+        if (!has_traffic() || !api().lane_state(context().host, lane.id, distance, &out)) {
+            return std::nullopt;
+        }
+        return LaneState{{out.position.x, out.position.y, out.position.z},
+                         {out.heading.x, out.heading.y, out.heading.z},
+                         out.length,
+                         out.width,
+                         out.speed,
+                         out.busy,
+                         out.kinds,
+                         (out.flags & ACKEE_LANE_OPEN) != 0,
+                         (out.flags & ACKEE_LANE_CONNECTOR) != 0};
+    }
+    /// The place nearest `position` within `reach` metres on a lane any of `kinds` may use, and that
+    /// goes roughly along `heading`, where one is given.
+    [[nodiscard]] std::optional<LanePlace> lane_nearest(Vec3 position, std::optional<Vec3> heading,
+                                                        float reach, std::uint32_t kinds = 1) const {
+        const Vec3 way = heading.value_or(Vec3{});
+        AckeeLanePlace out{};
+        if (!has_traffic() ||
+            !api().lane_nearest(context().host, AckeeVec3{position.x, position.y, position.z},
+                                AckeeVec3{way.x, way.y, way.z}, reach, kinds, &out)) {
+            return std::nullopt;
+        }
+        return LanePlace{LaneId{out.lane}, out.distance};
+    }
+    /// The quickest way from one place to another for any of `kinds`, round lanes that are full.
+    [[nodiscard]] std::optional<Route> route_find(LanePlace from, LanePlace to,
+                                                  std::uint32_t kinds = 1) const {
+        if (!has_traffic()) {
+            return std::nullopt;
+        }
+        std::vector<std::uint32_t> out(64);
+        Route route;
+        // Once more where the first guess at its length was short.
+        for (int i = 0; i < 2; ++i) {
+            const std::uint32_t found =
+                api().route_find(context().host, raw_place(from), raw_place(to), kinds, out.data(),
+                                 static_cast<std::uint32_t>(out.size()), &route.seconds);
+            const bool all = found <= out.size();
+            out.resize(found);
+            if (all) {
+                break;
+            }
+        }
+        if (out.empty()) {
+            return std::nullopt;
+        }
+        route.lanes = lane_ids(out);
+        return route;
+    }
+    /// Has an entity without a parent drive along the lanes from `place`. It wanders until it is sent
+    /// somewhere. One that drives already is put there.
+    bool traffic_driver_add(Entity entity, LanePlace place, const DriverProfile& profile = {}) {
+        const AckeeTrafficDriverDesc desc{
+            static_cast<std::uint32_t>(sizeof(AckeeTrafficDriverDesc)),
+            profile.pulls_over ? static_cast<std::uint32_t>(ACKEE_TRAFFIC_PULL_OVER) : 0u,
+            profile.kinds,
+            profile.seed,
+            profile.length,
+            profile.height,
+            profile.pace,
+            profile.acceleration,
+            profile.braking,
+            profile.headway,
+            profile.gap};
+        return has_traffic() &&
+               api().traffic_driver_add(context().host, entity.raw(), raw_place(place), &desc);
+    }
+    /// Takes an entity out of the traffic and leaves it where it is.
+    bool traffic_driver_remove(Entity entity) {
+        return has_traffic() && api().traffic_driver_remove(context().host, entity.raw());
+    }
+    /// Sends a driver to a place by the quickest way, off any timetable; to nowhere in particular
+    /// with none.
+    bool traffic_driver_go(Entity entity, std::optional<LanePlace> place) {
+        return has_traffic() && api().traffic_driver_go(context().host, entity.raw(),
+                                                        raw_place(place.value_or(LanePlace{})));
+    }
+    /// Makes a timetable: places called at one after another, round and round. Drivers leave a stop
+    /// at least `headway` seconds after the one before them.
+    std::optional<Timetable> timetable_add(std::span<const TrafficStop> stops, float headway = 0.0f) {
+        if (!has_traffic()) {
+            return std::nullopt;
+        }
+        std::vector<AckeeTrafficStop> raw;
+        raw.reserve(stops.size());
+        for (const TrafficStop& stop : stops) {
+            raw.push_back(AckeeTrafficStop{raw_place(stop.place), stop.dwell});
+        }
+        const std::uint32_t made = api().timetable_add(context().host, raw.data(), count(raw), headway);
+        return made == 0 ? std::nullopt : std::optional{Timetable{made}};
+    }
+    /// Has a driver keep a timetable from the stop `first` on, counted from 0. It has the
+    /// `ScheduledRoute` query term from then on.
+    bool traffic_driver_keep(Entity entity, Timetable table, std::uint32_t first = 0) {
+        return has_traffic() &&
+               api().traffic_driver_keep(context().host, entity.raw(), table.number, first);
+    }
+    /// Has drivers that are vehicles moved by the physics within `reach` metres of an active camera;
+    /// none at 0, as it starts.
+    bool traffic_set_physics(float reach) {
+        return has_traffic() && api().traffic_set_physics(context().host, reach);
+    }
+
     [[nodiscard]] bool has_rules() const { return api().abi_minor >= ACKEE_RULES_MINOR; }
     /// What the rule `name` (`"physics"`, `"water"`, `"my_game.steer"`) is doing.
     [[nodiscard]] RuleState rule_state(std::string_view name) const {
@@ -8901,6 +9178,20 @@ private:
     [[nodiscard]] static std::uint32_t road_flags(bool collider, bool level_ground) {
         return (collider ? 0u : static_cast<std::uint32_t>(ACKEE_ROAD_NO_COLLIDER)) |
                (level_ground ? static_cast<std::uint32_t>(ACKEE_ROAD_LEVEL_GROUND) : 0u);
+    }
+    [[nodiscard]] static AckeeLanePlace raw_place(const LanePlace& place) {
+        return AckeeLanePlace{place.lane.id, place.distance};
+    }
+    [[nodiscard]] static std::optional<LaneId> some_lane(std::uint32_t id) {
+        return id == 0 ? std::nullopt : std::optional{LaneId{id}};
+    }
+    [[nodiscard]] static std::vector<LaneId> lane_ids(std::span<const std::uint32_t> raw) {
+        std::vector<LaneId> lanes;
+        lanes.reserve(raw.size());
+        for (const std::uint32_t id : raw) {
+            lanes.push_back(LaneId{id});
+        }
+        return lanes;
     }
     [[nodiscard]] static AckeeGroundArea raw_area(const GroundArea& area) {
         return AckeeGroundArea{static_cast<std::uint32_t>(sizeof(AckeeGroundArea)),

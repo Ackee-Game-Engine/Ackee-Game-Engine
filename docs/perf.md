@@ -5569,3 +5569,10 @@ FSR 3 at Quality, the new city on a cooler machine: 29.6 ms a frame before and 2
 shading-change pass went from 2.6 ms to 0.8 ms and its accumulation from about 5 ms to 3.9 ms, which is
 still more than temporal anti-aliasing takes: at 1080p on this GPU, FSR 3 pays only where the frame is
 heavy for its pixels.
+
+## Traffic (ADR 0164)
+
+Ten thousand drivers following each other round 400 loops of 2 km, in a release build on one thread of an
+Apple M2: 0.74 ms a step. That is without junctions to take turns at and without the time to place
+their entities. Measured by
+`cargo test --release -p ackee_traffic ten_thousand -- --ignored --nocapture`.

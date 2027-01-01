@@ -12,7 +12,7 @@ use ackee_terrain::TerrainStream;
 
 /// What a save keeps of them, where the project asks for it and there are any.
 pub(crate) fn capture(world: &World) -> Option<Box<WorldEditsDesc>> {
-    if !world.resource::<crate::game::SaveSettings>()?.world_edits {
+    if !crate::game::saves_world_edits(world) {
         return None;
     }
     ackee_core::profile_scope!("save world edits");
@@ -44,8 +44,9 @@ pub(crate) fn capture(world: &World) -> Option<Box<WorldEditsDesc>> {
 }
 
 /// Puts them back, once the scene's entities are there and before anything asks where the
-/// ground is. What cannot be is left out, with its reason in the log.
-pub(crate) fn restore(world: &mut World, edits: &WorldEditsDesc) {
+/// ground is, and answers the roads and the junctions in the save's order. What cannot be is
+/// left out, with its reason in the log.
+pub(crate) fn restore(world: &mut World, edits: &WorldEditsDesc) -> [Vec<Option<Entity>>; 2] {
     ackee_core::profile_scope!("load world edits");
     let find = |world: &World, id: u64| {
         world
@@ -75,13 +76,17 @@ pub(crate) fn restore(world: &mut World, edits: &WorldEditsDesc) {
             ackee_core::log::error!("cannot build a saved tunnel again");
         }
     }
+    let mut roads = Vec::new();
     for saved in &edits.roads {
-        if ackee_script_host::load_road(world, saved).is_none() {
+        roads.push(ackee_script_host::load_road(world, saved));
+        if roads.last() == Some(&None) {
             ackee_core::log::error!("cannot build a saved road again");
         }
     }
+    let mut junctions = Vec::new();
     for saved in &edits.junctions {
-        if ackee_script_host::load_junction(world, saved).is_none() {
+        junctions.push(ackee_script_host::load_junction(world, saved));
+        if junctions.last() == Some(&None) {
             ackee_core::log::error!("cannot build a saved junction again");
         }
     }
@@ -103,6 +108,7 @@ pub(crate) fn restore(world: &mut World, edits: &WorldEditsDesc) {
             ackee_core::log::error!("cannot pour saved water again");
         }
     }
+    [roads, junctions]
 }
 
 /// Takes the roads, the tunnels and the poured water of a scene that is going with it, and what
@@ -110,6 +116,7 @@ pub(crate) fn restore(world: &mut World, edits: &WorldEditsDesc) {
 pub(crate) fn clear(world: &mut World) {
     world.remove_resource::<WorldBounds>();
     world.remove_resource::<ackee_script_host::Overlays>();
+    ackee_script_host::clear_lanes(world);
     ackee_script_host::clear_roads(world);
     ackee_script_host::clear_tunnels(world);
     ackee_script_host::clear_poured_water(world);

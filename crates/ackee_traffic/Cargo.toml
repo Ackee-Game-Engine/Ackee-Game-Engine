@@ -1,0 +1,15 @@
+[package]
+name = "ackee_traffic"
+description = "Traffic (ADR 0164): lanes and the ways between them, routes over them, and thousands of drivers that follow, give way, change lanes and keep timetables, the same to the bit on every run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_core.workspace = true
+
+[lints]
+workspace = true

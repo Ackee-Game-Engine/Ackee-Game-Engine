@@ -1,0 +1,15 @@
+[project]
+name = "traffic_rust"
+language = "rust"
+
+[game]
+scene = "../terrain_assets/traffic.ron"
+# The roads, their lanes and who drives on them are kept in saves.
+save_world_edits = true
+
+# As terrain_rust: the ground textures stay uncompressed in a package.
+[cook]
+compress_textures = false
+
+[window]
+title = "Ackee Traffic (Rust)"

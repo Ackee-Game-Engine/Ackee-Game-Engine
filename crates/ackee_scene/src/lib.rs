@@ -29,6 +29,7 @@ pub mod sky_presets;
 pub mod strings;
 pub mod strings_exchange;
 pub mod texture_settings;
+pub mod traffic;
 pub mod ui;
 pub mod ui_layout;
 pub mod vehicle;

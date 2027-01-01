@@ -175,6 +175,19 @@ struct Station {
     along: f32,
 }
 
+/// A road's line `offset` metres to the right of its middle, `height` over its path there, from
+/// its first point to its last.
+pub fn line(points: &[RoadPoint], offset: f32, height: f32) -> Vec<Vec3> {
+    let p = SectionPoint {
+        offset,
+        height,
+        slot: 0,
+    };
+    (curve(points).unwrap_or_default().iter())
+        .map(|station| station.place(p))
+        .collect()
+}
+
 impl Station {
     fn place(&self, p: SectionPoint) -> Vec3 {
         let right = Vec3::new(-self.heading.z, 0.0, self.heading.x);

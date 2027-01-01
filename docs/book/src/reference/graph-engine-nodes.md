@@ -1277,3 +1277,20 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `overlay_remove` | an overlay's grid is an array of thousands of numbers that code fills in; nodes for showing one by name are a follow-up |
 | `world_set_bounds` | terraforming is a city builder's or a landscaping tool's work, written in Rust and C++: a path to level is an array of points a graph has no list for, and a sculpt is a versioned settings struct; nodes for sculpting, painting, holes and tunnels are a follow-up |
 | `world_bounds` | terraforming is a city builder's or a landscaping tool's work, written in Rust and C++: a path to level is an array of points a graph has no list for, and a sculpt is a versioned settings struct; nodes for sculpting, painting, holes and tunnels are a follow-up |
+| `lane_add` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `lanes_from_road` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `lanes_join` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `lane_connect` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `lanes_beside` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `lane_remove` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `lane_set_open` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `lane_set_speed` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `lane_state` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `lane_nearest` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `route_find` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `traffic_driver_add` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `traffic_driver_remove` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `traffic_driver_go` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `timetable_add` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `traffic_driver_keep` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `traffic_set_physics` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |

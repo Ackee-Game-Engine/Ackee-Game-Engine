@@ -201,6 +201,53 @@ struct Road {
 static_assert(sizeof(Road) == sizeof(AckeeRoadData));
 static_assert(offsetof(Road, grade) == offsetof(AckeeRoadData, grade));
 
+/// A driver (`AckeeTrafficDriverData`, ABI 1.63), on entities of `traffic_driver_add`. A system may
+/// write where it goes, how it drives and where it is.
+struct TrafficDriver {
+    /// The lane it is on and metres from its start.
+    std::uint32_t lane = 0;
+    float distance = 0.0f;
+    float speed = 0.0f;
+    /// Metres to the right of the lane's middle, while it changes lanes.
+    float side = 0.0f;
+    /// Where it goes; lane 0 for nowhere in particular.
+    std::uint32_t goal_lane = 0;
+    float goal_distance = 0.0f;
+    /// `ACKEE_TRAFFIC_*`; see the methods. The engine's to write.
+    std::uint32_t state = 0;
+    std::uint32_t kinds = 0;
+    float length = 0.0f;
+    /// A share of each lane's speed it drives at.
+    float pace = 0.0f;
+    float acceleration = 0.0f;
+    float braking = 0.0f;
+    /// Seconds it keeps behind the one in front, and metres between them when they stand.
+    float headway = 0.0f;
+    float gap = 0.0f;
+
+    /// It stands where it was sent.
+    [[nodiscard]] bool arrived() const { return (state & ACKEE_TRAFFIC_ARRIVED) != 0; }
+    /// It waits for its turn, a closed lane or room to go on to.
+    [[nodiscard]] bool waiting() const { return (state & ACKEE_TRAFFIC_WAITING) != 0; }
+    /// No way leads to where it was sent, or its lane has gone.
+    [[nodiscard]] bool lost() const { return (state & ACKEE_TRAFFIC_LOST) != 0; }
+    /// The physics moves it, as a vehicle near a camera.
+    [[nodiscard]] bool physical() const { return (state & ACKEE_TRAFFIC_PHYSICAL) != 0; }
+};
+static_assert(sizeof(TrafficDriver) == sizeof(AckeeTrafficDriverData));
+static_assert(offsetof(TrafficDriver, state) == offsetof(AckeeTrafficDriverData, state));
+static_assert(offsetof(TrafficDriver, gap) == offsetof(AckeeTrafficDriverData, gap));
+
+/// A driver's timetable (`AckeeScheduledRouteData`, ABI 1.63). A system may write both to send it
+/// elsewhere.
+struct ScheduledRoute {
+    std::uint32_t timetable = 0;
+    /// The stop it goes to or stands at, from 0.
+    std::uint32_t stop = 0;
+};
+static_assert(sizeof(ScheduledRoute) == sizeof(AckeeScheduledRouteData));
+static_assert(offsetof(ScheduledRoute, stop) == offsetof(AckeeScheduledRouteData, stop));
+
 /// A junction (`AckeeRoadJunctionData`, ABI 1.62), on the entity `road_junction_build` answers. The
 /// engine's to write.
 struct RoadJunction {
@@ -280,6 +327,8 @@ ACKEE_DETAIL_ENGINE_TERM(DirectionalLight, "engine.DirectionalLight")
 ACKEE_DETAIL_ENGINE_TERM(Camera, "engine.Camera")
 ACKEE_DETAIL_ENGINE_TERM(Road, "engine.Road")
 ACKEE_DETAIL_ENGINE_TERM(RoadJunction, "engine.RoadJunction")
+ACKEE_DETAIL_ENGINE_TERM(TrafficDriver, "engine.TrafficDriver")
+ACKEE_DETAIL_ENGINE_TERM(ScheduledRoute, "engine.ScheduledRoute")
 ACKEE_DETAIL_ENGINE_TERM(Tunnel, "engine.Tunnel")
 ACKEE_DETAIL_ENGINE_TERM(WaterBody, "engine.WaterBody")
 #undef ACKEE_DETAIL_ENGINE_TERM

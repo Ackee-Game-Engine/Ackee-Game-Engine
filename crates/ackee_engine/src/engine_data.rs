@@ -25,7 +25,8 @@ use ackee_physics::{Physics, RigidBody};
 use ackee_render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_script_api::*;
 use ackee_script_host::{
-    EngineField as F, EngineTerm, RoadData, RoadJunctionData, TunnelData, WaterBodyData,
+    EngineField as F, EngineTerm, RoadData, RoadJunctionData, ScheduledRouteData,
+    TrafficDriverData, TunnelData, WaterBodyData,
 };
 use std::mem::offset_of;
 
@@ -451,7 +452,7 @@ macro_rules! term {
 }
 
 /// The query terms this module adds, with their schemas.
-pub fn engine_terms() -> [EngineTerm; 10] {
+pub fn engine_terms() -> [EngineTerm; 12] {
     const V3: u32 = ACKEE_PROPERTY_VEC3;
     const F32: u32 = ACKEE_PROPERTY_F32;
     const U32: u32 = ACKEE_PROPERTY_U32;
@@ -542,6 +543,43 @@ pub fn engine_terms() -> [EngineTerm; 10] {
             &[
                 F::new("reach", F32, offset_of!(RoadJunctionData, reach)),
                 F::new("roads", U32, offset_of!(RoadJunctionData, roads)),
+            ]
+        ),
+        // Kept by the rule `traffic` (ABI 1.63, ADR 0164).
+        term!(
+            "TrafficDriver",
+            TrafficDriverData,
+            &[
+                F::new("lane", U32, offset_of!(TrafficDriverData, lane)),
+                F::new("distance", F32, offset_of!(TrafficDriverData, distance)),
+                F::new("speed", F32, offset_of!(TrafficDriverData, speed)),
+                F::new("side", F32, offset_of!(TrafficDriverData, side)),
+                F::new("goal_lane", U32, offset_of!(TrafficDriverData, goal_lane)),
+                F::new(
+                    "goal_distance",
+                    F32,
+                    offset_of!(TrafficDriverData, goal_distance)
+                ),
+                F::new("state", U32, offset_of!(TrafficDriverData, state)),
+                F::new("kinds", U32, offset_of!(TrafficDriverData, kinds)),
+                F::new("length", F32, offset_of!(TrafficDriverData, length)),
+                F::new("pace", F32, offset_of!(TrafficDriverData, pace)),
+                F::new(
+                    "acceleration",
+                    F32,
+                    offset_of!(TrafficDriverData, acceleration)
+                ),
+                F::new("braking", F32, offset_of!(TrafficDriverData, braking)),
+                F::new("headway", F32, offset_of!(TrafficDriverData, headway)),
+                F::new("gap", F32, offset_of!(TrafficDriverData, gap)),
+            ]
+        ),
+        term!(
+            "ScheduledRoute",
+            ScheduledRouteData,
+            &[
+                F::new("timetable", U32, offset_of!(ScheduledRouteData, timetable)),
+                F::new("stop", U32, offset_of!(ScheduledRouteData, stop)),
             ]
         ),
         // Made and kept by the script host's tunnels (ABI 1.60, ADR 0160).

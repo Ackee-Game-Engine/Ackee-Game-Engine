@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 62
+#define ACKEE_API_VERSION_MINOR 63
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -621,6 +621,37 @@
 
 // [`AckeeOverlayDesc::flags`]: values are blended between cells, not one colour to a cell.
 #define ACKEE_OVERLAY_SMOOTH (1 << 0)
+
+// The first minor version with lanes and traffic (ABI 1.63, ADR 0164): [`AckeeApi::lane_add`] to
+// [`AckeeApi::traffic_set_physics`].
+#define ACKEE_TRAFFIC_MINOR 63
+
+// [`AckeeRoadLanes::flags`]: traffic keeps to the left of a road, not the right.
+#define ACKEE_LANES_KEEP_LEFT (1 << 0)
+
+// [`AckeeLaneState::flags`]: drivers may enter it.
+#define ACKEE_LANE_OPEN (1 << 0)
+
+// [`AckeeLaneState::flags`]: it is a way over a junction, laid by `lane_connect`.
+#define ACKEE_LANE_CONNECTOR (1 << 1)
+
+// [`AckeeTrafficDriverDesc::flags`]: once it has arrived it is out of others' way, as if parked.
+#define ACKEE_TRAFFIC_PULL_OVER (1 << 0)
+
+// [`AckeeTrafficDriverData::state`]: it stands where it was sent.
+#define ACKEE_TRAFFIC_ARRIVED (1 << 0)
+
+// [`AckeeTrafficDriverData::state`]: it waits for its turn, a closed lane or room to go on to.
+#define ACKEE_TRAFFIC_WAITING (1 << 1)
+
+// [`AckeeTrafficDriverData::state`]: no way leads to where it was sent, or its lane has gone.
+#define ACKEE_TRAFFIC_LOST (1 << 2)
+
+// [`AckeeTrafficDriverData::state`]: the physics moves it, as a vehicle near a camera.
+#define ACKEE_TRAFFIC_PHYSICAL (1 << 3)
+
+// [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
+#define ACKEE_TRAFFIC_PULLS_OVER (1 << 4)
 
 // The most bytes [`AckeeApi::event_send`] carries.
 #define ACKEE_EVENT_MAX_DATA 4096
@@ -1818,6 +1849,9 @@
 // The size of [`AckeeApi`] as ABI 1.61 laid it out, which is where the 1.62 entries begin.
 #define ACKEE_API_1_61_SIZE 5024
 
+// The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
+#define ACKEE_API_1_62_SIZE 5104
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -2909,6 +2943,89 @@ typedef struct {
     float bottom;
     float top;
 } AckeeOverlayDesc;
+
+// A one-way lane ([`AckeeApi::lane_add`], ABI 1.63). A versioned struct, so set `struct_size` to
+// `sizeof(AckeeLaneDesc)`.
+typedef struct {
+    uint32_t struct_size;
+    // Who may use it, as bits a game gives its own meaning: cars, buses, boats.
+    uint32_t kinds;
+    float width;
+    // Metres a second drivers keep to.
+    float speed;
+    // Who goes first where lanes cross: the greater.
+    int32_t priority;
+} AckeeLaneDesc;
+
+// The lanes of a road ([`AckeeApi::lanes_from_road`], ABI 1.63). A versioned struct, so set
+// `struct_size` to `sizeof(AckeeRoadLanes)`.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_LANES_*`.
+    uint32_t flags;
+    uint32_t kinds;
+    // Lanes the way the road was built, and the other way; 8 of each at most.
+    uint32_t forward;
+    uint32_t backward;
+    float width;
+    // Metres between the two directions.
+    float median;
+    float speed;
+    int32_t priority;
+} AckeeRoadLanes;
+
+// A lane at a place along it ([`AckeeApi::lane_state`], ABI 1.63).
+typedef struct {
+    AckeeVec3 position;
+    // The way it goes there.
+    AckeeVec3 heading;
+    float length;
+    float width;
+    float speed;
+    // How full it is, 0 to 1.
+    float busy;
+    uint32_t kinds;
+    // `ACKEE_LANE_*`.
+    uint32_t flags;
+} AckeeLaneState;
+
+// A place on a lane (ABI 1.63).
+typedef struct {
+    // 0 for none.
+    uint32_t lane;
+    // Metres from the lane's start.
+    float distance;
+} AckeeLanePlace;
+
+// How a driver drives ([`AckeeApi::traffic_driver_add`], ABI 1.63). A versioned struct, so set
+// `struct_size` to `sizeof(AckeeTrafficDriverDesc)`.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_TRAFFIC_PULL_OVER`.
+    uint32_t flags;
+    // Which lanes it may use.
+    uint32_t kinds;
+    // What the ways it wanders are picked by; the same for the same seed.
+    uint32_t seed;
+    float length;
+    // How high the entity stands over the lane, in metres.
+    float height;
+    // A share of each lane's speed it drives at.
+    float pace;
+    // Metres a second squared it speeds up by, and slows comfortably by.
+    float acceleration;
+    float braking;
+    // Seconds it keeps behind the one in front, and metres between them when they stand.
+    float headway;
+    float gap;
+} AckeeTrafficDriverDesc;
+
+// A stop of a timetable ([`AckeeApi::timetable_add`], ABI 1.63).
+typedef struct {
+    AckeeLanePlace place;
+    // The least seconds a driver stands there.
+    float dwell;
+} AckeeTrafficStop;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -6206,6 +6323,89 @@ typedef struct {
     bool (*world_set_bounds)(void *host, AckeeVec3 min, AckeeVec3 max);
     // The world's bounds (ABI 1.62). False when it has none.
     bool (*world_bounds)(void *host, AckeeVec3 *min, AckeeVec3 *max);
+    // Adds a one-way lane through `points` (ABI 1.63) and answers its id, 0 where there is none to
+    // add: fewer than 2 points apart or more than 4096, and no width, speed or kinds. Ids are not
+    // used again.
+    uint32_t (*lane_add)(void *host,
+                         const AckeeVec3 *points,
+                         uint32_t point_count,
+                         const AckeeLaneDesc *desc);
+    // Lays lanes along a road of `road_build` (ABI 1.63), those beside each other joined for
+    // changing lanes, and answers how many. `out` gets as many ids as fit: first those that go the
+    // way the road was built, from its middle outwards, then those that come back. They go with
+    // the road.
+    uint32_t (*lanes_from_road)(void *host,
+                                AckeeEntity road,
+                                const AckeeRoadLanes *desc,
+                                uint32_t *out,
+                                uint32_t capacity);
+    // Connects the lanes that end at a junction of `road_junction_build` with those that leave it
+    // (ABI 1.63), none back into the road it came by, and answers how many ways were laid. They are
+    // driven at `speed`, and go with the junction.
+    uint32_t (*lanes_join)(void *host, AckeeEntity junction, float speed);
+    // Lets drivers go from the end of one lane into another (ABI 1.63). Where the ends are apart a
+    // curved way is laid between them, itself a lane, driven at `speed`; where ways cross, drivers
+    // take turns, the greater `priority` first. Answers the lane driven after `from`, 0 for lanes
+    // that are not there or share no kinds.
+    uint32_t (*lane_connect)(void *host, uint32_t from, uint32_t to, float speed, int32_t priority);
+    // Lets drivers change between two lanes that go the same way side by side (ABI 1.63). A lane
+    // has up to two beside it.
+    bool (*lanes_beside)(void *host, uint32_t a, uint32_t b);
+    // Takes a lane away (ABI 1.63), with the ways over junctions that led into and out of it.
+    bool (*lane_remove)(void *host, uint32_t lane);
+    // Opens a lane, or closes it to drivers not yet on it (ABI 1.63): a red light, a barrier, works.
+    // They wait at its start.
+    bool (*lane_set_open)(void *host, uint32_t lane, bool open);
+    // Sets the speed drivers keep to on a lane (ABI 1.63), in metres a second.
+    bool (*lane_set_speed)(void *host, uint32_t lane, float speed);
+    // What a lane is like `distance` metres from its start (ABI 1.63). False for a lane that is not
+    // there.
+    bool (*lane_state)(void *host, uint32_t lane, float distance, AckeeLaneState *out);
+    // The place on a lane nearest `position` (ABI 1.63), within `reach` metres, of lanes that any of
+    // `kinds` may use. Only lanes that go roughly along `heading` count, unless it is zero. False
+    // for none.
+    bool (*lane_nearest)(void *host,
+                         AckeeVec3 position,
+                         AckeeVec3 heading,
+                         float reach,
+                         uint32_t kinds,
+                         AckeeLanePlace *out);
+    // Finds the quickest way from one place to another for any of `kinds` (ABI 1.63), round lanes
+    // that are full, and answers how many lanes it takes, 0 for no way. `out` gets as many of them
+    // as fit, in order, and `seconds` the time it takes.
+    uint32_t (*route_find)(void *host,
+                           AckeeLanePlace from,
+                           AckeeLanePlace to,
+                           uint32_t kinds,
+                           uint32_t *out,
+                           uint32_t capacity,
+                           float *seconds);
+    // Has an entity drive along the lanes from `place` (ABI 1.63), with the query term
+    // `"TrafficDriver"`. It wanders, until `traffic_driver_go` or a timetable sends it somewhere.
+    // The rule `traffic` moves it each fixed step. On an entity that drives already it is put
+    // there. False for a lane that is not there, and an entity with a parent.
+    bool (*traffic_driver_add)(void *host,
+                               AckeeEntity entity,
+                               AckeeLanePlace place,
+                               const AckeeTrafficDriverDesc *desc);
+    // Takes an entity out of the traffic and leaves it where it is (ABI 1.63).
+    bool (*traffic_driver_remove)(void *host, AckeeEntity entity);
+    // Sends a driver to a place by the quickest way (ABI 1.63), off any timetable; with lane 0 it
+    // wanders. False for a lane that is not there.
+    bool (*traffic_driver_go)(void *host, AckeeEntity entity, AckeeLanePlace place);
+    // Makes a timetable (ABI 1.63) of 1 to 1024 stops called at one after another, round and round,
+    // and answers its number, from 1; 0 for none. Drivers leave a stop at least `headway` seconds
+    // after the one before them.
+    uint32_t (*timetable_add)(void *host,
+                              const AckeeTrafficStop *stops,
+                              uint32_t stop_count,
+                              float headway);
+    // Has a driver keep a timetable from the stop `first` on (ABI 1.63), with the query term
+    // `"ScheduledRoute"`.
+    bool (*traffic_driver_keep)(void *host, AckeeEntity entity, uint32_t timetable, uint32_t first);
+    // Has drivers that are vehicles moved by the physics within `reach` metres of an active camera
+    // (ABI 1.63); by none at 0, as it starts. Further off they follow their lanes exactly.
+    bool (*traffic_set_physics)(void *host, float reach);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -6709,6 +6909,38 @@ typedef struct {
     // How many roads meet in it.
     uint32_t roads;
 } AckeeRoadJunctionData;
+
+// A driver as a query column holds it (ABI 1.63): the query term `"TrafficDriver"`, on entities of
+// `traffic_driver_add`. A system may write where it goes, how it drives, and where it is.
+typedef struct {
+    // Where it is.
+    uint32_t lane;
+    float distance;
+    float speed;
+    // Metres to the right of the lane's middle, while it changes lanes.
+    float side;
+    // Where it goes; lane 0 for nowhere in particular.
+    uint32_t goal_lane;
+    float goal_distance;
+    // `ACKEE_TRAFFIC_*`. The engine's to write.
+    uint32_t state;
+    uint32_t kinds;
+    float length;
+    float pace;
+    float acceleration;
+    float braking;
+    float headway;
+    float gap;
+} AckeeTrafficDriverData;
+
+// A driver's timetable as a query column holds it (ABI 1.63): the query term `"ScheduledRoute"`. A
+// system may write both to send it elsewhere.
+typedef struct {
+    // The number `timetable_add` answered.
+    uint32_t timetable;
+    // The stop it goes to or stands at, from 0.
+    uint32_t stop;
+} AckeeScheduledRouteData;
 
 // A body of water as a query column holds it (ABI 1.61): the query term `"WaterBody"`. Writing
 // `level` puts it there, and `target` and `rate` send it on its way; `color` and `clarity` are

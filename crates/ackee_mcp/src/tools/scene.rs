@@ -91,6 +91,7 @@ pub const SECTIONS: &[&str] = &[
     "perception",
     "perceivable",
     "vehicle",
+    "traffic",
     "water_body",
     "buoyancy",
     "swimmer",

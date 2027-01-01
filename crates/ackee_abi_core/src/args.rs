@@ -873,3 +873,21 @@ unsafe impl Versioned for ackee_script_api::AckeeGroundArea {
 unsafe impl Versioned for ackee_script_api::AckeeOverlayDesc {
     const FIRST_SIZE: u32 = size_of::<Self>() as u32;
 }
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size (ABI 1.63).
+unsafe impl Versioned for ackee_script_api::AckeeLaneDesc {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size (ABI 1.63).
+unsafe impl Versioned for ackee_script_api::AckeeRoadLanes {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size (ABI 1.63).
+unsafe impl Versioned for ackee_script_api::AckeeTrafficDriverDesc {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}

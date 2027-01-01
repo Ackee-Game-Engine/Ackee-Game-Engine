@@ -185,6 +185,7 @@ pub fn shift_world(world: &mut World, delta: Vec3) {
         nav.shift_origin(delta);
     }
     ackee_script_host::shift_latent_moves(world, delta);
+    ackee_script_host::shift_traffic(world, delta);
     if let Some(debug) = world.resource_mut::<crate::navigation::NavDebugDraw>()
         && let Some((from, to)) = &mut debug.path
     {

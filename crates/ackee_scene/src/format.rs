@@ -68,6 +68,9 @@ pub struct SceneFile {
     /// What a save keeps of the changes made to the ground (ADR 0162).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_edits: Option<Box<crate::world_edits::WorldEditsDesc>>,
+    /// One-way lanes for traffic, and the ways between them (ADR 0164).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lanes: Option<Box<crate::traffic::LanesDesc>>,
 }
 
 /// A sub-level of a persistent scene.
@@ -1356,6 +1359,9 @@ pub struct EntityDesc {
     /// Wheels, an engine and brakes on a dynamic chassis (see [`crate::vehicle::VehicleDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vehicle: Option<crate::vehicle::VehicleDesc>,
+    /// Drives along the scene's lanes (see [`crate::traffic::TrafficDriverDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<crate::traffic::TrafficDriverDesc>,
     /// A body of water placed here (see [`crate::water::WaterBodyDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub water_body: Option<crate::water::WaterBodyDesc>,
@@ -6467,6 +6473,7 @@ impl SceneFile {
             rules: self.rules.clone(),
             rules_file: self.rules_file.clone(),
             world_edits: self.world_edits.clone(),
+            lanes: self.lanes.clone(),
         }
     }
 }
@@ -6659,6 +6666,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         perception,
         perceivable,
         vehicle,
+        traffic,
         water_body,
         buoyancy,
         swimmer,
@@ -8142,6 +8150,7 @@ mod tests {
             perception: Some(crate::ai::PerceptionDesc::default()),
             perceivable: Some(crate::ai::PerceivableDesc::default()),
             vehicle: Some(crate::vehicle::VehicleDesc::default()),
+            traffic: Some(crate::traffic::TrafficDriverDesc::default()),
             water_body: Some(crate::water::WaterBodyDesc::default()),
             buoyancy: Some(crate::water::BuoyancyDesc::default()),
             swimmer: Some(crate::water::SwimmerDesc::default()),

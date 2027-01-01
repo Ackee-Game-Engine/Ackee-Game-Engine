@@ -120,6 +120,7 @@ mod terrain_gen;
 mod text;
 mod text_extras;
 mod time;
+mod traffic;
 mod transform;
 mod triggers;
 mod tunnels;
@@ -162,7 +163,7 @@ pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use engine_data::{
     Camera, ComponentField, ComponentSchema, DirectionalLight, InWater, PointLight, Road,
-    RoadJunction, SpotLight, Tunnel, Velocity, WaterBody,
+    RoadJunction, ScheduledRoute, SpotLight, TrafficDriver, Tunnel, Velocity, WaterBody,
 };
 pub use far_field::GridCell;
 pub use functions::{OwnedValue, RuleFunction};
@@ -210,6 +211,9 @@ pub use terrain_gen::{Biome, ScatterPoint};
 pub use text::Font;
 pub use text_extras::TextStyle;
 pub use time::AssetState;
+pub use traffic::{
+    DriverProfile, LaneId, LanePlace, LaneProfile, LaneState, RoadLanes, Route, Timetable,
+};
 pub use transform::Transform;
 pub use triggers::{
     ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent, WaterEvent,
@@ -249,11 +253,14 @@ pub mod prelude {
         Query, Res, ResMut, Resource, SystemCtx, With, Without, rule_function, system,
     };
     pub use crate::{
-        Camera, DirectionalLight, InWater, PointLight, Road, RoadJunction, SpotLight, Tunnel,
-        Velocity, WaterBody,
+        Camera, DirectionalLight, InWater, PointLight, Road, RoadJunction, ScheduledRoute,
+        SpotLight, TrafficDriver, Tunnel, Velocity, WaterBody,
     };
     pub use crate::{
         ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent, WaterEvent,
+    };
+    pub use crate::{
+        DriverProfile, LaneId, LanePlace, LaneProfile, LaneState, RoadLanes, Route, Timetable,
     };
     pub use crate::{
         GroundArea, GroundReport, HeightmapPlacement, OverlayGrid, RoadPoint, RoadProfile,

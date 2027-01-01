@@ -15,6 +15,14 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Lanes and traffic (ABI 1.63): `lanes_from_road` and `lanes_join` lay lanes on roads and junctions, and
+  `lane_add` and `lane_connect` lay them anywhere. Entities given to `traffic_driver_add` drive on
+  them, keeping their distance, taking turns, changing lanes and finding their way; `timetable_add`
+  has them call at stops. `traffic_set_physics` has vehicles near a camera driven by the physics.
+  Drivers are data to query (`TrafficDriver`, `ScheduledRoute`), and lanes are kept in scenes and
+  saves. See `samples/traffic_rust` and `samples/traffic_cpp`
+  ([Gameplay API](docs/book/src/gameplay-api.md#lanes-and-traffic)).
+
 - Large editable worlds (ABI 1.62): `road_build` sweeps a road of any section along a curve, with
   decks, supports and walls where the ground asks for them, and `road_junction_build` joins roads.
   `terrain_buildable` says what stands against building on a piece of ground, `terrain_level_area`

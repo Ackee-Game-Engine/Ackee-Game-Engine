@@ -87,6 +87,11 @@ pub use api_roads::{
     RoadData, RoadJunctionData, Roads, clear_roads, load_junction, load_road, save_roads,
     update_roads,
 };
+mod api_traffic;
+pub use api_traffic::{
+    ScheduledRouteData, TrafficCar, TrafficDriverData, WorldTraffic, clear_lanes, load_driver,
+    load_lanes, own_lanes, save_driver, save_lanes, shift_traffic, traffic_hash, update_traffic,
+};
 mod api_tunnels;
 pub use api_tunnels::{
     TunnelData, Tunnels, clear_tunnels, load_tunnel, save_tunnels, update_tunnels,

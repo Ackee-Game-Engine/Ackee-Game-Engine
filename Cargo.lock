@@ -873,6 +873,7 @@ dependencies = [
  "ackee_script_api",
  "ackee_terragen",
  "ackee_terrain",
+ "ackee_traffic",
  "ackee_water",
  "libloading",
  "libm",
@@ -942,6 +943,13 @@ dependencies = [
  "libm",
  "ron",
  "serde",
+]
+
+[[package]]
+name = "ackee_traffic"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
 ]
 
 [[package]]
@@ -7012,6 +7020,13 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "traffic_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

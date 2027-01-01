@@ -33,6 +33,7 @@ ackee_scene.workspace = true
 ackee_script_api.workspace = true
 ackee_terrain.workspace = true
 ackee_terragen.workspace = true
+ackee_traffic.workspace = true
 ackee_water.workspace = true
 libloading.workspace = true
 libm.workspace = true

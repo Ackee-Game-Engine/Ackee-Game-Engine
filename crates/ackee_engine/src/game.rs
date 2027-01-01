@@ -293,6 +293,8 @@ pub mod labels {
     pub const TERRAIN_TUNNELS: &str = "terrain.tunnels";
     /// Update: frees what roads and junctions whose entity has gone were made of.
     pub const WORLD_ROADS: &str = "world.roads";
+    /// Fixed update, before the physics step: drivers go on along their lanes.
+    pub const TRAFFIC: &str = "traffic";
     /// Update: gives the GPU, physics and foliage the terrain tiles gameplay changed.
     pub const TERRAIN_EDITS: &str = "terrain edits";
     /// Update: skeletal animation, sprite animation and particles.
@@ -826,6 +828,20 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::engine_data::velocity_in)
                 .label(crate::engine_data::labels::VELOCITY_IN)
                 .before(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Traffic (ABI 1.63). A client's drivers are where its server says.
+            system(|world: &mut World| {
+                if world.resource::<crate::netplay::ClientSession>().is_none() {
+                    let step =
+                        (world.resource::<FixedTime>()).map_or(1.0 / 60.0, FixedTime::step_secs);
+                    ackee_script_host::update_traffic(world, step);
+                }
+            })
+            .label(TRAFFIC)
+            .after(GAMEPLAY_FRAMEWORKS)
+            .before(PHYSICS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -2564,6 +2580,10 @@ pub fn spawn_scene(
             }
         });
     }
+    // Its lanes (ADR 0164), which its entities may drive on.
+    if let Some(lanes) = &scene.lanes {
+        ackee_script_host::load_lanes(world, lanes);
+    }
     let entities = scene
         .entities
         .iter()
@@ -2576,7 +2596,10 @@ pub fn spawn_scene(
     finish_entity_refs(world);
     // The changes a save kept of the ground (ADR 0162), before anything asks where it is.
     if let Some(edits) = &scene.world_edits {
-        crate::world_edits::restore(world, edits);
+        let built = crate::world_edits::restore(world, edits);
+        if let Some(lanes) = &scene.lanes {
+            ackee_script_host::own_lanes(world, lanes, &built);
+        }
     }
     // Module resources the scene or save sets (Phase 26), once its entities can be named. A
     // persistent one keeps its value over a scene change; only the first scene of a run, or a
@@ -4094,6 +4117,12 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     // A vehicle on its chassis (Phase 46a): the physics solves it from its next step.
     if let Some(vehicle) = &desc.vehicle {
         let _ = world.insert(entity, ackee_physics::Vehicle::new(vehicle.clone()));
+    }
+    // A driver on the scene's lanes (ADR 0164).
+    if let Some(driver) = &desc.traffic
+        && !ackee_script_host::load_driver(world, entity, driver)
+    {
+        ackee_core::log::error!(lane = driver.lane, "an entity cannot drive on a lane");
     }
     // Painted foliage (Phase 77f), drawn once there is a renderer.
     if let Some(painted) = &desc.painted_foliage {
@@ -7800,6 +7829,11 @@ pub(crate) fn material_texture_spaces(material: &SceneMaterial) -> Vec<(&str, Co
         .collect()
 }
 
+/// Whether saves keep the changes a game makes to its world (`[game] save_world_edits`).
+pub(crate) fn saves_world_edits(world: &World) -> bool {
+    (world.resource::<SaveSettings>()).is_some_and(|settings| settings.world_edits)
+}
+
 /// Snapshots scene entities (transforms, velocities, script properties) and globals.
 pub fn capture_scene(world: &World) -> SceneFile {
     let host = world.resource::<ScriptHost>();
@@ -7817,6 +7851,8 @@ pub fn capture_scene(world: &World) -> SceneFile {
             }
             crate::gameplay::capture(world, entity, &mut desc);
             crate::destruction::capture(world, entity, &mut desc);
+            // In the traffic or out of it, as the game left it (ADR 0164).
+            desc.traffic = ackee_script_host::save_driver(world, entity);
             if let Some(host) = host {
                 for component in &mut desc.components {
                     let Ok(name) = host.resolve_type(&component.type_name) else {
@@ -7935,6 +7971,7 @@ pub fn capture_scene(world: &World) -> SceneFile {
         // The rules gameplay switched (ADR 0156).
         rules: crate::rules::capture(world),
         rules_file: crate::data_rules::scene_path(world),
+        lanes: ackee_script_host::save_lanes(world, saves_world_edits(world)),
         // The ground as the game left it (ADR 0162).
         world_edits: crate::world_edits::capture(world),
     }
@@ -8029,6 +8066,9 @@ pub struct GameReport {
     /// A hash of every named crowd that walks (Phase 67): its agents' places and velocities, to
     /// the bit, as the step left them. Left out of the JSON when there are none.
     pub crowd_sims: std::collections::BTreeMap<String, u64>,
+    /// A hash of every driver's place and speed (ADR 0164), under `"drivers"`. Left out of the
+    /// JSON when there are none.
+    pub traffic: std::collections::BTreeMap<String, u64>,
     /// Each synth gameplay started, rendered offline from its start to the run's end and
     /// hashed (Phase 64): `"<handle> <path>"` to the hash. Left out of the JSON when there are
     /// none.
@@ -8202,6 +8242,9 @@ impl GameReport {
             soft_bodies: crate::soft_bodies::soft_body_hashes(world),
             crowds: crate::render_extras::crowd_hashes(world),
             crowd_sims: crate::crowds::crowd_sim_hashes(world),
+            traffic: (ackee_script_host::traffic_hash(world).into_iter())
+                .map(|hash| ("drivers".to_string(), hash))
+                .collect(),
             synths: crate::synths::synth_hashes(world),
             sequences: crate::sequences::report(world, &root),
             particles: particle_states(world),
@@ -8322,6 +8365,8 @@ impl GameReport {
         // And crowds (Phase 63b).
         let crowds = hashes("crowds", &self.crowds);
         let crowd_sims = hashes("crowd_sims", &self.crowd_sims);
+        // And traffic (ADR 0164).
+        let traffic = hashes("traffic", &self.traffic);
         // And synths (Phase 64).
         let synths = hashes("synths", &self.synths);
         // And particles (Phase 41): how many each named emitter has alive, and their hash.
@@ -8345,7 +8390,7 @@ impl GameReport {
                 .collect(),
         );
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -8370,6 +8415,7 @@ impl GameReport {
             soft_bodies,
             crowds,
             crowd_sims,
+            traffic,
             synths,
             sequences,
             particles

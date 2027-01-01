@@ -447,6 +447,53 @@ fn take_down(world: &mut World, built: Built) {
     }
 }
 
+/// A road's line `offset` metres to the right of its middle, on its surface, in the world.
+pub(crate) fn road_line(world: &World, road: Entity, offset: f32) -> Option<Vec<Vec3>> {
+    let built = (world.resource::<Roads>()?.built.iter()).find(|b| b.entity == road)?;
+    let Plan::Road { points, shape, .. } = &built.plan else {
+        return None;
+    };
+    let at = world_transform(world, road)?.translation;
+    // The surface there, between the section's points on either side.
+    let height = (shape.section.windows(2))
+        .find(|w| (w[0].offset..=w[1].offset).contains(&offset))
+        .map_or(0.0, |w| {
+            let wide = (w[1].offset - w[0].offset).max(1e-6);
+            w[0].height + (w[1].height - w[0].height) * (offset - w[0].offset) / wide
+        });
+    let line = road::line(points, offset, height);
+    Some(line.into_iter().map(|p| p + at).collect())
+}
+
+/// Where each road of a junction comes into it: its middle, its way in, and half its width.
+pub(crate) fn junction_mouths(world: &World, junction: Entity) -> Option<Vec<(Vec3, Vec3, f32)>> {
+    let built = (world.resource::<Roads>()?.built.iter()).find(|b| b.entity == junction)?;
+    let Plan::Junction { ends, .. } = &built.plan else {
+        return None;
+    };
+    let at = world_transform(world, junction)?.translation;
+    let half = |end: &RoadEnd| {
+        (end.edge.iter())
+            .map(|p| p.distance(end.middle))
+            .fold(0.0, f32::max)
+    };
+    Some(
+        (ends.iter())
+            .map(|end| (end.middle + at, end.heading, half(end)))
+            .collect(),
+    )
+}
+
+/// Where [`save_roads`] writes a road, or a junction (true): its place in the list.
+pub(crate) fn saved_place(world: &World, entity: Entity) -> Option<(bool, u32)> {
+    let built = &world.resource::<Roads>()?.built;
+    let junction = |b: &Built| matches!(b.plan, Plan::Junction { .. });
+    let at = built.iter().position(|b| b.entity == entity)?;
+    let kind = junction(&built[at]);
+    let before = built[..at].iter().filter(|b| junction(b) == kind).count();
+    Some((kind, before as u32))
+}
+
 /// The rule `world.roads`: frees the meshes and materials of roads whose entity has gone.
 pub fn update_roads(world: &mut World) {
     let Some(roads) = world.resource::<Roads>() else {

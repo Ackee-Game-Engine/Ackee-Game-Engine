@@ -1,0 +1,44 @@
+// The building sample (ABI 1.64), for samples/building_rust and samples/building_cpp.
+//
+// A floor to build on, and `Builder`, which does what a player's clicks would: it draws a course,
+// puts gates on it and parts about it, shares it with itself and builds it again from the package.
+(
+    environment: (exposure: 1.0, seed: 164),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-50.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.0, ambient: (0.05, 0.05, 0.06))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (18.0, 27.0, 30.0), look_at: Some((18.0, 0.0, 0.0))),
+            camera: Some((fov_degrees: 55.0, far: 200.0, clear_color: (0.5, 0.62, 0.75, 1.0))),
+        ),
+        (
+            name: Some("Floor"),
+            transform: (translation: (18.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (40.0, 0.5, 20.0)))),
+            children: [
+                (
+                    transform: (scale: (80.0, 1.0, 40.0)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.28, 0.36, 0.26, 1.0), roughness: 0.95)),
+                ),
+            ],
+        ),
+        (
+            name: Some("Runner"),
+            transform: (translation: (0.0, 0.5, 0.0)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.85, 0.2, 0.2, 1.0), roughness: 0.4)),
+            rigid_body: Some((kind: Kinematic)),
+            collider: Some((shape: Ball(radius: 0.5))),
+        ),
+        (
+            name: Some("Builder"),
+            components: [(type: "Builder")],
+        ),
+    ],
+)

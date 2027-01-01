@@ -22,7 +22,7 @@
 //! `physics.TriggerExit` and `physics.JointBroken` with a [`PhysicsEvent`],
 //! `physics.ContactForce` with a [`ContactForceEvent`], `net.ClientConnected`,
 //! `net.ClientDisconnected`, `net.ClientAway` and `net.ClientRejoined` with a [`NetEvent`],
-//! `water.Enter` and `water.Exit` with a [`WaterEvent`], and
+//! `water.Enter` and `water.Exit` with a [`WaterEvent`], `gate.Pass` with a [`GatePass`], and
 //! `replicated.<component>.<field>` for a replicated field with a `notify`.
 
 use std::marker::PhantomData;
@@ -94,6 +94,39 @@ payload! {
     WaterEvent as AckeeWaterEventData {
         /// The body of water.
         body: Entity,
+    }
+}
+
+payload! {
+    /// What `gate.Pass` carries, raised on the gate (ABI 1.64).
+    GatePass as AckeeGatePass {
+        /// What passed it.
+        entity: Entity,
+        /// When, in seconds of fixed steps since the game began, to a part of a step.
+        seconds: f64,
+        group: u32,
+        order: u32,
+        /// `ACKEE_GATE_*`; see the methods.
+        flags: u32,
+        /// The rounds it has made, this one included.
+        rounds: u32,
+    }
+}
+
+impl GatePass {
+    /// It was passed against its forward.
+    pub fn backwards(&self) -> bool {
+        self.flags & ACKEE_GATE_BACKWARDS != 0
+    }
+
+    /// It was the gate that came next.
+    pub fn in_order(&self) -> bool {
+        self.flags & ACKEE_GATE_IN_ORDER != 0
+    }
+
+    /// It ended a round.
+    pub fn round(&self) -> bool {
+        self.flags & ACKEE_GATE_ROUND != 0
     }
 }
 

@@ -32,6 +32,7 @@ pub mod characters;
 pub mod cine_cameras;
 pub mod cloth;
 pub mod connection_api;
+pub mod content;
 pub mod cook;
 pub mod data_layers;
 pub mod data_rules;

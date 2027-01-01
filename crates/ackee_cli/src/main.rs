@@ -21,6 +21,7 @@
 //!               [--sign identity [--entitlements file]]   (macOS)
 //! ackee package [project-dir] --server --target linux [--server-exe path]
 //!               [--server-module lib.so] [--out dir] [--build-id ID]
+//! ackee pack <folder | file.ackpak> [--out file.ackpak] [--rules file.ron] [--assets dir]
 //! ackee token new-key <file>
 //! ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -41,6 +42,7 @@
 mod about;
 mod assets;
 mod builder;
+mod content;
 mod doctor;
 mod face;
 mod icon;
@@ -242,6 +244,10 @@ USAGE:
         The server and a Rust or C++ module come built for x86_64-unknown-linux-gnu (on Linux
         or in WSL); a graph game packages from anywhere. Default output:
         <project>/dist/<name>_server_linux/
+    ackee pack <folder | file.ackpak> [--out file.ackpak] [--rules file.ron] [--assets dir]
+        Packs a folder with a content.ron as players' content, checked as a game checks it: by
+        what no package may do, and by the game's rules file. A package is only checked. With
+        --assets, the game's files it names have to be there.
     ackee token new-key <file>
     ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
         Connect tokens (Phase 69c): a backend's key a server takes with --token-key, and a token
@@ -383,6 +389,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "assets" => assets::cmd_assets(rest),
         "strings" => cmd_strings(rest),
         "package" => cmd_package(rest),
+        "pack" => content::cmd_pack(rest),
         "token" => cmd_token(rest),
         "parity" => cmd_parity(rest),
         "perf" => perf::cmd_perf(rest),

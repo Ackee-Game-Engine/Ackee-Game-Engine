@@ -1,0 +1,19 @@
+[package]
+name = "ackee_content"
+description = "Content players make (ADR 0165): packages with a manifest, the rules a game checks them against, and the source that serves one under its own folder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_scene.workspace = true
+ackee_vfs.workspace = true
+ron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

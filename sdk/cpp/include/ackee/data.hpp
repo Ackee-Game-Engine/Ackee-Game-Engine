@@ -201,6 +201,26 @@ struct Road {
 static_assert(sizeof(Road) == sizeof(AckeeRoadData));
 static_assert(offsetof(Road, grade) == offsetof(AckeeRoadData, grade));
 
+/// A gate (`AckeeGateData`, ABI 1.64), on entities of `gate_set` and a scene's `gate`. A system may
+/// write all but what it counts.
+struct Gate {
+    /// Half the size of its box about the entity's origin; its forward is the entity's, -Z.
+    Vec3 half_extents{};
+    /// The gates that belong together, and its place among them.
+    std::uint32_t group = 0;
+    std::uint32_t order = 0;
+    /// `ACKEE_GATE_ONE_WAY`.
+    std::uint32_t flags = 0;
+    /// The collision layers of the bodies it notes; all at 0.
+    std::uint32_t layers = 0;
+    /// How often it was passed, and the last to pass.
+    std::uint32_t passes = 0;
+    Entity last{};
+};
+static_assert(sizeof(Gate) == sizeof(AckeeGateData));
+static_assert(offsetof(Gate, passes) == offsetof(AckeeGateData, passes));
+static_assert(offsetof(Gate, last) == offsetof(AckeeGateData, last));
+
 /// A driver (`AckeeTrafficDriverData`, ABI 1.63), on entities of `traffic_driver_add`. A system may
 /// write where it goes, how it drives and where it is.
 struct TrafficDriver {
@@ -327,6 +347,7 @@ ACKEE_DETAIL_ENGINE_TERM(DirectionalLight, "engine.DirectionalLight")
 ACKEE_DETAIL_ENGINE_TERM(Camera, "engine.Camera")
 ACKEE_DETAIL_ENGINE_TERM(Road, "engine.Road")
 ACKEE_DETAIL_ENGINE_TERM(RoadJunction, "engine.RoadJunction")
+ACKEE_DETAIL_ENGINE_TERM(Gate, "engine.Gate")
 ACKEE_DETAIL_ENGINE_TERM(TrafficDriver, "engine.TrafficDriver")
 ACKEE_DETAIL_ENGINE_TERM(ScheduledRoute, "engine.ScheduledRoute")
 ACKEE_DETAIL_ENGINE_TERM(Tunnel, "engine.Tunnel")
@@ -850,6 +871,28 @@ struct WaterEvent {
 };
 static_assert(sizeof(WaterEvent) == sizeof(AckeeWaterEventData));
 static_assert(sizeof(NetEvent) == sizeof(AckeeNetEventData));
+/// What `gate.Pass` carries, raised on the gate (ABI 1.64).
+struct GatePass {
+    /// What passed it.
+    Entity entity;
+    /// When, in seconds of fixed steps since the game began, to a part of a step.
+    double seconds = 0.0;
+    std::uint32_t group = 0;
+    std::uint32_t order = 0;
+    /// `ACKEE_GATE_*`; see the methods.
+    std::uint32_t flags = 0;
+    /// The rounds it has made, this one included.
+    std::uint32_t rounds = 0;
+
+    /// It was passed against its forward.
+    [[nodiscard]] bool backwards() const { return (flags & ACKEE_GATE_BACKWARDS) != 0; }
+    /// It was the gate that came next.
+    [[nodiscard]] bool in_order() const { return (flags & ACKEE_GATE_IN_ORDER) != 0; }
+    /// It ended a round.
+    [[nodiscard]] bool round() const { return (flags & ACKEE_GATE_ROUND) != 0; }
+};
+static_assert(sizeof(GatePass) == sizeof(AckeeGatePass));
+static_assert(offsetof(GatePass, flags) == offsetof(AckeeGatePass, flags));
 
 /// One thing that fired a system.
 class SystemEvent {

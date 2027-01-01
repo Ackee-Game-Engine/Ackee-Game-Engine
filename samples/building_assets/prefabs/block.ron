@@ -1,0 +1,10 @@
+// A block that is put on the grid. Its origin is the middle of its underside.
+(
+    name: Some("Block"),
+    children: [
+        (transform: (translation: (0.0, 0.5, 0.0)), mesh: Some(Cube),
+         rigid_body: Some((kind: Fixed)),
+         collider: Some((shape: Cuboid(half_extents: (0.5, 0.5, 0.5)))),
+         material: Some((base_color: (0.25, 0.5, 0.75, 1.0), roughness: 0.6))),
+    ],
+)

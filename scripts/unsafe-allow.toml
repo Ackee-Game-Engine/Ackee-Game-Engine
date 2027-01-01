@@ -100,3 +100,8 @@ reason = "rules declared in data (ABI 1.59, ADR 0159, src/functions.rs): a rule 
 crate = "sdk/rust/ackee_macros"
 extra = 1
 reason = "rules declared in data (ABI 1.59, ADR 0159): the thunk `#[rule_function]` writes forwards the engine's contract to `invoke_rule`, as the one for a component's function does"
+
+[[allow]]
+crate = "crates/ackee_platform_services"
+extra = 8
+reason = "Workshop content (ABI 1.64, ADR 0165, src/steam.rs): the optional Workshop functions looked up in the Steam shim and called through their C signatures, as its other functions are, each with its safety comment"

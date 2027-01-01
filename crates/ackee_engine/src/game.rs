@@ -293,6 +293,9 @@ pub mod labels {
     pub const TERRAIN_TUNNELS: &str = "terrain.tunnels";
     /// Update: frees what roads and junctions whose entity has gone were made of.
     pub const WORLD_ROADS: &str = "world.roads";
+    /// Fixed update, after [`PHYSICS`]: gates note what passed them, and raise `gate.Pass` (ABI
+    /// 1.64).
+    pub const GATES: &str = "gates";
     /// Fixed update, before the physics step: drivers go on along their lanes.
     pub const TRAFFIC: &str = "traffic";
     /// Update: gives the GPU, physics and foliage the terrain tiles gameplay changed.
@@ -877,6 +880,17 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::water::mark_in_water)
                 .label(WATER_CONTACT)
                 .after(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Gates (ABI 1.64). A client hears of them from its server.
+            system(|world: &mut World| {
+                if world.resource::<crate::netplay::ClientSession>().is_none() {
+                    ackee_script_host::update_gates(world);
+                }
+            })
+            .label(GATES)
+            .after(PHYSICS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -4117,6 +4131,23 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     // A vehicle on its chassis (Phase 46a): the physics solves it from its next step.
     if let Some(vehicle) = &desc.vehicle {
         let _ = world.insert(entity, ackee_physics::Vehicle::new(vehicle.clone()));
+    }
+    // What passes it is noted, and how far it has come itself (ADR 0165).
+    // The game's own word on either, given while its prefab was on the way, stands.
+    if let Some(gate) = &desc.gate
+        && (world.get::<ackee_script_host::GateData>(entity)).is_none()
+        && !ackee_script_host::load_gate(world, entity, gate)
+    {
+        ackee_core::log::error!(size = ?gate.half_extents, "a gate has no size");
+    }
+    if let Some(progress) = &desc.gate_progress {
+        ackee_script_host::load_gate_progress(world, entity, progress);
+    }
+    if let Some(points) = &desc.snap_points
+        && (world.get::<ackee_script_host::SnapPoints>(entity)).is_none()
+        && !ackee_script_host::set_snap_points(world, entity, points)
+    {
+        ackee_core::log::error!("an entity has snap points that are none, or over 64");
     }
     // A driver on the scene's lanes (ADR 0164).
     if let Some(driver) = &desc.traffic
@@ -7834,68 +7865,82 @@ pub(crate) fn saves_world_edits(world: &World) -> bool {
     (world.resource::<SaveSettings>()).is_some_and(|settings| settings.world_edits)
 }
 
+/// One of the scene's entities as it is now, without its children. `host` is passed since it is not
+/// in the world while a module's callback runs.
+pub(crate) fn capture_entity(
+    world: &World,
+    host: Option<&ScriptHost>,
+    entity: Entity,
+) -> Option<EntityDesc> {
+    let scene = world.get::<SceneEntity>(entity)?;
+    let transform = world.get::<Transform>(entity)?;
+    let physics = world.resource::<Physics>();
+    let mut desc = scene.source.clone();
+    desc.id = world.get::<SceneId>(entity).map(|id| id.0);
+    desc.transform = TransformDesc::from_transform(transform);
+    if let (Some(body), Some(physics)) = (&mut desc.rigid_body, physics)
+        && let Some(velocity) = physics.linear_velocity(entity)
+    {
+        body.linear_velocity = velocity.to_array();
+    }
+    crate::gameplay::capture(world, entity, &mut desc);
+    crate::destruction::capture(world, entity, &mut desc);
+    desc.gate = ackee_script_host::save_gate(world, entity);
+    desc.gate_progress = ackee_script_host::save_gate_progress(world, entity);
+    desc.snap_points =
+        (world.get::<ackee_script_host::SnapPoints>(entity)).map(|points| points.0.clone());
+    // In the traffic or out of it, as the game left it (ADR 0164).
+    desc.traffic = ackee_script_host::save_driver(world, entity);
+    if let Some(host) = host {
+        for component in &mut desc.components {
+            let Ok(name) = host.resolve_type(&component.type_name) else {
+                continue;
+            };
+            let fields = host.fields(&name);
+            for (property, value) in host.properties(world, entity, &name) {
+                let Some(field) = fields.iter().find(|f| f.name == property) else {
+                    continue;
+                };
+                if field
+                    .meta
+                    .flags
+                    .contains(ackee_reflect::FieldFlags::TRANSIENT)
+                {
+                    continue;
+                }
+                let literal = PropertyLiteral::from_value_resolving(&value, &field.ty, &|bits| {
+                    let target = Entity::from_bits(bits);
+                    world
+                        .is_alive(target)
+                        .then(|| world.get::<SceneId>(target).map(|id| id.0))
+                        .flatten()
+                });
+                match literal {
+                    Some(literal) => {
+                        component.properties.insert(property, literal);
+                    }
+                    // A reference to an entity that is gone, say: not the stale
+                    // value the entity was spawned with.
+                    None => {
+                        component.properties.remove(&property);
+                    }
+                }
+            }
+        }
+        // Data components (Phase 26) come and go with systems and commands: a save
+        // has the ones the entity has now.
+        crate::data_systems::capture_data_components(world, host, entity, &mut desc);
+    }
+    Some(desc)
+}
+
 /// Snapshots scene entities (transforms, velocities, script properties) and globals.
 pub fn capture_scene(world: &World) -> SceneFile {
     let host = world.resource::<ScriptHost>();
-    let physics = world.resource::<Physics>();
     let mut entities: Vec<(Entity, EntityDesc)> = world
         .query_ref::<(Entity, &SceneEntity, &Transform)>()
-        .map(|(entity, scene, transform)| {
-            let mut desc = scene.source.clone();
-            desc.id = world.get::<SceneId>(entity).map(|id| id.0);
-            desc.transform = TransformDesc::from_transform(transform);
-            if let (Some(body), Some(physics)) = (&mut desc.rigid_body, physics)
-                && let Some(velocity) = physics.linear_velocity(entity)
-            {
-                body.linear_velocity = velocity.to_array();
-            }
-            crate::gameplay::capture(world, entity, &mut desc);
-            crate::destruction::capture(world, entity, &mut desc);
-            // In the traffic or out of it, as the game left it (ADR 0164).
-            desc.traffic = ackee_script_host::save_driver(world, entity);
-            if let Some(host) = host {
-                for component in &mut desc.components {
-                    let Ok(name) = host.resolve_type(&component.type_name) else {
-                        continue;
-                    };
-                    let fields = host.fields(&name);
-                    for (property, value) in host.properties(world, entity, &name) {
-                        let Some(field) = fields.iter().find(|f| f.name == property) else {
-                            continue;
-                        };
-                        if field
-                            .meta
-                            .flags
-                            .contains(ackee_reflect::FieldFlags::TRANSIENT)
-                        {
-                            continue;
-                        }
-                        let literal =
-                            PropertyLiteral::from_value_resolving(&value, &field.ty, &|bits| {
-                                let target = Entity::from_bits(bits);
-                                world
-                                    .is_alive(target)
-                                    .then(|| world.get::<SceneId>(target).map(|id| id.0))
-                                    .flatten()
-                            });
-                        match literal {
-                            Some(literal) => {
-                                component.properties.insert(property, literal);
-                            }
-                            // A reference to an entity that is gone, say: not the stale
-                            // value the entity was spawned with.
-                            None => {
-                                component.properties.remove(&property);
-                            }
-                        }
-                    }
-                }
-                // Data components (Phase 26) come and go with systems and commands: a save
-                // has the ones the entity has now.
-                crate::data_systems::capture_data_components(world, host, entity, &mut desc);
-            }
-            (entity, desc)
-        })
+        .map(|(entity, ..)| entity)
+        .filter_map(|entity| Some((entity, capture_entity(world, host, entity)?)))
         .collect();
     entities.sort_by_key(|(entity, _)| entity.index());
 

@@ -1,0 +1,9 @@
+[project]
+name = "building_cpp"
+language = "cpp"
+
+[game]
+scene = "../building_assets/level.ron"
+
+[window]
+title = "Ackee Building (C++)"

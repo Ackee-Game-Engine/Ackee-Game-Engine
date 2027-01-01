@@ -87,6 +87,15 @@ pub use api_roads::{
     RoadData, RoadJunctionData, Roads, clear_roads, load_junction, load_road, save_roads,
     update_roads,
 };
+mod api_building;
+pub use api_building::{SnapPoints, set_snap_points};
+mod api_content;
+pub use api_content::WorldContent;
+mod api_gates;
+pub use api_gates::{
+    GATE_PASS, GateData, WorldGates, clear_gates, load_gate, load_gate_progress, save_gate,
+    save_gate_progress, shift_gates, update_gates,
+};
 mod api_traffic;
 pub use api_traffic::{
     ScheduledRouteData, TrafficCar, TrafficDriverData, WorldTraffic, clear_lanes, load_driver,
@@ -1048,6 +1057,16 @@ pub trait AssetApi: Send + Sync + std::fmt::Debug {
     /// of, one more each time it is found changed since it was last asked of; 0 when it is not
     /// there.
     fn generation(&self, world: &mut World, path: &str) -> u64;
+    /// The scene's entities and what hangs from them, as a package of a player's content has them
+    /// (ABI 1.64): `None` where one of them is not there. Those made from a prefab name it.
+    fn capture(
+        &self,
+        _world: &World,
+        _host: &ScriptHost,
+        _entities: &[Entity],
+    ) -> Option<Vec<ackee_scene::format::EntityDesc>> {
+        None
+    }
 }
 
 /// What the engine answers ABI 1.51's `locale_set` with (Phase 70f): switching the running

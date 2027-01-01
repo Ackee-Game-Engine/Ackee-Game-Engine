@@ -326,6 +326,10 @@ A scene file holds lanes under `lanes` and a driver under its entity's `traffic`
 
 `samples/traffic_rust` and `samples/traffic_cpp` lay lanes on four roads and their crossing, with cars that wander, one that is sent from place to place, a bus with a timetable and a light.
 
+## Building and sharing
+
+ABI 1.64. Placing things on grids and snap points, gates that count rounds, and packages players save, check and share have a page of their own: [Building and sharing](player-content.md).
+
 ## Game state
 
 | Rust | C++ | |

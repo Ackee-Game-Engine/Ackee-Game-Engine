@@ -1,0 +1,18 @@
+[package]
+name = "building_rust"
+description = "ABI 1.64's sample: a course drawn, gated and built on by what a player's clicks would call, then saved, checked and built again from the package."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

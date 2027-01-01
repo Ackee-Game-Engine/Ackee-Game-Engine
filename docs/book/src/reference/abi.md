@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.63**). A module records the version it was built
+The API version is `major.minor` (currently **1.64**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -47,8 +47,8 @@ asserts at compile time that 1.22's entries begin where 1.21's table ended
 ended (`ACKEE_API_1_54_SIZE`), 1.56's where 1.55's ended (`ACKEE_API_1_55_SIZE`), 1.57's where
 1.56's ended (`ACKEE_API_1_56_SIZE`), 1.58's where 1.57's ended (`ACKEE_API_1_57_SIZE`), 1.59's where
 1.58's ended (`ACKEE_API_1_58_SIZE`), 1.60's where 1.59's ended (`ACKEE_API_1_59_SIZE`), 1.61's
-where 1.60's ended (`ACKEE_API_1_60_SIZE`), 1.62's where 1.61's ended (`ACKEE_API_1_61_SIZE`), and 1.63's
-where 1.62's ended (`ACKEE_API_1_62_SIZE`).
+where 1.60's ended (`ACKEE_API_1_60_SIZE`), 1.62's where 1.61's ended (`ACKEE_API_1_61_SIZE`), 1.63's
+where 1.62's ended (`ACKEE_API_1_62_SIZE`), and 1.64's where 1.63's ended (`ACKEE_API_1_63_SIZE`).
 
 Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
 that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
@@ -139,6 +139,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.61 | Water poured, raised and drained (`ACKEE_WATER_BODIES_MINOR`, [ADR 0161](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0161-the-illusion-of-water.md)), nine calls after `terrain_set_xray`, at `ACKEE_API_1_60_SIZE` (4,952 bytes). `water_fill` answers an entity, zeroed when there is nothing to fill; `water_set_level`, `water_level_of`, `water_set_look`, `water_add_inflow`, `water_clear_inflows` and `water_remove` take one, a scene's water too, and answer false for an entity that is no water. `water_body_at` finds the body over a point. `water_keep_out` keeps oceans off a path. The query terms are `"WaterBody"`, an `AckeeWaterBodyData` (32 bytes), and `"InWater"`, an `AckeeInWaterData` (16 bytes, read only); `water.Enter` and `water.Exit` carry an `AckeeWaterEventData`. The calls are not for graphs. See [Gameplay API](../gameplay-api.md#filling-and-draining-water). |
 | 1.62 | Building on a large world (`ACKEE_WORLD_EDITING_MINOR`, [ADR 0162](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0162-large-editable-worlds.md)), ten calls after `water_keep_out`, at `ACKEE_API_1_61_SIZE` (5,024 bytes). `road_build` takes an `AckeeRoadDesc`, an `AckeeRoadPoint` array and an `AckeeRoadSectionPoint` array, and `road_junction_build` the roads; both answer an entity, zeroed when there is none. `terrain_import_heightmap` takes an `AckeeHeightmapDesc`. `terrain_buildable` and `terrain_level_area` take an `AckeeGroundArea`, and the first fills an `AckeeGroundReport`, whose `ACKEE_GROUND_*` flags say what stands against building. `overlay_set` copies its values and colours; `overlay_show` with an empty name shows none. `world_set_bounds` with a greatest corner not past the least lifts the bounds. The query terms are `"Road"`, an `AckeeRoadData`, and `"RoadJunction"`, an `AckeeRoadJunctionData`, both read only. The calls are not for graphs. See [Gameplay API](../gameplay-api.md#roads-and-junctions). |
 | 1.63 | Lanes and traffic (`ACKEE_TRAFFIC_MINOR`, [ADR 0164](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0164-lanes-and-traffic.md)), seventeen calls after `world_bounds`, at `ACKEE_API_1_62_SIZE` (5,104 bytes). A lane is named by a `uint32_t` that is not used again, 0 for none, and a place on one by an `AckeeLanePlace`. `lane_add` takes an `AckeeLaneDesc`, and `lanes_from_road` an `AckeeRoadLanes`; `lanes_from_road` and `route_find` answer how many lanes there are and fill as many as there is room for. `lane_state` fills an `AckeeLaneState`. `traffic_driver_add` takes an `AckeeTrafficDriverDesc`; `traffic_driver_go` with lane 0 sends it nowhere in particular. `timetable_add` takes an array of `AckeeTrafficStop` and answers a number from 1. The query terms are `"TrafficDriver"`, an `AckeeTrafficDriverData`, and `"ScheduledRoute"`, an `AckeeScheduledRouteData`, both of which systems may write. The calls are not for graphs. See [Gameplay API](../gameplay-api.md#lanes-and-traffic). |
+| 1.64 | Building tools and players' content (`ACKEE_BUILDING_MINOR`, [ADR 0165](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0165-building-tools-and-players-content.md)), twenty-two calls after `traffic_set_physics`, at `ACKEE_API_1_63_SIZE` (5,240 bytes). `place_cast` takes an `AckeePlaceRules` and fills an `AckeePlacement`. `curve_sample`, `surface_brush`, `gate_standings` and `workshop_items` answer how many there are and fill as many as there is room for. `gate_set` takes an `AckeeGateDesc`; the query term is `"Gate"`, an `AckeeGateData`, and the event `gate.Pass` carries an `AckeeGatePass`. `content_save` takes its title, kind, version, author and description as an array of `AckeeStr` in the order of `ACKEE_CONTENT_*`. `content_validate` answers how many problems there are, a line each, or -1 with why it could not say. `content_name` and `content_text` answer the whole length, as other text calls do |
 
 ### Engine events are polled, not delivered
 

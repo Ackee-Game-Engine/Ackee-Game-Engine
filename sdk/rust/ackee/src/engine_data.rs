@@ -128,6 +128,25 @@ engine_data! {
 }
 
 engine_data! {
+    /// A gate (`AckeeGateData`, ABI 1.64), on entities of [`Context::gate_set`] and a scene's
+    /// `gate`. A system may write all but what it counts.
+    Gate = "engine.Gate" as AckeeGateData {
+        /// Half the size of its box about the entity's origin; its forward is the entity's, -Z.
+        half_extents: Vec3,
+        /// The gates that belong together, and its place among them.
+        group: u32,
+        order: u32,
+        /// `ACKEE_GATE_ONE_WAY`.
+        flags: u32,
+        /// The collision layers of the bodies it notes; all at 0.
+        layers: u32,
+        /// How often it was passed, and the last to pass.
+        passes: u32,
+        last: Entity,
+    }
+}
+
+engine_data! {
     /// A driver (`AckeeTrafficDriverData`, ABI 1.63), on entities of
     /// [`Context::traffic_driver_add`]. A system may write where it goes, how it drives and where
     /// it is.

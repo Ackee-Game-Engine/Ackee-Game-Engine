@@ -117,6 +117,7 @@ pub(crate) fn clear(world: &mut World) {
     world.remove_resource::<WorldBounds>();
     world.remove_resource::<ackee_script_host::Overlays>();
     ackee_script_host::clear_lanes(world);
+    ackee_script_host::clear_gates(world);
     ackee_script_host::clear_roads(world);
     ackee_script_host::clear_tunnels(world);
     ackee_script_host::clear_poured_water(world);

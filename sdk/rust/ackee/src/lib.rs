@@ -63,10 +63,12 @@ mod action;
 mod agents;
 mod animators;
 mod audio;
+mod building;
 mod characters;
 mod cinematics;
 mod clock;
 mod connection;
+mod content;
 mod context;
 mod crowd_agents;
 mod data;
@@ -145,12 +147,14 @@ pub use action::{MontageId, MontageState, SequenceHandle};
 pub use agents::{QueryItem, Sense};
 pub use animators::MatchState;
 pub use audio::{Bus, Reverb};
+pub use building::{GateProfile, GateProgress, PlaceRules, Placement, SnapPoint, volume_between};
 pub use characters::{
     AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,
 };
 pub use cinematics::CineControl;
 pub use clock::{Clock, DateTime};
 pub use connection::{ConnectionEvent, TalkMode};
+pub use content::{ContentInfo, Publishing, Visibility, WorkshopItem};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use crowd_agents::CrowdAgent;
 pub use data::{
@@ -162,7 +166,7 @@ pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use engine_data::{
-    Camera, ComponentField, ComponentSchema, DirectionalLight, InWater, PointLight, Road,
+    Camera, ComponentField, ComponentSchema, DirectionalLight, Gate, InWater, PointLight, Road,
     RoadJunction, ScheduledRoute, SpotLight, TrafficDriver, Tunnel, Velocity, WaterBody,
 };
 pub use far_field::GridCell;
@@ -216,7 +220,7 @@ pub use traffic::{
 };
 pub use transform::Transform;
 pub use triggers::{
-    ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent, WaterEvent,
+    ContactForceEvent, EventData, Events, GatePass, NetEvent, PhysicsEvent, SystemEvent, WaterEvent,
 };
 pub use two_d::{Move2d, Skeleton2dEvent, Skeleton2dEventKind};
 pub use ui::AccessRole;
@@ -253,15 +257,18 @@ pub mod prelude {
         Query, Res, ResMut, Resource, SystemCtx, With, Without, rule_function, system,
     };
     pub use crate::{
-        Camera, DirectionalLight, InWater, PointLight, Road, RoadJunction, ScheduledRoute,
+        Camera, DirectionalLight, Gate, InWater, PointLight, Road, RoadJunction, ScheduledRoute,
         SpotLight, TrafficDriver, Tunnel, Velocity, WaterBody,
     };
     pub use crate::{
-        ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent, WaterEvent,
+        ContactForceEvent, EventData, Events, GatePass, NetEvent, PhysicsEvent, SystemEvent,
+        WaterEvent,
     };
+    pub use crate::{ContentInfo, Publishing, Visibility};
     pub use crate::{
         DriverProfile, LaneId, LanePlace, LaneProfile, LaneState, RoadLanes, Route, Timetable,
     };
+    pub use crate::{GateProfile, GateProgress, PlaceRules, Placement, SnapPoint, volume_between};
     pub use crate::{
         GroundArea, GroundReport, HeightmapPlacement, OverlayGrid, RoadPoint, RoadProfile,
     };

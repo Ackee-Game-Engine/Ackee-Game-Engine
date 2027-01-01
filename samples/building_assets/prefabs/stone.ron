@@ -1,0 +1,7 @@
+// A stone, strewn under a brush.
+(
+    name: Some("Stone"),
+    transform: (scale: (0.35, 0.22, 0.3)),
+    mesh: Some(Sphere),
+    material: Some((base_color: (0.5, 0.5, 0.48, 1.0), roughness: 0.95)),
+)

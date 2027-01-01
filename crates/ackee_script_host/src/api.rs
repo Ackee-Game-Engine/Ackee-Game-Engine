@@ -269,6 +269,12 @@ impl HostState {
         self.active_entities.last().copied()
     }
 
+    /// Whether one of the entity's callbacks is running: its component is the module's to use
+    /// until it returns, and nobody else's to read.
+    pub(crate) fn is_running(&self, entity: Entity) -> bool {
+        self.active_entities.contains(&entity)
+    }
+
     pub(crate) fn take_refusals(&mut self) -> Vec<String> {
         std::mem::take(&mut self.refused)
     }

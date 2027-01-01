@@ -26,7 +26,8 @@ use serde_json::{Value, json};
 
 use crate::{
     AuthState, AuthTickets, DatagramRelay, LeaderboardEntry, Lobby, LobbyListing, LobbyQuery,
-    OverlayPage, PlatformServices, ScoreRange,
+    OverlayPage, PlatformServices, ScoreRange, WorkshopItem, WorkshopState, WorkshopStatus,
+    WorkshopUpload,
 };
 
 /// One call and the store's answer.
@@ -303,6 +304,30 @@ fn record(log: &Log, call: &str, args: Vec<Value>, answer: Value) {
     });
 }
 
+const STATES: [(WorkshopState, &str); 5] = [
+    (WorkshopState::Idle, "idle"),
+    (WorkshopState::Working, "working"),
+    (WorkshopState::Done, "done"),
+    (WorkshopState::Failed, "failed"),
+    (WorkshopState::NeedsAgreement, "needs agreement"),
+];
+
+fn state_name(state: WorkshopState) -> &'static str {
+    (STATES.iter().find(|(s, _)| *s == state)).map_or("idle", |(_, name)| name)
+}
+
+/// An upload without its folder, which says where a player's files are.
+fn upload_args(upload: &WorkshopUpload) -> Vec<Value> {
+    vec![
+        json!(upload.item),
+        json!(upload.title),
+        json!(upload.description),
+        json!(upload.tags),
+        json!(upload.visibility),
+        json!(upload.note),
+    ]
+}
+
 /// A backend that writes down every call to another and its answer: see the module's
 /// documentation.
 pub struct CapturingServices {
@@ -480,6 +505,41 @@ impl PlatformServices for CapturingServices {
     fn take_dlc_installed(&mut self) -> Option<u32> {
         let answer = self.inner.take_dlc_installed();
         self.note("take_dlc_installed", vec![], opt(answer, |v| json!(v)));
+        answer
+    }
+    fn workshop_publish(&mut self, upload: &WorkshopUpload) -> bool {
+        let answer = self.inner.workshop_publish(upload);
+        self.note("workshop_publish", upload_args(upload), json!(answer));
+        answer
+    }
+    fn workshop_status(&self) -> Option<WorkshopStatus> {
+        let answer = self.inner.workshop_status();
+        let said = opt(answer, |s| {
+            json!([state_name(s.state), s.item, s.bytes_sent, s.bytes])
+        });
+        self.note("workshop_status", vec![], said);
+        answer
+    }
+    fn workshop_subscribe(&mut self, item: u64, on: bool) -> bool {
+        let answer = self.inner.workshop_subscribe(item, on);
+        self.note(
+            "workshop_subscribe",
+            vec![json!(item), json!(on)],
+            json!(answer),
+        );
+        answer
+    }
+    fn workshop_items(&self) -> Vec<WorkshopItem> {
+        let answer = self.inner.workshop_items();
+        let said: Vec<Value> = (answer.iter())
+            .map(|i| json!([i.item, i.installed, i.fetching]))
+            .collect();
+        self.note("workshop_items", vec![], json!(said));
+        answer
+    }
+    fn open_workshop(&mut self, item: u64) -> bool {
+        let answer = self.inner.open_workshop(item);
+        self.note("open_workshop", vec![json!(item)], json!(answer));
         answer
     }
     fn create_lobby(&mut self, max_members: u32, public: bool) -> Option<u64> {
@@ -861,6 +921,37 @@ impl PlatformServices for ReplayServices {
         self.ask("take_dlc_installed", vec![])
             .as_u64()
             .and_then(|id| u32::try_from(id).ok())
+    }
+    fn workshop_publish(&mut self, upload: &WorkshopUpload) -> bool {
+        self.ask("workshop_publish", upload_args(upload)) == json!(true)
+    }
+    fn workshop_status(&self) -> Option<WorkshopStatus> {
+        let said = self.ask("workshop_status", vec![]);
+        Some(WorkshopStatus {
+            state: (STATES.iter()).find(|(_, name)| said[0] == json!(name))?.0,
+            item: said[1].as_u64()?,
+            bytes_sent: said[2].as_u64()?,
+            bytes: said[3].as_u64()?,
+        })
+    }
+    fn workshop_subscribe(&mut self, item: u64, on: bool) -> bool {
+        self.ask("workshop_subscribe", vec![json!(item), json!(on)]) == json!(true)
+    }
+    fn workshop_items(&self) -> Vec<WorkshopItem> {
+        let said = self.ask("workshop_items", vec![]);
+        (said.as_array().into_iter().flatten())
+            .filter_map(|i| {
+                Some(WorkshopItem {
+                    item: i[0].as_u64()?,
+                    installed: i[1].as_bool()?,
+                    fetching: i[2].as_bool()?,
+                    folder: None,
+                })
+            })
+            .collect()
+    }
+    fn open_workshop(&mut self, item: u64) -> bool {
+        self.ask("open_workshop", vec![json!(item)]) == json!(true)
     }
     fn create_lobby(&mut self, max_members: u32, public: bool) -> Option<u64> {
         self.ask("create_lobby", vec![json!(max_members), json!(public)])

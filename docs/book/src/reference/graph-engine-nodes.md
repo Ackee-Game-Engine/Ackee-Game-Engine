@@ -1294,3 +1294,25 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `timetable_add` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
 | `traffic_driver_keep` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
 | `traffic_set_physics` | lanes are laid from arrays of points and drivers from a versioned settings struct, by code that builds a world; nodes for sending a driver and closing a lane are a follow-up |
+| `place_cast` | building tools take versioned settings structs and arrays of points, and are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a graph as any event does; nodes for the rest are a follow-up |
+| `snap_points_set` | building tools take versioned settings structs and arrays of points, and are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a graph as any event does; nodes for the rest are a follow-up |
+| `curve_sample` | building tools take versioned settings structs and arrays of points, and are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a graph as any event does; nodes for the rest are a follow-up |
+| `surface_brush` | building tools take versioned settings structs and arrays of points, and are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a graph as any event does; nodes for the rest are a follow-up |
+| `gate_set` | building tools take versioned settings structs and arrays of points, and are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a graph as any event does; nodes for the rest are a follow-up |
+| `gate_remove` | building tools take versioned settings structs and arrays of points, and are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a graph as any event does; nodes for the rest are a follow-up |
+| `gate_progress` | building tools take versioned settings structs and arrays of points, and are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a graph as any event does; nodes for the rest are a follow-up |
+| `gate_standings` | building tools take versioned settings structs and arrays of points, and are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a graph as any event does; nodes for the rest are a follow-up |
+| `gate_reset` | building tools take versioned settings structs and arrays of points, and are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a graph as any event does; nodes for the rest are a follow-up |
+| `content_save` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `content_validate` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `content_use` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `content_release` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `content_delete` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `content_count` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `content_name` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `content_text` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `workshop_publish` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `workshop_status` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `workshop_subscribe` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `workshop_items` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |
+| `workshop_open` | saving, checking and sharing content is a menu's code over lists and text; nodes are a follow-up |

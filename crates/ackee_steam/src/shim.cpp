@@ -31,6 +31,7 @@
 #include <steam/isteamdualsense.h>
 #include <steam/isteaminput.h>
 #include <steam/isteamnetworkingmessages.h>
+#include <steam/isteamugc.h>
 
 namespace {
 
@@ -250,6 +251,62 @@ public:
         if (auth_results.count(user) != 0) {
             auth_results[user] = int32_t(pParam->m_eAuthSessionResponse);
         }
+    }
+
+    // The Workshop (ADR 0165): one publishing at a time. A new item is made first and then filled.
+    struct Publishing {
+        int32_t state = 0;
+        PublishedFileId_t item = 0;
+        bool agreement = false;
+        UGCUpdateHandle_t update = k_UGCUpdateHandleInvalid;
+        std::string folder, title, description, tag, note;
+        int32_t visibility = 0;
+    };
+    Publishing publishing;
+    CCallResult<Callbacks, CreateItemResult_t> item_created;
+    CCallResult<Callbacks, SubmitItemUpdateResult_t> item_submitted;
+    void on_item_created(CreateItemResult_t* made, bool failure) {
+        if (failure || made->m_eResult != k_EResultOK) {
+            publishing.state = 3;
+            return;
+        }
+        publishing.item = made->m_nPublishedFileId;
+        publishing.agreement = made->m_bUserNeedsToAcceptWorkshopLegalAgreement;
+        submit_item();
+    }
+    void submit_item() {
+        ISteamUGC* ugc = SteamUGC();
+        const UGCUpdateHandle_t update = ugc->StartItemUpdate(SteamUtils()->GetAppID(), publishing.item);
+        publishing.update = update;
+        bool set = ugc->SetItemTitle(update, publishing.title.c_str()) &&
+                   ugc->SetItemDescription(update, publishing.description.c_str()) &&
+                   ugc->SetItemContent(update, publishing.folder.c_str());
+        const ERemoteStoragePublishedFileVisibility seen =
+            publishing.visibility == 0   ? k_ERemoteStoragePublishedFileVisibilityPublic
+            : publishing.visibility == 1 ? k_ERemoteStoragePublishedFileVisibilityFriendsOnly
+                                         : k_ERemoteStoragePublishedFileVisibilityPrivate;
+        set = set && ugc->SetItemVisibility(update, seen);
+        if (!publishing.tag.empty()) {
+            const char* tags[] = {publishing.tag.c_str()};
+            SteamParamStringArray_t list;
+            list.m_ppStrings = tags;
+            list.m_nNumStrings = 1;
+            set = set && ugc->SetItemTags(update, &list);
+        }
+        if (!set) {
+            publishing.state = 3;
+            return;
+        }
+        item_submitted.Set(ugc->SubmitItemUpdate(update, publishing.note.c_str()), this, &Callbacks::on_item_submitted);
+    }
+    void on_item_submitted(SubmitItemUpdateResult_t* done, bool failure) {
+        publishing.update = k_UGCUpdateHandleInvalid;
+        if (failure || done->m_eResult != k_EResultOK) {
+            publishing.state = 3;
+            return;
+        }
+        const bool agreement = publishing.agreement || done->m_bUserNeedsToAcceptWorkshopLegalAgreement;
+        publishing.state = agreement ? 4 : 2;
     }
 
 private:
@@ -1083,6 +1140,97 @@ int32_t ackee_steam_impl_input_haptic(uint64_t controller, int32_t right, float 
                                            right != 0 ? k_EControllerHapticLocation_Right
                                                       : k_EControllerHapticLocation_Left,
                                            intensity, 0, 0, 0);
+    return 1;
+}
+
+// ----- The Workshop (ADR 0165) ------------------------------------------------------------------
+
+int32_t ackee_steam_impl_workshop_publish(uint64_t item, const char* folder, const char* title, const char* description,
+                                          const char* tag, int32_t visibility, const char* note) {
+    if (g_callbacks == nullptr || SteamUGC() == nullptr || g_callbacks->publishing.state == 1) {
+        return 0;
+    }
+    Callbacks::Publishing next;
+    next.state = 1;
+    next.item = PublishedFileId_t(item);
+    next.folder = folder;
+    next.title = title;
+    next.description = description;
+    next.tag = tag;
+    next.note = note;
+    next.visibility = visibility;
+    g_callbacks->publishing = next;
+    if (item != 0) {
+        g_callbacks->submit_item();
+    } else {
+        g_callbacks->item_created.Set(
+            SteamUGC()->CreateItem(SteamUtils()->GetAppID(), k_EWorkshopFileTypeCommunity), g_callbacks,
+            &Callbacks::on_item_created);
+    }
+    return g_callbacks->publishing.state == 1 ? 1 : 0;
+}
+
+int32_t ackee_steam_impl_workshop_status(uint64_t* item, uint64_t* sent, uint64_t* total) {
+    if (g_callbacks == nullptr) {
+        return 0;
+    }
+    const Callbacks::Publishing& publishing = g_callbacks->publishing;
+    uint64 done = 0, all = 0;
+    if (publishing.update != k_UGCUpdateHandleInvalid) {
+        SteamUGC()->GetItemUpdateProgress(publishing.update, &done, &all);
+    }
+    *item = publishing.item;
+    *sent = done;
+    *total = all;
+    return publishing.state;
+}
+
+int32_t ackee_steam_impl_workshop_subscribe(uint64_t item, int32_t on) {
+    if (SteamUGC() == nullptr) {
+        return 0;
+    }
+    const SteamAPICall_t call = on != 0 ? SteamUGC()->SubscribeItem(PublishedFileId_t(item))
+                                        : SteamUGC()->UnsubscribeItem(PublishedFileId_t(item));
+    return call != k_uAPICallInvalid ? 1 : 0;
+}
+
+uint32_t ackee_steam_impl_workshop_items(uint64_t* out, uint32_t capacity) {
+    if (SteamUGC() == nullptr) {
+        return 0;
+    }
+    std::vector<PublishedFileId_t> items(SteamUGC()->GetNumSubscribedItems());
+    items.resize(SteamUGC()->GetSubscribedItems(items.data(), uint32(items.size())));
+    for (size_t i = 0; i < items.size() && i < capacity; ++i) {
+        out[i] = items[i];
+    }
+    return uint32_t(items.size());
+}
+
+uint32_t ackee_steam_impl_workshop_item_state(uint64_t item) {
+    const uint32 state = SteamUGC() != nullptr ? SteamUGC()->GetItemState(PublishedFileId_t(item)) : 0;
+    const uint32 fetching = k_EItemStateNeedsUpdate | k_EItemStateDownloading | k_EItemStateDownloadPending;
+    return ((state & k_EItemStateInstalled) != 0 ? 1u : 0u) | ((state & fetching) != 0 ? 2u : 0u);
+}
+
+size_t ackee_steam_impl_workshop_item_folder(uint64_t item, char* out, size_t len) {
+    char folder[4096] = {};
+    uint64 size = 0;
+    uint32 changed = 0;
+    if (SteamUGC() == nullptr ||
+        !SteamUGC()->GetItemInstallInfo(PublishedFileId_t(item), &size, folder, sizeof(folder), &changed)) {
+        return copy_out("", out, len);
+    }
+    return copy_out(folder, out, len);
+}
+
+int32_t ackee_steam_impl_workshop_open(uint64_t item) {
+    if (!SteamUtils()->IsOverlayEnabled()) {
+        return 0;
+    }
+    const std::string page =
+        item != 0 ? "https://steamcommunity.com/sharedfiles/filedetails/?id=" + std::to_string(item)
+                  : "https://steamcommunity.com/app/" + std::to_string(SteamUtils()->GetAppID()) + "/workshop/";
+    SteamFriends()->ActivateGameOverlayToWebPage(page.c_str());
     return 1;
 }
 

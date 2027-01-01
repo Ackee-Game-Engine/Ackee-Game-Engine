@@ -1684,6 +1684,17 @@ impl Physics {
         Some((pose.translation, pose.rotation))
     }
 
+    /// Whether the entity's collider only senses, so nothing bumps into it.
+    pub fn is_sensor(&self, entity: Entity) -> bool {
+        let collider = match self.records.get(&entity) {
+            Some(record) => record.collider,
+            None => self.attached.get(&entity).map(|a| a.collider),
+        };
+        collider
+            .and_then(|collider| self.world.colliders.get(collider))
+            .is_some_and(rapier3d::geometry::Collider::is_sensor)
+    }
+
     /// Whether the entity has a collider in the simulation, its own or as part of a body.
     pub fn has_collider(&self, entity: Entity) -> bool {
         self.attached.contains_key(&entity)
@@ -1691,6 +1702,22 @@ impl Physics {
                 .records
                 .get(&entity)
                 .is_some_and(|record| record.collider.is_some())
+    }
+
+    /// The entities with a body of their own that is moving, in their order, with how fast it
+    /// goes, and those whose collider is on none of the layers in `mask` left out.
+    pub fn moving_bodies(&self, mask: LayerMask) -> Vec<(Entity, Vec3)> {
+        let mut out: Vec<(Entity, Vec3)> = (self.records.iter())
+            .filter_map(|(entity, record)| {
+                let body = self.world.bodies.get(record.body)?;
+                let collider = self.world.colliders.get(record.collider?)?;
+                let layers = collider.collision_groups().memberships.bits();
+                let moves = !body.is_fixed() && !body.is_sleeping();
+                (moves && layers & mask.0 != 0).then(|| (*entity, body.linvel()))
+            })
+            .collect();
+        out.sort_unstable_by_key(|(entity, _)| entity.to_bits());
+        out
     }
 
     /// The box round each entity's collider, in world space, and whether its body is moving, for

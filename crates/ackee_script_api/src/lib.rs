@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 63;
+pub const ACKEE_API_VERSION_MINOR: u32 = 64;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -546,6 +546,64 @@ pub const ACKEE_TRAFFIC_LOST: u32 = 1 << 2;
 pub const ACKEE_TRAFFIC_PHYSICAL: u32 = 1 << 3;
 /// [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
 pub const ACKEE_TRAFFIC_PULLS_OVER: u32 = 1 << 4;
+/// The first minor version with building tools and players' content (ABI 1.64, ADR 0165):
+/// [`AckeeApi::place_cast`] to [`AckeeApi::workshop_open`].
+pub const ACKEE_BUILDING_MINOR: u32 = 64;
+/// [`AckeePlaceRules::flags`]: it stands along the surface, not upright.
+pub const ACKEE_PLACE_ALIGN: u32 = 1 << 0;
+/// [`AckeePlacement::flags`]: it was moved onto the grid.
+pub const ACKEE_PLACED_ON_GRID: u32 = 1 << 0;
+/// [`AckeePlacement::flags`]: it was put on a snap point, [`AckeePlacement::snapped`]'s.
+pub const ACKEE_PLACED_ON_POINT: u32 = 1 << 1;
+/// [`AckeePlacement::flags`]: a solid collider stands where it would.
+pub const ACKEE_PLACED_BLOCKED: u32 = 1 << 2;
+/// [`AckeePlacement::flags`]: the surface is steeper than the rules take.
+pub const ACKEE_PLACED_TOO_STEEP: u32 = 1 << 3;
+/// [`AckeePlacement::flags`]: it is outside the world's bounds.
+pub const ACKEE_PLACED_OUT_OF_BOUNDS: u32 = 1 << 4;
+/// [`AckeeGateDesc::flags`]: passes count only along the gate's forward (its -Z).
+pub const ACKEE_GATE_ONE_WAY: u32 = 1 << 0;
+/// [`AckeeGatePass::flags`]: it was passed against its forward.
+pub const ACKEE_GATE_BACKWARDS: u32 = 1 << 0;
+/// [`AckeeGatePass::flags`]: it was the gate that came next.
+pub const ACKEE_GATE_IN_ORDER: u32 = 1 << 1;
+/// [`AckeeGatePass::flags`]: it ended a round.
+pub const ACKEE_GATE_ROUND: u32 = 1 << 2;
+/// [`AckeeApi::content_text`]: what its maker calls it.
+pub const ACKEE_CONTENT_TITLE: u32 = 0;
+/// [`AckeeApi::content_text`]: what the game calls this sort of content.
+pub const ACKEE_CONTENT_KIND: u32 = 1;
+/// [`AckeeApi::content_text`]: its own version.
+pub const ACKEE_CONTENT_VERSION: u32 = 2;
+/// [`AckeeApi::content_text`]: who made it.
+pub const ACKEE_CONTENT_AUTHOR: u32 = 3;
+/// [`AckeeApi::content_text`]: what its maker says of it.
+pub const ACKEE_CONTENT_DESCRIPTION: u32 = 4;
+/// [`AckeeApi::content_text`]: 16 hexadecimal digits that are the same for the same files.
+pub const ACKEE_CONTENT_HASH: u32 = 5;
+/// [`AckeeApi::content_text`]: the prefab to spawn once it is in use.
+pub const ACKEE_CONTENT_PREFAB: u32 = 6;
+/// [`AckeeApi::content_text`]: the text it was saved with.
+pub const ACKEE_CONTENT_DATA: u32 = 7;
+/// [`AckeeApi::workshop_publish`]: who sees it: everyone, the player's friends, or the player.
+pub const ACKEE_WORKSHOP_PUBLIC: u32 = 0;
+pub const ACKEE_WORKSHOP_FRIENDS: u32 = 1;
+pub const ACKEE_WORKSHOP_PRIVATE: u32 = 2;
+/// [`AckeeWorkshopStatus::state`]: nothing was published yet.
+pub const ACKEE_WORKSHOP_IDLE: u32 = 0;
+/// [`AckeeWorkshopStatus::state`]: it is on its way.
+pub const ACKEE_WORKSHOP_WORKING: u32 = 1;
+/// [`AckeeWorkshopStatus::state`]: it is published, as [`AckeeWorkshopStatus::item`].
+pub const ACKEE_WORKSHOP_DONE: u32 = 2;
+/// [`AckeeWorkshopStatus::state`]: the store refused it.
+pub const ACKEE_WORKSHOP_FAILED: u32 = 3;
+/// [`AckeeWorkshopStatus::state`]: as done, but nobody else sees it until the player accepts the
+/// store's Workshop agreement, on the item's page.
+pub const ACKEE_WORKSHOP_NEEDS_AGREEMENT: u32 = 4;
+/// [`AckeeWorkshopItem::flags`]: its files are here, and [`AckeeApi::content_name`] lists it.
+pub const ACKEE_WORKSHOP_INSTALLED: u32 = 1 << 0;
+/// [`AckeeWorkshopItem::flags`]: it, or a newer version of it, is being fetched.
+pub const ACKEE_WORKSHOP_FETCHING: u32 = 1 << 1;
 /// The most bytes [`AckeeApi::event_send`] carries.
 pub const ACKEE_EVENT_MAX_DATA: u32 = 4096;
 /// [`AckeeComponentSchema::flags`]: systems may write it.
@@ -6640,6 +6698,325 @@ pub struct AckeeApi {
     /// Has drivers that are vehicles moved by the physics within `reach` metres of an active camera
     /// (ABI 1.63); by none at 0, as it starts. Further off they follow their lanes exactly.
     pub traffic_set_physics: unsafe extern "C" fn(host: *mut c_void, reach: f32) -> bool,
+
+    // ----- ABI 1.64: building tools and players' content (ADR 0165). ---------------------------
+    //
+    // `ACKEE_BUILDING_MINOR`.
+    /// Where something would stand if it were put down where a ray meets a surface (ABI 1.64): on
+    /// the grid, on a snap point or along the surface, as `rules` ask, and what stands against it.
+    /// It puts nothing there. False where the ray meets nothing.
+    pub place_cast: unsafe extern "C" fn(
+        host: *mut c_void,
+        origin: AckeeVec3,
+        direction: AckeeVec3,
+        rules: *const AckeePlaceRules,
+        out: *mut AckeePlacement,
+    ) -> bool,
+    /// Gives an entity the points others snap to, in place of those it had (ABI 1.64); none at a
+    /// count of 0, and at most 64.
+    pub snap_points_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        points: *const AckeeSnapPoint,
+        point_count: u32,
+    ) -> bool,
+    /// A smooth curve through points, as places `spacing` metres apart along it, its ends included
+    /// (ABI 1.64): what `road_build`, `lane_add` and the rest take. Answers how many there are, at
+    /// most 65536; `out` gets as many as fit.
+    pub curve_sample: unsafe extern "C" fn(
+        host: *mut c_void,
+        points: *const AckeeVec3,
+        point_count: u32,
+        spacing: f32,
+        closed: bool,
+        out: *mut AckeeVec3,
+        capacity: u32,
+    ) -> u32,
+    /// Places under a round brush on any surface (ABI 1.64): about `spacing` metres apart, spread
+    /// by `seed`, each with the surface's entity and normal. Answers how many there are, at most
+    /// 4096; `out` gets as many as fit.
+    pub surface_brush: unsafe extern "C" fn(
+        host: *mut c_void,
+        center: AckeeVec3,
+        normal: AckeeVec3,
+        radius: f32,
+        spacing: f32,
+        seed: u32,
+        layers: u32,
+        out: *mut AckeeRayHit,
+        capacity: u32,
+    ) -> u32,
+    /// Makes an entity a gate, or changes the one it is (ABI 1.64): a box that notes which moving
+    /// bodies pass it, and when. Each pass raises `gate.Pass` on it with an [`AckeeGatePass`].
+    pub gate_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        desc: *const AckeeGateDesc,
+    ) -> bool,
+    /// Has an entity be a gate no more (ABI 1.64).
+    pub gate_remove: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// How far an entity has come through a group of gates (ABI 1.64). False when it has passed
+    /// none.
+    pub gate_progress: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        group: u32,
+        out: *mut AckeeGateProgress,
+    ) -> bool,
+    /// The entities that have passed gates of a group, the one that has come furthest first and the
+    /// earlier first among equals (ABI 1.64). Answers how many; `out` gets as many as fit.
+    pub gate_standings: unsafe extern "C" fn(
+        host: *mut c_void,
+        group: u32,
+        out: *mut AckeeEntity,
+        capacity: u32,
+    ) -> u32,
+    /// Forgets an entity's passes through a group of gates, or everyone's for no entity (ABI 1.64).
+    /// Whether there were any.
+    pub gate_reset:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, group: u32) -> bool,
+    /// Saves entities and what hangs from them as a package of the player's (ABI 1.64), in place of
+    /// the one of that name: 1 to 64 of `a-z`, `0-9`, `-` and `_`, and not starting `workshop-`.
+    /// Those made from a prefab are kept as that prefab with their changed properties. `details` are
+    /// its `ACKEE_CONTENT_TITLE` to `ACKEE_CONTENT_DESCRIPTION`, in that order; those left off are
+    /// empty. `data`, which may be null, is the game's own text to keep with it.
+    pub content_save: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_length: usize,
+        details: *const AckeeStr,
+        detail_count: u32,
+        data: *const c_char,
+        data_length: usize,
+        entities: *const AckeeEntity,
+        entity_count: u32,
+    ) -> bool,
+    /// Checks a package against the rules in an asset of the game's, or only against what no
+    /// package may do for an empty path (ABI 1.64). Answers how many problems there are, with one
+    /// to a line in `out`; -1 where there is no such package or the rules cannot be read.
+    pub content_validate: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_length: usize,
+        rules: *const c_char,
+        rules_length: usize,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> i32,
+    /// Checks a package as `content_validate` does and, where nothing is wrong, makes its files the
+    /// game's, under `user/<name>` (ABI 1.64). Its prefab is [`ACKEE_CONTENT_PREFAB`].
+    pub content_use: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_length: usize,
+        rules: *const c_char,
+        rules_length: usize,
+    ) -> bool,
+    /// Takes a package's files away again (ABI 1.64). What was spawned from it stays.
+    pub content_release:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, name_length: usize) -> bool,
+    /// Deletes a package of the player's for good (ABI 1.64); one from the Workshop goes with
+    /// `workshop_subscribe`.
+    pub content_delete:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, name_length: usize) -> bool,
+    /// Looks for packages, the player's and those the Workshop installed, and answers how many
+    /// there are (ABI 1.64).
+    pub content_count: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// The name of a package `content_count` found, in the order of their names (ABI 1.64). One
+    /// from the Workshop is `workshop-<item>`. Writes and answers as `entity_name` does.
+    pub content_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        index: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// One of `ACKEE_CONTENT_*` of a package (ABI 1.64), empty where there is none. Writes and
+    /// answers as `entity_name` does.
+    pub content_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_length: usize,
+        field: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Publishes a package of the player's to the store's Workshop (ABI 1.64), as a new item at
+    /// `item` 0 or a newer version of the player's own, with a note of what changed. Whether the
+    /// store took it on: `workshop_status` says how it goes.
+    pub workshop_publish: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        name_length: usize,
+        item: u64,
+        visibility: u32,
+        note: *const c_char,
+        note_length: usize,
+    ) -> bool,
+    /// How the last publishing goes (ABI 1.64). False without a Workshop.
+    pub workshop_status:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeWorkshopStatus) -> bool,
+    /// Subscribes the player to an item, which the store then fetches and keeps up to date, or ends
+    /// that (ABI 1.64). Whether the store took it on.
+    pub workshop_subscribe: unsafe extern "C" fn(host: *mut c_void, item: u64, on: bool) -> bool,
+    /// The items the player subscribes to (ABI 1.64). Answers how many; `out` gets as many as fit.
+    pub workshop_items:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeWorkshopItem, capacity: u32) -> u32,
+    /// Opens an item's page in the store's overlay, or the game's whole Workshop at 0 (ABI 1.64),
+    /// where the player finds, rates and reports items. Whether there was an overlay to open.
+    pub workshop_open: unsafe extern "C" fn(host: *mut c_void, item: u64) -> bool,
+}
+
+/// How [`AckeeApi::place_cast`] puts something down (ABI 1.64).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeePlaceRules {
+    /// `size_of::<AckeePlaceRules>()`.
+    pub struct_size: u32,
+    /// `ACKEE_PLACE_ALIGN`.
+    pub flags: u32,
+    /// What is not seen: the thing being placed. Zeroed for nothing.
+    pub exclude: AckeeEntity,
+    /// The collision layers it may stand on; all at 0.
+    pub layers: u32,
+    /// How far the ray goes; a kilometre at 0.
+    pub max_distance: f32,
+    /// Metres between the grid's lines along each axis, free along one at 0.
+    pub grid: AckeeVec3,
+    /// Where lines cross.
+    pub grid_origin: AckeeVec3,
+    /// How it is turned about its up, in radians, rounded to whole `yaw_step`s where that is not 0.
+    pub yaw: f32,
+    pub yaw_step: f32,
+    /// Half the size of the box it takes up, which stands on its origin; not checked at 0.
+    pub half_extents: AckeeVec3,
+    /// Metres it stands off the surface.
+    pub offset: f32,
+    /// The steepest surface it takes, in radians; any at 0.
+    pub max_slope: f32,
+    /// How near a snap point draws it there; none do at 0.
+    pub snap_radius: f32,
+    /// The kinds of snap point that do; all at 0.
+    pub snap_kinds: u32,
+}
+
+/// What [`AckeeApi::place_cast`] answers (ABI 1.64).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeePlacement {
+    pub transform: AckeeTransform,
+    /// The surface's normal there.
+    pub normal: AckeeVec3,
+    /// How steep it is, in radians: 0 for a floor.
+    pub slope: f32,
+    /// What it would stand on.
+    pub surface: AckeeEntity,
+    /// Whose snap point it is on, and which; zeroed for none.
+    pub snapped: AckeeEntity,
+    pub snap_index: u32,
+    /// `ACKEE_PLACED_*`. It can stand there when none past `ACKEE_PLACED_ON_POINT` is set.
+    pub flags: u32,
+}
+
+/// A place on an entity that others snap to (ABI 1.64), in its own space.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeSnapPoint {
+    pub position: AckeeVec3,
+    /// The way out of the entity there: what snaps to it faces that way.
+    pub direction: AckeeVec3,
+    /// Bits with the game's own meaning, one at least.
+    pub kinds: u32,
+}
+
+/// A gate ([`AckeeApi::gate_set`], ABI 1.64).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeGateDesc {
+    /// `size_of::<AckeeGateDesc>()`.
+    pub struct_size: u32,
+    /// Half the size of its box, about the entity's origin.
+    pub half_extents: AckeeVec3,
+    /// The gates that belong together, as the game numbers them.
+    pub group: u32,
+    /// Its place among them. Gates of the same place are ways round each other: one will do.
+    pub order: u32,
+    /// `ACKEE_GATE_ONE_WAY`.
+    pub flags: u32,
+    /// The collision layers of the bodies it notes; all at 0.
+    pub layers: u32,
+}
+
+/// A gate as a query's column holds it: the term `Gate` (ABI 1.64).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeGateData {
+    pub half_extents: AckeeVec3,
+    pub group: u32,
+    pub order: u32,
+    pub flags: u32,
+    pub layers: u32,
+    /// How often it was passed. The engine's to write, as is the last to pass.
+    pub passes: u32,
+    pub last: AckeeEntity,
+}
+
+/// The data of `gate.Pass`, raised on the gate (ABI 1.64).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeGatePass {
+    /// What passed it.
+    pub entity: AckeeEntity,
+    /// When, in seconds of fixed steps since the game began, to a part of a step.
+    pub seconds: f64,
+    pub group: u32,
+    pub order: u32,
+    /// `ACKEE_GATE_BACKWARDS`, `ACKEE_GATE_IN_ORDER` and `ACKEE_GATE_ROUND`.
+    pub flags: u32,
+    /// The rounds it has made, this one included.
+    pub rounds: u32,
+}
+
+/// How far an entity has come through a group of gates ([`AckeeApi::gate_progress`], ABI 1.64).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeGateProgress {
+    /// The order of the gate that comes next.
+    pub next: u32,
+    /// Gates passed in order, all rounds together.
+    pub passed: u32,
+    /// Times it came back to the first gate by way of all the others.
+    pub rounds: u32,
+    /// Gates passed out of order.
+    pub out_of_order: u32,
+    /// When it began this round and passed its last gate in order, as [`AckeeGatePass::seconds`].
+    pub round_started: f64,
+    pub last_seconds: f64,
+    /// Seconds its last round and its quickest took; 0 before it has made one.
+    pub last_round: f32,
+    pub best_round: f32,
+}
+
+/// How publishing goes ([`AckeeApi::workshop_status`], ABI 1.64).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AckeeWorkshopStatus {
+    /// `ACKEE_WORKSHOP_IDLE` to `ACKEE_WORKSHOP_NEEDS_AGREEMENT`.
+    pub state: u32,
+    pub _reserved: u32,
+    /// The item, once the store has given it a number.
+    pub item: u64,
+    pub bytes_sent: u64,
+    pub bytes: u64,
+}
+
+/// An item the player subscribes to ([`AckeeApi::workshop_items`], ABI 1.64).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AckeeWorkshopItem {
+    pub item: u64,
+    /// `ACKEE_WORKSHOP_INSTALLED` and `ACKEE_WORKSHOP_FETCHING`.
+    pub flags: u32,
+    pub _reserved: u32,
 }
 
 /// One thing that fired a triggered system ([`AckeeApi::system_event`], ABI 1.58).
@@ -8501,7 +8878,20 @@ const _: () = {
     // ABI 1.63 (ADR 0164): seventeen calls, from `lane_add` to `traffic_set_physics`.
     assert!(std::mem::offset_of!(AckeeApi, lane_add) == ACKEE_API_1_62_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, traffic_set_physics) == ACKEE_API_1_62_SIZE + 16 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_62_SIZE + 17 * 8);
+    assert!(ACKEE_API_1_63_SIZE == ACKEE_API_1_62_SIZE + 17 * 8);
+    // ABI 1.64 (ADR 0165): twenty-two calls, from `place_cast` to `workshop_open`.
+    assert!(std::mem::offset_of!(AckeeApi, place_cast) == ACKEE_API_1_63_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, workshop_open) == ACKEE_API_1_63_SIZE + 21 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_63_SIZE + 22 * 8);
+    assert!(size_of::<AckeePlaceRules>() == 84);
+    assert!(size_of::<AckeePlacement>() == 80);
+    assert!(size_of::<AckeeSnapPoint>() == 28);
+    assert!(size_of::<AckeeGateDesc>() == 32);
+    assert!(size_of::<AckeeGateData>() == 40);
+    assert!(size_of::<AckeeGatePass>() == 32);
+    assert!(size_of::<AckeeGateProgress>() == 40);
+    assert!(size_of::<AckeeWorkshopStatus>() == 32);
+    assert!(size_of::<AckeeWorkshopItem>() == 16);
     assert!(size_of::<AckeeLaneDesc>() == 20);
     assert!(size_of::<AckeeRoadLanes>() == 36);
     assert!(size_of::<AckeeLanePlace>() == 8);
@@ -8807,6 +9197,8 @@ pub const ACKEE_API_1_61_SIZE: usize = 5024;
 /// The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_62_SIZE: usize = 5104;
+/// The size of [`AckeeApi`] in ABI 1.63.
+pub const ACKEE_API_1_63_SIZE: usize = 5240;
 
 #[cfg(test)]
 mod tests {

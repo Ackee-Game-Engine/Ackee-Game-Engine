@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 63
+#define ACKEE_API_VERSION_MINOR 64
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -652,6 +652,93 @@
 
 // [`AckeeTrafficDriverData::state`]: it pulls over where it arrives.
 #define ACKEE_TRAFFIC_PULLS_OVER (1 << 4)
+
+// The first minor version with building tools and players' content (ABI 1.64, ADR 0165):
+// [`AckeeApi::place_cast`] to [`AckeeApi::workshop_open`].
+#define ACKEE_BUILDING_MINOR 64
+
+// [`AckeePlaceRules::flags`]: it stands along the surface, not upright.
+#define ACKEE_PLACE_ALIGN (1 << 0)
+
+// [`AckeePlacement::flags`]: it was moved onto the grid.
+#define ACKEE_PLACED_ON_GRID (1 << 0)
+
+// [`AckeePlacement::flags`]: it was put on a snap point, [`AckeePlacement::snapped`]'s.
+#define ACKEE_PLACED_ON_POINT (1 << 1)
+
+// [`AckeePlacement::flags`]: a solid collider stands where it would.
+#define ACKEE_PLACED_BLOCKED (1 << 2)
+
+// [`AckeePlacement::flags`]: the surface is steeper than the rules take.
+#define ACKEE_PLACED_TOO_STEEP (1 << 3)
+
+// [`AckeePlacement::flags`]: it is outside the world's bounds.
+#define ACKEE_PLACED_OUT_OF_BOUNDS (1 << 4)
+
+// [`AckeeGateDesc::flags`]: passes count only along the gate's forward (its -Z).
+#define ACKEE_GATE_ONE_WAY (1 << 0)
+
+// [`AckeeGatePass::flags`]: it was passed against its forward.
+#define ACKEE_GATE_BACKWARDS (1 << 0)
+
+// [`AckeeGatePass::flags`]: it was the gate that came next.
+#define ACKEE_GATE_IN_ORDER (1 << 1)
+
+// [`AckeeGatePass::flags`]: it ended a round.
+#define ACKEE_GATE_ROUND (1 << 2)
+
+// [`AckeeApi::content_text`]: what its maker calls it.
+#define ACKEE_CONTENT_TITLE 0
+
+// [`AckeeApi::content_text`]: what the game calls this sort of content.
+#define ACKEE_CONTENT_KIND 1
+
+// [`AckeeApi::content_text`]: its own version.
+#define ACKEE_CONTENT_VERSION 2
+
+// [`AckeeApi::content_text`]: who made it.
+#define ACKEE_CONTENT_AUTHOR 3
+
+// [`AckeeApi::content_text`]: what its maker says of it.
+#define ACKEE_CONTENT_DESCRIPTION 4
+
+// [`AckeeApi::content_text`]: 16 hexadecimal digits that are the same for the same files.
+#define ACKEE_CONTENT_HASH 5
+
+// [`AckeeApi::content_text`]: the prefab to spawn once it is in use.
+#define ACKEE_CONTENT_PREFAB 6
+
+// [`AckeeApi::content_text`]: the text it was saved with.
+#define ACKEE_CONTENT_DATA 7
+
+// [`AckeeApi::workshop_publish`]: who sees it: everyone, the player's friends, or the player.
+#define ACKEE_WORKSHOP_PUBLIC 0
+
+#define ACKEE_WORKSHOP_FRIENDS 1
+
+#define ACKEE_WORKSHOP_PRIVATE 2
+
+// [`AckeeWorkshopStatus::state`]: nothing was published yet.
+#define ACKEE_WORKSHOP_IDLE 0
+
+// [`AckeeWorkshopStatus::state`]: it is on its way.
+#define ACKEE_WORKSHOP_WORKING 1
+
+// [`AckeeWorkshopStatus::state`]: it is published, as [`AckeeWorkshopStatus::item`].
+#define ACKEE_WORKSHOP_DONE 2
+
+// [`AckeeWorkshopStatus::state`]: the store refused it.
+#define ACKEE_WORKSHOP_FAILED 3
+
+// [`AckeeWorkshopStatus::state`]: as done, but nobody else sees it until the player accepts the
+// store's Workshop agreement, on the item's page.
+#define ACKEE_WORKSHOP_NEEDS_AGREEMENT 4
+
+// [`AckeeWorkshopItem::flags`]: its files are here, and [`AckeeApi::content_name`] lists it.
+#define ACKEE_WORKSHOP_INSTALLED (1 << 0)
+
+// [`AckeeWorkshopItem::flags`]: it, or a newer version of it, is being fetched.
+#define ACKEE_WORKSHOP_FETCHING (1 << 1)
 
 // The most bytes [`AckeeApi::event_send`] carries.
 #define ACKEE_EVENT_MAX_DATA 4096
@@ -1852,6 +1939,9 @@
 // The size of [`AckeeApi`] as ABI 1.62 laid it out, which is where the 1.63 entries begin.
 #define ACKEE_API_1_62_SIZE 5104
 
+// The size of [`AckeeApi`] in ABI 1.63.
+#define ACKEE_API_1_63_SIZE 5240
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -3026,6 +3116,115 @@ typedef struct {
     // The least seconds a driver stands there.
     float dwell;
 } AckeeTrafficStop;
+
+// How [`AckeeApi::place_cast`] puts something down (ABI 1.64).
+typedef struct {
+    // `size_of::<AckeePlaceRules>()`.
+    uint32_t struct_size;
+    // `ACKEE_PLACE_ALIGN`.
+    uint32_t flags;
+    // What is not seen: the thing being placed. Zeroed for nothing.
+    AckeeEntity exclude;
+    // The collision layers it may stand on; all at 0.
+    uint32_t layers;
+    // How far the ray goes; a kilometre at 0.
+    float max_distance;
+    // Metres between the grid's lines along each axis, free along one at 0.
+    AckeeVec3 grid;
+    // Where lines cross.
+    AckeeVec3 grid_origin;
+    // How it is turned about its up, in radians, rounded to whole `yaw_step`s where that is not 0.
+    float yaw;
+    float yaw_step;
+    // Half the size of the box it takes up, which stands on its origin; not checked at 0.
+    AckeeVec3 half_extents;
+    // Metres it stands off the surface.
+    float offset;
+    // The steepest surface it takes, in radians; any at 0.
+    float max_slope;
+    // How near a snap point draws it there; none do at 0.
+    float snap_radius;
+    // The kinds of snap point that do; all at 0.
+    uint32_t snap_kinds;
+} AckeePlaceRules;
+
+// What [`AckeeApi::place_cast`] answers (ABI 1.64).
+typedef struct {
+    AckeeTransform transform;
+    // The surface's normal there.
+    AckeeVec3 normal;
+    // How steep it is, in radians: 0 for a floor.
+    float slope;
+    // What it would stand on.
+    AckeeEntity surface;
+    // Whose snap point it is on, and which; zeroed for none.
+    AckeeEntity snapped;
+    uint32_t snap_index;
+    // `ACKEE_PLACED_*`. It can stand there when none past `ACKEE_PLACED_ON_POINT` is set.
+    uint32_t flags;
+} AckeePlacement;
+
+// A place on an entity that others snap to (ABI 1.64), in its own space.
+typedef struct {
+    AckeeVec3 position;
+    // The way out of the entity there: what snaps to it faces that way.
+    AckeeVec3 direction;
+    // Bits with the game's own meaning, one at least.
+    uint32_t kinds;
+} AckeeSnapPoint;
+
+// A gate ([`AckeeApi::gate_set`], ABI 1.64).
+typedef struct {
+    // `size_of::<AckeeGateDesc>()`.
+    uint32_t struct_size;
+    // Half the size of its box, about the entity's origin.
+    AckeeVec3 half_extents;
+    // The gates that belong together, as the game numbers them.
+    uint32_t group;
+    // Its place among them. Gates of the same place are ways round each other: one will do.
+    uint32_t order;
+    // `ACKEE_GATE_ONE_WAY`.
+    uint32_t flags;
+    // The collision layers of the bodies it notes; all at 0.
+    uint32_t layers;
+} AckeeGateDesc;
+
+// How far an entity has come through a group of gates ([`AckeeApi::gate_progress`], ABI 1.64).
+typedef struct {
+    // The order of the gate that comes next.
+    uint32_t next;
+    // Gates passed in order, all rounds together.
+    uint32_t passed;
+    // Times it came back to the first gate by way of all the others.
+    uint32_t rounds;
+    // Gates passed out of order.
+    uint32_t out_of_order;
+    // When it began this round and passed its last gate in order, as [`AckeeGatePass::seconds`].
+    double round_started;
+    double last_seconds;
+    // Seconds its last round and its quickest took; 0 before it has made one.
+    float last_round;
+    float best_round;
+} AckeeGateProgress;
+
+// How publishing goes ([`AckeeApi::workshop_status`], ABI 1.64).
+typedef struct {
+    // `ACKEE_WORKSHOP_IDLE` to `ACKEE_WORKSHOP_NEEDS_AGREEMENT`.
+    uint32_t state;
+    uint32_t _reserved;
+    // The item, once the store has given it a number.
+    uint64_t item;
+    uint64_t bytes_sent;
+    uint64_t bytes;
+} AckeeWorkshopStatus;
+
+// An item the player subscribes to ([`AckeeApi::workshop_items`], ABI 1.64).
+typedef struct {
+    uint64_t item;
+    // `ACKEE_WORKSHOP_INSTALLED` and `ACKEE_WORKSHOP_FETCHING`.
+    uint32_t flags;
+    uint32_t _reserved;
+} AckeeWorkshopItem;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -6406,6 +6605,126 @@ typedef struct {
     // Has drivers that are vehicles moved by the physics within `reach` metres of an active camera
     // (ABI 1.63); by none at 0, as it starts. Further off they follow their lanes exactly.
     bool (*traffic_set_physics)(void *host, float reach);
+    // Where something would stand if it were put down where a ray meets a surface (ABI 1.64): on
+    // the grid, on a snap point or along the surface, as `rules` ask, and what stands against it.
+    // It puts nothing there. False where the ray meets nothing.
+    bool (*place_cast)(void *host,
+                       AckeeVec3 origin,
+                       AckeeVec3 direction,
+                       const AckeePlaceRules *rules,
+                       AckeePlacement *out);
+    // Gives an entity the points others snap to, in place of those it had (ABI 1.64); none at a
+    // count of 0, and at most 64.
+    bool (*snap_points_set)(void *host,
+                            AckeeEntity entity,
+                            const AckeeSnapPoint *points,
+                            uint32_t point_count);
+    // A smooth curve through points, as places `spacing` metres apart along it, its ends included
+    // (ABI 1.64): what `road_build`, `lane_add` and the rest take. Answers how many there are, at
+    // most 65536; `out` gets as many as fit.
+    uint32_t (*curve_sample)(void *host,
+                             const AckeeVec3 *points,
+                             uint32_t point_count,
+                             float spacing,
+                             bool closed,
+                             AckeeVec3 *out,
+                             uint32_t capacity);
+    // Places under a round brush on any surface (ABI 1.64): about `spacing` metres apart, spread
+    // by `seed`, each with the surface's entity and normal. Answers how many there are, at most
+    // 4096; `out` gets as many as fit.
+    uint32_t (*surface_brush)(void *host,
+                              AckeeVec3 center,
+                              AckeeVec3 normal,
+                              float radius,
+                              float spacing,
+                              uint32_t seed,
+                              uint32_t layers,
+                              AckeeRayHit *out,
+                              uint32_t capacity);
+    // Makes an entity a gate, or changes the one it is (ABI 1.64): a box that notes which moving
+    // bodies pass it, and when. Each pass raises `gate.Pass` on it with an [`AckeeGatePass`].
+    bool (*gate_set)(void *host, AckeeEntity entity, const AckeeGateDesc *desc);
+    // Has an entity be a gate no more (ABI 1.64).
+    bool (*gate_remove)(void *host, AckeeEntity entity);
+    // How far an entity has come through a group of gates (ABI 1.64). False when it has passed
+    // none.
+    bool (*gate_progress)(void *host, AckeeEntity entity, uint32_t group, AckeeGateProgress *out);
+    // The entities that have passed gates of a group, the one that has come furthest first and the
+    // earlier first among equals (ABI 1.64). Answers how many; `out` gets as many as fit.
+    uint32_t (*gate_standings)(void *host, uint32_t group, AckeeEntity *out, uint32_t capacity);
+    // Forgets an entity's passes through a group of gates, or everyone's for no entity (ABI 1.64).
+    // Whether there were any.
+    bool (*gate_reset)(void *host, AckeeEntity entity, uint32_t group);
+    // Saves entities and what hangs from them as a package of the player's (ABI 1.64), in place of
+    // the one of that name: 1 to 64 of `a-z`, `0-9`, `-` and `_`, and not starting `workshop-`.
+    // Those made from a prefab are kept as that prefab with their changed properties. `details` are
+    // its `ACKEE_CONTENT_TITLE` to `ACKEE_CONTENT_DESCRIPTION`, in that order; those left off are
+    // empty. `data`, which may be null, is the game's own text to keep with it.
+    bool (*content_save)(void *host,
+                         const char *name,
+                         size_t name_length,
+                         const AckeeStr *details,
+                         uint32_t detail_count,
+                         const char *data,
+                         size_t data_length,
+                         const AckeeEntity *entities,
+                         uint32_t entity_count);
+    // Checks a package against the rules in an asset of the game's, or only against what no
+    // package may do for an empty path (ABI 1.64). Answers how many problems there are, with one
+    // to a line in `out`; -1 where there is no such package or the rules cannot be read.
+    int32_t (*content_validate)(void *host,
+                                const char *name,
+                                size_t name_length,
+                                const char *rules,
+                                size_t rules_length,
+                                char *out,
+                                size_t capacity);
+    // Checks a package as `content_validate` does and, where nothing is wrong, makes its files the
+    // game's, under `user/<name>` (ABI 1.64). Its prefab is [`ACKEE_CONTENT_PREFAB`].
+    bool (*content_use)(void *host,
+                        const char *name,
+                        size_t name_length,
+                        const char *rules,
+                        size_t rules_length);
+    // Takes a package's files away again (ABI 1.64). What was spawned from it stays.
+    bool (*content_release)(void *host, const char *name, size_t name_length);
+    // Deletes a package of the player's for good (ABI 1.64); one from the Workshop goes with
+    // `workshop_subscribe`.
+    bool (*content_delete)(void *host, const char *name, size_t name_length);
+    // Looks for packages, the player's and those the Workshop installed, and answers how many
+    // there are (ABI 1.64).
+    uint32_t (*content_count)(void *host);
+    // The name of a package `content_count` found, in the order of their names (ABI 1.64). One
+    // from the Workshop is `workshop-<item>`. Writes and answers as `entity_name` does.
+    size_t (*content_name)(void *host, uint32_t index, char *out, size_t capacity);
+    // One of `ACKEE_CONTENT_*` of a package (ABI 1.64), empty where there is none. Writes and
+    // answers as `entity_name` does.
+    size_t (*content_text)(void *host,
+                           const char *name,
+                           size_t name_length,
+                           uint32_t field,
+                           char *out,
+                           size_t capacity);
+    // Publishes a package of the player's to the store's Workshop (ABI 1.64), as a new item at
+    // `item` 0 or a newer version of the player's own, with a note of what changed. Whether the
+    // store took it on: `workshop_status` says how it goes.
+    bool (*workshop_publish)(void *host,
+                             const char *name,
+                             size_t name_length,
+                             uint64_t item,
+                             uint32_t visibility,
+                             const char *note,
+                             size_t note_length);
+    // How the last publishing goes (ABI 1.64). False without a Workshop.
+    bool (*workshop_status)(void *host, AckeeWorkshopStatus *out);
+    // Subscribes the player to an item, which the store then fetches and keeps up to date, or ends
+    // that (ABI 1.64). Whether the store took it on.
+    bool (*workshop_subscribe)(void *host, uint64_t item, bool on);
+    // The items the player subscribes to (ABI 1.64). Answers how many; `out` gets as many as fit.
+    uint32_t (*workshop_items)(void *host, AckeeWorkshopItem *out, uint32_t capacity);
+    // Opens an item's page in the store's overlay, or the game's whole Workshop at 0 (ABI 1.64),
+    // where the player finds, rates and reports items. Whether there was an overlay to open.
+    bool (*workshop_open)(void *host, uint64_t item);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -6941,6 +7260,32 @@ typedef struct {
     // The stop it goes to or stands at, from 0.
     uint32_t stop;
 } AckeeScheduledRouteData;
+
+// A gate as a query's column holds it: the term `Gate` (ABI 1.64).
+typedef struct {
+    AckeeVec3 half_extents;
+    uint32_t group;
+    uint32_t order;
+    uint32_t flags;
+    uint32_t layers;
+    // How often it was passed. The engine's to write, as is the last to pass.
+    uint32_t passes;
+    AckeeEntity last;
+} AckeeGateData;
+
+// The data of `gate.Pass`, raised on the gate (ABI 1.64).
+typedef struct {
+    // What passed it.
+    AckeeEntity entity;
+    // When, in seconds of fixed steps since the game began, to a part of a step.
+    double seconds;
+    uint32_t group;
+    uint32_t order;
+    // `ACKEE_GATE_BACKWARDS`, `ACKEE_GATE_IN_ORDER` and `ACKEE_GATE_ROUND`.
+    uint32_t flags;
+    // The rounds it has made, this one included.
+    uint32_t rounds;
+} AckeeGatePass;
 
 // A body of water as a query column holds it (ABI 1.61): the query term `"WaterBody"`. Writing
 // `level` puts it there, and `target` and `rate` send it on its way; `color` and `clarity` are

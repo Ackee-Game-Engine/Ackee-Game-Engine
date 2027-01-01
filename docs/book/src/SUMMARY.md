@@ -74,6 +74,7 @@
 - [Skies](skies.md)
 - [Networking](networking.md)
 - [Platform services](platform-services.md)
+- [Building and sharing](player-content.md)
 - [Visual scripting](visual-scripting.md)
 - [In-game UI](ui.md)
   - [Strings, captions and accessibility](accessibility.md)

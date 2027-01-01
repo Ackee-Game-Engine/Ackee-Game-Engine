@@ -164,6 +164,24 @@ int32_t ackee_steam_input_trigger(uint64_t controller, int32_t right, int32_t mo
                                   float strength, float frequency);
 int32_t ackee_steam_input_haptic(uint64_t controller, int32_t right, float strength, float seconds);
 
+/* The Workshop (ADR 0165). Optional: a shim built before it lacks them, and the game has no
+ * Workshop. `workshop_publish` takes a folder on, as a new item at `item` 0, and returns 1 when it
+ * has begun; the folder must stay as it is until `workshop_status` says it is over: 0 nothing yet,
+ * 1 on its way, 2 done, 3 failed, 4 done but the player must accept the Workshop agreement.
+ * `tag` may be empty; `visibility` is 0 public, 1 friends, 2 private. `workshop_items` writes up to
+ * `capacity` items the player subscribes to and returns how many there are; `workshop_item_state`
+ * is installed 1 and being fetched 2; `workshop_item_folder` writes where it is installed and
+ * returns its full length, 0 for none. `workshop_open` opens an item's page, or the game's
+ * Workshop at 0, and returns 0 without an overlay. */
+int32_t ackee_steam_workshop_publish(uint64_t item, const char* folder, const char* title, const char* description,
+                                     const char* tag, int32_t visibility, const char* note);
+int32_t ackee_steam_workshop_status(uint64_t* item, uint64_t* sent, uint64_t* total);
+int32_t ackee_steam_workshop_subscribe(uint64_t item, int32_t on);
+uint32_t ackee_steam_workshop_items(uint64_t* out, uint32_t capacity);
+uint32_t ackee_steam_workshop_item_state(uint64_t item);
+size_t ackee_steam_workshop_item_folder(uint64_t item, char* out, size_t len);
+int32_t ackee_steam_workshop_open(uint64_t item);
+
 #ifdef __cplusplus
 }
 #endif

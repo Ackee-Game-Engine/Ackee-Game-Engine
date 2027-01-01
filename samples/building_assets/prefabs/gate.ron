@@ -1,0 +1,13 @@
+// A gate of the building sample (ABI 1.64): a box that notes who passes it, with posts to see it by.
+(
+    name: Some("Gate"),
+    gate: Some((half_extents: (3.0, 2.0, 0.25), one_way: true)),
+    children: [
+        (transform: (translation: (-3.0, 1.25, 0.0), scale: (0.25, 2.5, 0.25)), mesh: Some(Cube),
+         material: Some((base_color: (0.9, 0.55, 0.1, 1.0), roughness: 0.5))),
+        (transform: (translation: (3.0, 1.25, 0.0), scale: (0.25, 2.5, 0.25)), mesh: Some(Cube),
+         material: Some((base_color: (0.9, 0.55, 0.1, 1.0), roughness: 0.5))),
+        (transform: (translation: (0.0, 2.6, 0.0), scale: (6.25, 0.25, 0.25)), mesh: Some(Cube),
+         material: Some((base_color: (0.9, 0.55, 0.1, 1.0), roughness: 0.5))),
+    ],
+)

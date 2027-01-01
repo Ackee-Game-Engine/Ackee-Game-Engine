@@ -1215,6 +1215,10 @@ pub struct EntityDesc {
     /// its `k`th sub-level. Never written to a file: the file an entity is in says it.
     #[serde(skip)]
     pub level: u32,
+    /// The prefab its contents were merged from, once that is done: what a package of a player's
+    /// content names instead of them (ADR 0165). Never written to a file.
+    #[serde(skip)]
+    pub made_from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Prefab file. Like every asset path in scenes and prefabs, relative to the game's
@@ -1362,6 +1366,15 @@ pub struct EntityDesc {
     /// Drives along the scene's lanes (see [`crate::traffic::TrafficDriverDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub traffic: Option<crate::traffic::TrafficDriverDesc>,
+    /// Notes what passes it (see [`crate::building::GateDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate: Option<crate::building::GateDesc>,
+    /// The gates it has passed, in a save.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_progress: Option<Vec<crate::building::GateProgressDesc>>,
+    /// Places on it that others snap to when a game puts them down.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snap_points: Option<Vec<crate::building::SnapPointDesc>>,
     /// A body of water placed here (see [`crate::water::WaterBodyDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub water_body: Option<crate::water::WaterBodyDesc>,
@@ -6570,7 +6583,10 @@ fn resolve_entity(
             stack.push(path.clone());
             let template = resolve_entity(&template, base_dir, stack, cache.as_deref_mut())?;
             stack.pop();
-            merge_prefab(template, entity)
+            EntityDesc {
+                made_from: Some(prefab.clone()),
+                ..merge_prefab(template, entity)
+            }
         }
     };
     resolved.children = resolved
@@ -6616,6 +6632,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
                 components: _,
                 children: _,
                 level: _,
+                made_from: _,
                 $($field),*
             } = instance;
             $( if $field.is_some() { merged.$field.clone_from($field); } )*
@@ -6667,6 +6684,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         perceivable,
         vehicle,
         traffic,
+        gate,
+        gate_progress,
+        snap_points,
         water_body,
         buoyancy,
         swimmer,
@@ -8151,6 +8171,9 @@ mod tests {
             perceivable: Some(crate::ai::PerceivableDesc::default()),
             vehicle: Some(crate::vehicle::VehicleDesc::default()),
             traffic: Some(crate::traffic::TrafficDriverDesc::default()),
+            gate: Some(crate::building::GateDesc::default()),
+            gate_progress: Some(vec![crate::building::GateProgressDesc::default()]),
+            snap_points: Some(vec![crate::building::SnapPointDesc::default()]),
             water_body: Some(crate::water::WaterBodyDesc::default()),
             buoyancy: Some(crate::water::BuoyancyDesc::default()),
             swimmer: Some(crate::water::SwimmerDesc::default()),

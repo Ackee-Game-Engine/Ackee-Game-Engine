@@ -272,6 +272,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_anim",
  "ackee_bake",
+ "ackee_content",
  "ackee_engine",
  "ackee_gpu_jobs",
  "ackee_import",
@@ -279,8 +280,20 @@ dependencies = [
  "ackee_launcher_core",
  "ackee_mcp",
  "ackee_project",
+ "ackee_vfs",
  "exr",
  "pollster",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ackee_content"
+version = "0.1.0"
+dependencies = [
+ "ackee_scene",
+ "ackee_vfs",
+ "ron",
  "serde",
  "serde_json",
 ]
@@ -854,6 +867,7 @@ dependencies = [
  "ackee_abi_core",
  "ackee_asset",
  "ackee_audio",
+ "ackee_content",
  "ackee_core",
  "ackee_ecs",
  "ackee_engine",
@@ -874,6 +888,7 @@ dependencies = [
  "ackee_terragen",
  "ackee_terrain",
  "ackee_traffic",
+ "ackee_vfs",
  "ackee_water",
  "libloading",
  "libm",
@@ -1554,6 +1569,13 @@ dependencies = [
 
 [[package]]
 name = "buggy_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
+name = "building_rust"
 version = "0.1.0"
 dependencies = [
  "ackee",

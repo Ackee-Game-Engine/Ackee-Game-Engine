@@ -15,6 +15,14 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Building tools and players' content (ABI 1.64): `place_cast` says where a thing would stand, on a
+  grid, a snap point or along a surface, and what stands against it. `curve_sample` and
+  `surface_brush` are for drawing and painting. Gates (`gate_set`, `gate` in a scene, the `Gate`
+  query term) time and order the bodies that pass them, count rounds and raise `gate.Pass`.
+  `content_save` keeps what players build as a package, `content_validate` and `content_use` check
+  it by the game's rules before it is used, `ackee pack` makes and checks one from a folder, and
+  `workshop_publish` and `workshop_subscribe` share them on Steam. See `samples/building_rust` and
+  `samples/building_cpp` ([Building and sharing](docs/book/src/player-content.md)).
 - Lanes and traffic (ABI 1.63): `lanes_from_road` and `lanes_join` lay lanes on roads and junctions, and
   `lane_add` and `lane_connect` lay them anywhere. Entities given to `traffic_driver_add` drive on
   them, keeping their distance, taking turns, changing lanes and finding their way; `timetable_add`

@@ -1175,8 +1175,13 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         components,
         children,
         level,
+        made_from,
+        traffic,
+        gate,
+        gate_progress,
+        snap_points,
     );
-    // `level` is the editor's own, never written (Phase 43b).
+    // `level` is the editor's own and `made_from` the engine's, and neither is written.
     let own_tools = [
         "id",
         "prefab",
@@ -1184,6 +1189,7 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         "components",
         "children",
         "level",
+        "made_from",
     ];
     let mut expected: Vec<&str> = fields
         .into_iter()

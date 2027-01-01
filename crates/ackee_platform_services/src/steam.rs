@@ -22,7 +22,7 @@ use libloading::Library;
 use crate::{
     AuthState, AuthTickets, Controller, ControllerInput, ControllerKind, LeaderboardEntry, Lobby,
     LobbyDistance, LobbyListing, LobbyQuery, LobbyValue, OverlayPage, PlatformServices, ScoreRange,
-    TriggerFeel,
+    TriggerFeel, WorkshopItem, WorkshopState, WorkshopStatus, WorkshopUpload,
 };
 
 /// The shim interface this engine speaks; a shim reporting another is not used. 2 since
@@ -129,6 +129,17 @@ struct Api {
     auth_end: unsafe extern "C" fn(u64),
 }
 
+/// The Workshop's entry points (ADR 0165): optional, since a shim built before them lacks them.
+struct WorkshopApi {
+    publish: unsafe extern "C" fn(u64, Text, Text, Text, Text, i32, Text) -> i32,
+    status: unsafe extern "C" fn(*mut u64, *mut u64, *mut u64) -> i32,
+    subscribe: unsafe extern "C" fn(u64, i32) -> i32,
+    items: unsafe extern "C" fn(*mut u64, u32) -> u32,
+    item_state: unsafe extern "C" fn(u64) -> u32,
+    item_folder: unsafe extern "C" fn(u64, *mut c_char, usize) -> usize,
+    open: unsafe extern "C" fn(u64) -> i32,
+}
+
 /// Steam Input's entry points (Phase 60b): optional, since a shim built before them lacks them.
 struct InputApi {
     run_frame: unsafe extern "C" fn(),
@@ -150,6 +161,7 @@ struct InputApi {
 struct Shim {
     api: Api,
     input: Option<InputApi>,
+    workshop: Option<WorkshopApi>,
     /// Kept loaded for as long as `api`'s pointers are used.
     _library: Library,
 }
@@ -370,9 +382,21 @@ impl SteamServices {
         // SAFETY: a plain call, after Steam started.
         .filter(|_| input_init.is_some_and(|init| unsafe { init() } == 1));
         let has_input = input.is_some();
+        let workshop = (|| {
+            Some(WorkshopApi {
+                publish: optional!("workshop_publish")?,
+                status: optional!("workshop_status")?,
+                subscribe: optional!("workshop_subscribe")?,
+                items: optional!("workshop_items")?,
+                item_state: optional!("workshop_item_state")?,
+                item_folder: optional!("workshop_item_folder")?,
+                open: optional!("workshop_open")?,
+            })
+        })();
         let shim = std::sync::Arc::new(Shim {
             api,
             input,
+            workshop,
             _library: library,
         });
         Ok(Self {
@@ -722,6 +746,77 @@ impl PlatformServices for SteamServices {
         // SAFETY: a plain call.
         let app_id = unsafe { (self.shim.api.dlc_take_installed)() };
         (app_id != 0).then_some(app_id)
+    }
+    fn workshop_publish(&mut self, upload: &WorkshopUpload) -> bool {
+        let (Some(api), Some(folder)) = (&self.shim.workshop, upload.folder.to_str()) else {
+            return false;
+        };
+        let tag = upload.tags.first().map_or("", String::as_str);
+        // SAFETY: NUL-terminated strings, which the shim copies.
+        let begun = unsafe {
+            (api.publish)(
+                upload.item,
+                c(folder).as_ptr(),
+                c(&upload.title).as_ptr(),
+                c(&upload.description).as_ptr(),
+                c(tag).as_ptr(),
+                i32::try_from(upload.visibility).unwrap_or(2),
+                c(&upload.note).as_ptr(),
+            )
+        };
+        begun == 1
+    }
+    fn workshop_status(&self) -> Option<WorkshopStatus> {
+        let api = self.shim.workshop.as_ref()?;
+        let (mut item, mut bytes_sent, mut bytes) = (0, 0, 0);
+        // SAFETY: each pointer is writable for a number.
+        let state = unsafe { (api.status)(&mut item, &mut bytes_sent, &mut bytes) };
+        Some(WorkshopStatus {
+            state: match state {
+                0 => WorkshopState::Idle,
+                1 => WorkshopState::Working,
+                2 => WorkshopState::Done,
+                4 => WorkshopState::NeedsAgreement,
+                _ => WorkshopState::Failed,
+            },
+            item,
+            bytes_sent,
+            bytes,
+        })
+    }
+    fn workshop_subscribe(&mut self, item: u64, on: bool) -> bool {
+        // SAFETY: a plain call.
+        (self.shim.workshop.as_ref())
+            .is_some_and(|api| unsafe { (api.subscribe)(item, i32::from(on)) } == 1)
+    }
+    fn workshop_items(&self) -> Vec<WorkshopItem> {
+        let Some(api) = &self.shim.workshop else {
+            return Vec::new();
+        };
+        // SAFETY: nothing is written at a capacity of 0.
+        let count = unsafe { (api.items)(std::ptr::null_mut(), 0) };
+        let mut items = vec![0u64; count as usize];
+        // SAFETY: `items` is writable for `count` numbers.
+        let found = unsafe { (api.items)(items.as_mut_ptr(), count) };
+        items.truncate(found as usize);
+        (items.into_iter())
+            .map(|item| {
+                // SAFETY: a plain call.
+                let state = unsafe { (api.item_state)(item) };
+                // SAFETY: `text` passes a buffer writable for its length.
+                let folder = text(|out, len| unsafe { (api.item_folder)(item, out, len) });
+                WorkshopItem {
+                    item,
+                    installed: state & 1 != 0,
+                    fetching: state & 2 != 0,
+                    folder: (!folder.is_empty()).then(|| PathBuf::from(folder)),
+                }
+            })
+            .collect()
+    }
+    fn open_workshop(&mut self, item: u64) -> bool {
+        // SAFETY: a plain call.
+        (self.shim.workshop.as_ref()).is_some_and(|api| unsafe { (api.open)(item) } == 1)
     }
     fn create_lobby(&mut self, max_members: u32, public: bool) -> Option<u64> {
         // SAFETY: a plain call; the shim waits for Steam's answer.

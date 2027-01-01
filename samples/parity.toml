@@ -124,7 +124,13 @@ frames = 240
 # light. The report's "traffic" is a hash of every driver's place and speed.
 name = "traffic"
 frames = 240
-simulate_frames = 3600
+
+# Building tools (ABI 1.64, samples/building_assets): a course drawn through a few points, gates on
+# it, blocks on a grid, a fence joined end to end and stones under a brush, all saved as a package,
+# checked, and built again 36 metres on. "rounds" and "best" are the runner's through the gates.
+[[sample]]
+name = "building"
+frames = 300
 
 [[sample]]
 # The reflections showroom. The denoiser accumulates over frames, so the screenshot is taken

@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
-use ackee_ecs::World;
+use ackee_ecs::{Entity, World};
+use ackee_scene::format::EntityDesc;
 use ackee_script_host::{AssetApi, ScriptHost};
 
 use crate::game::GameAssets;
@@ -93,6 +94,15 @@ impl AssetApi for EngineAssets {
 
     fn generation(&self, world: &mut World, path: &str) -> u64 {
         generation(world, path)
+    }
+
+    fn capture(
+        &self,
+        world: &World,
+        host: &ScriptHost,
+        entities: &[Entity],
+    ) -> Option<Vec<EntityDesc>> {
+        crate::content::capture(world, host, entities)
     }
 }
 

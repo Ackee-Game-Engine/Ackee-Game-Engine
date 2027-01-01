@@ -434,12 +434,41 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("timetable_add", TRAFFIC),
     ("traffic_driver_keep", TRAFFIC),
     ("traffic_set_physics", TRAFFIC),
+    ("place_cast", BUILDING),
+    ("snap_points_set", BUILDING),
+    ("curve_sample", BUILDING),
+    ("surface_brush", BUILDING),
+    ("gate_set", BUILDING),
+    ("gate_remove", BUILDING),
+    ("gate_progress", BUILDING),
+    ("gate_standings", BUILDING),
+    ("gate_reset", BUILDING),
+    ("content_save", CONTENT),
+    ("content_validate", CONTENT),
+    ("content_use", CONTENT),
+    ("content_release", CONTENT),
+    ("content_delete", CONTENT),
+    ("content_count", CONTENT),
+    ("content_name", CONTENT),
+    ("content_text", CONTENT),
+    ("workshop_publish", CONTENT),
+    ("workshop_status", CONTENT),
+    ("workshop_subscribe", CONTENT),
+    ("workshop_items", CONTENT),
+    ("workshop_open", CONTENT),
     (
         "system_delta",
         "a graph's Tick events carry their own time step",
     ),
 ];
 
+/// Why the ABI 1.64 building calls have no node.
+const BUILDING: &str = "building tools take versioned settings structs and arrays of points, and \
+     are driven by a pointer every frame; gates are set in the scene, and `gate.Pass` reaches a \
+     graph as any event does; nodes for the rest are a follow-up";
+/// Why the ABI 1.64 content calls have no node.
+const CONTENT: &str = "saving, checking and sharing content is a menu's code over lists and text; \
+     nodes are a follow-up";
 /// Why the ABI 1.63 traffic calls have no node.
 const TRAFFIC: &str = "lanes are laid from arrays of points and drivers from a versioned settings \
      struct, by code that builds a world; nodes for sending a driver and closing a lane are a \

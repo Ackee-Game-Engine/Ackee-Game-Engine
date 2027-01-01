@@ -16,6 +16,8 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+ackee_content.workspace = true
+ackee_vfs.workspace = true
 ackee_anim.workspace = true
 ackee_bake.workspace = true
 ackee_engine.workspace = true

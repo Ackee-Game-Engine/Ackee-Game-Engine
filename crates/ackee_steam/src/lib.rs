@@ -145,6 +145,13 @@ shim! {
     fn ackee_steam_input_capabilities => ackee_steam_impl_input_capabilities(controller: u64) -> u32 = 0;
     fn ackee_steam_input_rumble => ackee_steam_impl_input_rumble(controller: u64, strong: f32, weak: f32) = ();
     fn ackee_steam_input_trigger => ackee_steam_impl_input_trigger(controller: u64, right: i32, mode: i32, start: f32, end: f32, strength: f32, frequency: f32) -> i32 = 0;
+    fn ackee_steam_workshop_publish => ackee_steam_impl_workshop_publish(item: u64, folder: *const c_char, title: *const c_char, description: *const c_char, tag: *const c_char, visibility: i32, note: *const c_char) -> i32 = 0;
+    fn ackee_steam_workshop_status => ackee_steam_impl_workshop_status(item: *mut u64, sent: *mut u64, total: *mut u64) -> i32 = 0;
+    fn ackee_steam_workshop_subscribe => ackee_steam_impl_workshop_subscribe(item: u64, on: i32) -> i32 = 0;
+    fn ackee_steam_workshop_items => ackee_steam_impl_workshop_items(out: *mut u64, capacity: u32) -> u32 = 0;
+    fn ackee_steam_workshop_item_state => ackee_steam_impl_workshop_item_state(item: u64) -> u32 = 0;
+    fn ackee_steam_workshop_item_folder => ackee_steam_impl_workshop_item_folder(item: u64, out: *mut c_char, len: usize) -> usize = 0;
+    fn ackee_steam_workshop_open => ackee_steam_impl_workshop_open(item: u64) -> i32 = 0;
     fn ackee_steam_input_haptic => ackee_steam_impl_input_haptic(controller: u64, right: i32, strength: f32, seconds: f32) -> i32 = 0;
 }
 

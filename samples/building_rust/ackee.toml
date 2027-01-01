@@ -1,0 +1,9 @@
+[project]
+name = "building_rust"
+language = "rust"
+
+[game]
+scene = "../building_assets/level.ron"
+
+[window]
+title = "Ackee Building (Rust)"

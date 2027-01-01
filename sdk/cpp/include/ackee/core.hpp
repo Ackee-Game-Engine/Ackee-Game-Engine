@@ -1438,6 +1438,159 @@ struct RoadProfile {
     }
 };
 
+/// How something is put down (ABI 1.64, `Component::place_cast`).
+struct PlaceRules {
+    /// It stands along the surface, not upright.
+    bool align = false;
+    /// What is not seen: the thing being placed.
+    Entity exclude{};
+    /// The collision layers it may stand on.
+    std::uint32_t layers = ACKEE_LAYERS_ALL;
+    /// How far the player points.
+    float max_distance = 1000.0f;
+    /// Metres between the grid's lines along each axis, free along one at 0.
+    Vec3 grid{};
+    /// Where lines cross.
+    Vec3 grid_origin{};
+    /// How it is turned about its up, in radians, rounded to whole `yaw_step`s where that is not 0.
+    float yaw = 0.0f;
+    float yaw_step = 0.0f;
+    /// Half the size of the box it takes up, which stands on its origin; not checked at zero.
+    Vec3 half_extents{};
+    /// Metres it stands off the surface.
+    float offset = 0.0f;
+    /// The steepest surface it takes, in radians; any at 0.
+    float max_slope = 0.0f;
+    /// How near a snap point draws it there; none do at 0.
+    float snap_radius = 0.0f;
+    /// The kinds of snap point that do.
+    std::uint32_t snap_kinds = 0xFFFFFFFFu;
+};
+
+/// Where something would stand (ABI 1.64, `Component::place_cast`).
+struct Placement {
+    Transform transform;
+    /// The surface's normal there, and how steep it is in radians.
+    Vec3 normal;
+    float slope = 0.0f;
+    /// What it would stand on.
+    Entity surface{};
+    /// Whose snap point it is on, and which.
+    std::optional<Entity> snapped;
+    std::uint32_t snap_index = 0;
+    bool on_grid = false;
+    /// A solid collider stands where it would.
+    bool blocked = false;
+    bool too_steep = false;
+    /// It is outside `Component::world_bounds`.
+    bool out_of_bounds = false;
+
+    /// Nothing stands against it.
+    [[nodiscard]] bool allowed() const { return !(blocked || too_steep || out_of_bounds); }
+};
+
+/// A place on an entity that others snap to (ABI 1.64), in its own space.
+struct SnapPoint {
+    Vec3 position{};
+    /// The way out of the entity there: what snaps to it faces that way.
+    Vec3 direction{0.0f, 0.0f, -1.0f};
+    /// Bits with the game's own meaning.
+    std::uint32_t kinds = 1;
+};
+
+/// What a gate is like (ABI 1.64, `Component::gate_set`).
+struct GateProfile {
+    /// Half the size of its box. Its forward is the entity's, -Z.
+    Vec3 half_extents{5.0f, 3.0f, 0.5f};
+    /// The gates that belong together, as the game numbers them.
+    std::uint32_t group = 0;
+    /// Its place among them; gates of the same place are ways round each other.
+    std::uint32_t order = 0;
+    /// Passes count only along its forward.
+    bool one_way = false;
+    /// The collision layers of the bodies it notes.
+    std::uint32_t layers = ACKEE_LAYERS_ALL;
+};
+
+/// How far an entity has come through a group of gates (ABI 1.64, `Component::gate_progress`).
+struct GateProgress {
+    /// The order of the gate that comes next.
+    std::uint32_t next = 0;
+    /// Gates passed in order, all rounds together.
+    std::uint32_t passed = 0;
+    /// Times it came back to the first gate by way of all the others.
+    std::uint32_t rounds = 0;
+    /// Gates passed out of order.
+    std::uint32_t out_of_order = 0;
+    /// When it began this round and passed its last gate in order, in seconds of fixed steps.
+    double round_started = 0.0;
+    double last_seconds = 0.0;
+    /// Seconds its last round and its quickest took, once it has made one.
+    std::optional<float> last_round;
+    std::optional<float> best_round;
+};
+
+/// An upright box: half its size, and its middle (ABI 1.64).
+struct Volume {
+    Vec3 half_extents;
+    Vec3 center;
+};
+/// The box between two corners a player clicked, `height` metres high over the lower of them: a
+/// volume drawn on the ground.
+[[nodiscard]] inline Volume volume_between(Vec3 a, Vec3 b, float height) {
+    const Vec3 half{std::abs(a.x - b.x) * 0.5f, height * 0.5f, std::abs(a.z - b.z) * 0.5f};
+    return Volume{half, Vec3{std::min(a.x, b.x) + half.x, std::min(a.y, b.y) + half.y,
+                             std::min(a.z, b.z) + half.z}};
+}
+
+/// What a package says of itself (ABI 1.64, `Component::content_save`).
+struct ContentInfo {
+    std::string title;
+    /// What the game calls this sort of content.
+    std::string kind;
+    /// The content's own version, as its maker counts it.
+    std::string version;
+    std::string author;
+    std::string description;
+    friend bool operator==(const ContentInfo&, const ContentInfo&) = default;
+};
+
+/// What `Component::content_validate` found (ABI 1.64): everything wrong, or why it could not say.
+struct ContentCheck {
+    std::vector<std::string> problems;
+    std::optional<std::string> error;
+    /// It may be used.
+    [[nodiscard]] bool sound() const { return !error && problems.empty(); }
+};
+
+/// Who sees an item of the Workshop (ABI 1.64).
+enum class Visibility : std::uint32_t {
+    Public = ACKEE_WORKSHOP_PUBLIC,
+    Friends = ACKEE_WORKSHOP_FRIENDS,
+    Private = ACKEE_WORKSHOP_PRIVATE,
+};
+
+/// How publishing goes (ABI 1.64, `Component::workshop_status`).
+struct Publishing {
+    /// `ACKEE_WORKSHOP_IDLE` to `ACKEE_WORKSHOP_NEEDS_AGREEMENT`.
+    std::uint32_t state = ACKEE_WORKSHOP_IDLE;
+    /// The item, once it has a number.
+    std::uint64_t item = 0;
+    std::uint64_t bytes_sent = 0;
+    std::uint64_t bytes = 0;
+};
+
+/// An item the player subscribes to (ABI 1.64, `Component::workshop_items`).
+struct WorkshopItem {
+    std::uint64_t item = 0;
+    /// Its files are here: `name()` is in `Component::content_list`.
+    bool installed = false;
+    /// It, or a newer version, is being fetched.
+    bool fetching = false;
+    /// What its package is called.
+    [[nodiscard]] std::string name() const { return "workshop-" + std::to_string(item); }
+};
+
 /// A lane's name (ABI 1.63). They are not used again, so one kept after its lane has gone names
 /// nothing.
 struct LaneId {
@@ -7852,6 +8005,281 @@ protected:
         return std::pair{Vec3{min.x, min.y, min.z}, Vec3{max.x, max.y, max.z}};
     }
 
+    // ----- ABI 1.64: building tools and players' content (ADR 0165) ---------------------------
+    //
+    // The Rust SDK's calls, answer for answer; nothing on a host older than 1.64.
+
+    [[nodiscard]] bool has_building() const { return api().abi_minor >= ACKEE_BUILDING_MINOR; }
+    /// Where something would stand if it were put down where a ray meets a surface, and what stands
+    /// against it. It puts nothing there. None where the ray meets nothing.
+    [[nodiscard]] std::optional<Placement> place_cast(Vec3 origin, Vec3 direction,
+                                                      const PlaceRules& rules = {}) const {
+        if (!has_building()) {
+            return std::nullopt;
+        }
+        const AckeePlaceRules raw{static_cast<std::uint32_t>(sizeof(AckeePlaceRules)),
+                                  rules.align ? static_cast<std::uint32_t>(ACKEE_PLACE_ALIGN) : 0u,
+                                  rules.exclude.raw(),
+                                  rules.layers,
+                                  rules.max_distance,
+                                  abi_vec3(rules.grid),
+                                  abi_vec3(rules.grid_origin),
+                                  rules.yaw,
+                                  rules.yaw_step,
+                                  abi_vec3(rules.half_extents),
+                                  rules.offset,
+                                  rules.max_slope,
+                                  rules.snap_radius,
+                                  rules.snap_kinds};
+        AckeePlacement out{};
+        if (!api().place_cast(context().host, abi_vec3(origin), abi_vec3(direction), &raw, &out)) {
+            return std::nullopt;
+        }
+        Placement placed;
+        placed.transform = Transform::from_abi(out.transform);
+        placed.normal = Vec3{out.normal.x, out.normal.y, out.normal.z};
+        placed.slope = out.slope;
+        placed.surface = Entity{out.surface};
+        if ((out.flags & ACKEE_PLACED_ON_POINT) != 0) {
+            placed.snapped = Entity{out.snapped};
+            placed.snap_index = out.snap_index;
+        }
+        placed.on_grid = (out.flags & ACKEE_PLACED_ON_GRID) != 0;
+        placed.blocked = (out.flags & ACKEE_PLACED_BLOCKED) != 0;
+        placed.too_steep = (out.flags & ACKEE_PLACED_TOO_STEEP) != 0;
+        placed.out_of_bounds = (out.flags & ACKEE_PLACED_OUT_OF_BOUNDS) != 0;
+        return placed;
+    }
+    /// Gives an entity the points others snap to, in place of those it had; 64 at most.
+    bool snap_points_set(Entity entity, std::span<const SnapPoint> points) {
+        std::vector<AckeeSnapPoint> raw;
+        raw.reserve(points.size());
+        for (const SnapPoint& point : points) {
+            raw.push_back(AckeeSnapPoint{abi_vec3(point.position), abi_vec3(point.direction), point.kinds});
+        }
+        return has_building() &&
+               api().snap_points_set(context().host, entity.raw(), raw.data(), count(raw));
+    }
+    /// A smooth curve through points, as places `spacing` metres apart along it, its ends included; a
+    /// closed one comes back to its first point without saying it again. What `road_build`,
+    /// `lane_add` and the rest take. Nothing for fewer than 2 points apart.
+    [[nodiscard]] std::vector<Vec3> curve_sample(std::span<const Vec3> points, float spacing,
+                                                 bool closed = false) const {
+        std::vector<AckeeVec3> raw;
+        raw.reserve(points.size());
+        for (const Vec3& p : points) {
+            raw.push_back(abi_vec3(p));
+        }
+        const auto out = all_of<AckeeVec3>(256, [&](AckeeVec3* at, std::uint32_t room) {
+            return api().curve_sample(context().host, raw.data(), count(raw), spacing, closed, at, room);
+        });
+        std::vector<Vec3> places;
+        places.reserve(out.size());
+        for (const AckeeVec3& p : out) {
+            places.push_back(Vec3{p.x, p.y, p.z});
+        }
+        return places;
+    }
+    /// Places under a round brush on any surface, about `spacing` metres apart and spread by `seed`,
+    /// each with the surface's entity and normal: where to paint, plant or put things. 4,096 at most.
+    [[nodiscard]] std::vector<RayHit> surface_brush(Vec3 center, Vec3 normal, float radius, float spacing,
+                                                    std::uint32_t seed = 0,
+                                                    std::uint32_t layers = ACKEE_LAYERS_ALL) const {
+        const auto out = all_of<AckeeRayHit>(256, [&](AckeeRayHit* at, std::uint32_t room) {
+            return api().surface_brush(context().host, abi_vec3(center), abi_vec3(normal), radius,
+                                       spacing, seed, layers, at, room);
+        });
+        std::vector<RayHit> hits;
+        hits.reserve(out.size());
+        for (const AckeeRayHit& hit : out) {
+            hits.push_back(RayHit{Entity{hit.entity}, hit.distance,
+                                  Vec3{hit.point.x, hit.point.y, hit.point.z},
+                                  Vec3{hit.normal.x, hit.normal.y, hit.normal.z}});
+        }
+        return hits;
+    }
+    /// Makes an entity a gate, or changes the one it is. It notes each moving body that comes into
+    /// its box, and raises `gate.Pass` with a `GatePass`.
+    bool gate_set(Entity entity, const GateProfile& profile = {}) {
+        const AckeeGateDesc desc{static_cast<std::uint32_t>(sizeof(AckeeGateDesc)),
+                                 abi_vec3(profile.half_extents),
+                                 profile.group,
+                                 profile.order,
+                                 profile.one_way ? static_cast<std::uint32_t>(ACKEE_GATE_ONE_WAY) : 0u,
+                                 profile.layers};
+        return has_building() && api().gate_set(context().host, entity.raw(), &desc);
+    }
+    /// Has an entity be a gate no more.
+    bool gate_remove(Entity entity) {
+        return has_building() && api().gate_remove(context().host, entity.raw());
+    }
+    /// How far an entity has come through a group of gates. None when it has passed none.
+    [[nodiscard]] std::optional<GateProgress> gate_progress(Entity entity, std::uint32_t group = 0) const {
+        AckeeGateProgress out{};
+        if (!has_building() || !api().gate_progress(context().host, entity.raw(), group, &out)) {
+            return std::nullopt;
+        }
+        const auto round = [&](float seconds) {
+            return out.rounds > 0 ? std::optional{seconds} : std::nullopt;
+        };
+        return GateProgress{out.next,          out.passed,       out.rounds,
+                            out.out_of_order,  out.round_started, out.last_seconds,
+                            round(out.last_round), round(out.best_round)};
+    }
+    /// The entities that have passed gates of a group, the one that has come furthest first and the
+    /// earlier first among equals.
+    [[nodiscard]] std::vector<Entity> gate_standings(std::uint32_t group = 0) const {
+        const auto out = all_of<AckeeEntity>(64, [&](AckeeEntity* at, std::uint32_t room) {
+            return api().gate_standings(context().host, group, at, room);
+        });
+        std::vector<Entity> entities;
+        entities.reserve(out.size());
+        for (const AckeeEntity& entity : out) {
+            entities.push_back(Entity{entity});
+        }
+        return entities;
+    }
+    /// Forgets an entity's passes through a group of gates, or everyone's for a null one. Whether
+    /// there were any.
+    bool gate_reset(Entity entity = {}, std::uint32_t group = 0) {
+        return has_building() && api().gate_reset(context().host, entity.raw(), group);
+    }
+    /// Saves entities and what hangs from them as a package of the player's, in place of the one of
+    /// that name: 1 to 64 of `a-z`, `0-9`, `-` and `_`, and not starting `workshop-`. Those made from
+    /// a prefab are kept as that prefab with their changed properties. `data` is the game's own text
+    /// to keep with it: roads, rules, a score to beat.
+    bool content_save(std::string_view name, const ContentInfo& info, std::span<const Entity> entities,
+                      std::string_view data = {}) {
+        if (!has_building()) {
+            return false;
+        }
+        const std::array<AckeeStr, 5> details{
+            AckeeStr{info.title.data(), info.title.size()},
+            AckeeStr{info.kind.data(), info.kind.size()},
+            AckeeStr{info.version.data(), info.version.size()},
+            AckeeStr{info.author.data(), info.author.size()},
+            AckeeStr{info.description.data(), info.description.size()}};
+        std::vector<AckeeEntity> raw;
+        raw.reserve(entities.size());
+        for (const Entity& entity : entities) {
+            raw.push_back(entity.raw());
+        }
+        return api().content_save(context().host, name.data(), name.size(), details.data(),
+                                  static_cast<std::uint32_t>(details.size()), data.data(), data.size(),
+                                  raw.data(), count(raw));
+    }
+    /// The packages there are, the player's and those the Workshop installed.
+    [[nodiscard]] std::vector<std::string> content_list() {
+        std::vector<std::string> names;
+        const std::uint32_t found = has_building() ? api().content_count(context().host) : 0u;
+        for (std::uint32_t i = 0; i < found; ++i) {
+            names.push_back(all_text([&](char* at, std::size_t room) {
+                return api().content_name(context().host, i, at, room);
+            }));
+        }
+        return names;
+    }
+    /// What a package says of itself. None when there is none, or it cannot be read.
+    [[nodiscard]] std::optional<ContentInfo> content_info(std::string_view name) const {
+        // A prefab it always names.
+        if (content_field(name, ACKEE_CONTENT_PREFAB).empty()) {
+            return std::nullopt;
+        }
+        return ContentInfo{content_field(name, ACKEE_CONTENT_TITLE), content_field(name, ACKEE_CONTENT_KIND),
+                           content_field(name, ACKEE_CONTENT_VERSION),
+                           content_field(name, ACKEE_CONTENT_AUTHOR),
+                           content_field(name, ACKEE_CONTENT_DESCRIPTION)};
+    }
+    /// The text a package was saved with; empty for none.
+    [[nodiscard]] std::string content_data(std::string_view name) const {
+        return content_field(name, ACKEE_CONTENT_DATA);
+    }
+    /// 16 digits that are the same for the same files, to tell whether two players have the same. No
+    /// proof against someone who sets out to make two alike.
+    [[nodiscard]] std::string content_hash(std::string_view name) const {
+        return content_field(name, ACKEE_CONTENT_HASH);
+    }
+    /// Everything wrong with a package by the rules in an asset of the game's, or only by what no
+    /// package may do with an empty path.
+    [[nodiscard]] ContentCheck content_validate(std::string_view name, std::string_view rules = {}) {
+        if (!has_building()) {
+            return ContentCheck{{}, "this engine has no packages"};
+        }
+        // Room for more than are ever listed; the text ends where the zeros begin.
+        std::string said(64 * 1024, '\0');
+        const std::int32_t found =
+            api().content_validate(context().host, name.data(), name.size(), rules.data(), rules.size(),
+                                   said.data(), said.size());
+        said.resize(std::min(said.find('\0'), said.size()));
+        if (found < 0) {
+            return ContentCheck{{}, said};
+        }
+        ContentCheck check;
+        for (std::size_t at = 0; at < said.size();) {
+            const std::size_t end = std::min(said.find('\n', at), said.size());
+            check.problems.push_back(said.substr(at, end - at));
+            at = end + 1;
+        }
+        return check;
+    }
+    /// Checks a package and, where nothing is wrong, makes its files the game's. Answers the prefab to
+    /// spawn.
+    std::optional<std::string> content_use(std::string_view name, std::string_view rules = {}) {
+        if (!has_building() || !api().content_use(context().host, name.data(), name.size(), rules.data(),
+                                                  rules.size())) {
+            return std::nullopt;
+        }
+        return content_field(name, ACKEE_CONTENT_PREFAB);
+    }
+    /// Takes a package's files away again. What was spawned from it stays.
+    bool content_release(std::string_view name) {
+        return has_building() && api().content_release(context().host, name.data(), name.size());
+    }
+    /// Deletes a package of the player's for good.
+    bool content_delete(std::string_view name) {
+        return has_building() && api().content_delete(context().host, name.data(), name.size());
+    }
+    /// Publishes a package of the player's to the store's Workshop, as a new item at 0 or a newer
+    /// version of their own, with a note of what changed. Whether the store took it on:
+    /// `workshop_status` says how it goes. Keep the item it ends with, to publish the next version.
+    bool workshop_publish(std::string_view name, std::uint64_t item = 0,
+                          Visibility visibility = Visibility::Public, std::string_view note = {}) {
+        return has_building() && api().workshop_publish(context().host, name.data(), name.size(), item,
+                                                        static_cast<std::uint32_t>(visibility),
+                                                        note.data(), note.size());
+    }
+    /// How the last publishing goes. None without a Workshop.
+    [[nodiscard]] std::optional<Publishing> workshop_status() const {
+        AckeeWorkshopStatus out{};
+        if (!has_building() || !api().workshop_status(context().host, &out)) {
+            return std::nullopt;
+        }
+        return Publishing{out.state, out.item, out.bytes_sent, out.bytes};
+    }
+    /// Subscribes the player to an item, which the store then fetches and keeps up to date, or ends
+    /// that.
+    bool workshop_subscribe(std::uint64_t item, bool on = true) {
+        return has_building() && api().workshop_subscribe(context().host, item, on);
+    }
+    /// The items the player subscribes to.
+    [[nodiscard]] std::vector<WorkshopItem> workshop_items() const {
+        const auto out = all_of<AckeeWorkshopItem>(64, [&](AckeeWorkshopItem* at, std::uint32_t room) {
+            return api().workshop_items(context().host, at, room);
+        });
+        std::vector<WorkshopItem> items;
+        items.reserve(out.size());
+        for (const AckeeWorkshopItem& item : out) {
+            items.push_back(WorkshopItem{item.item, (item.flags & ACKEE_WORKSHOP_INSTALLED) != 0,
+                                         (item.flags & ACKEE_WORKSHOP_FETCHING) != 0});
+        }
+        return items;
+    }
+    /// Opens an item's page in the store's overlay, or the game's whole Workshop at 0, where the
+    /// player finds, rates and reports items.
+    bool workshop_open(std::uint64_t item = 0) {
+        return has_building() && api().workshop_open(context().host, item);
+    }
+
     // ----- ABI 1.63: lanes and the traffic on them (ADR 0164) ---------------------------------
     //
     // The Rust SDK's calls, answer for answer; nothing on a host older than 1.63.
@@ -9178,6 +9606,43 @@ private:
     [[nodiscard]] static std::uint32_t road_flags(bool collider, bool level_ground) {
         return (collider ? 0u : static_cast<std::uint32_t>(ACKEE_ROAD_NO_COLLIDER)) |
                (level_ground ? static_cast<std::uint32_t>(ACKEE_ROAD_LEVEL_GROUND) : 0u);
+    }
+    [[nodiscard]] static AckeeVec3 abi_vec3(const Vec3& v) { return AckeeVec3{v.x, v.y, v.z}; }
+    /// Everything a 1.64 call that writes what fits and answers how many there are has to say.
+    template <class T, class Call>
+    [[nodiscard]] std::vector<T> all_of(std::size_t guess, const Call& call) const {
+        std::vector<T> out(has_building() ? guess : 0);
+        // Once more where the first guess was short.
+        for (int i = 0; i < 2 && !out.empty(); ++i) {
+            const std::size_t found = call(out.data(), static_cast<std::uint32_t>(out.size()));
+            const bool all = found <= out.size();
+            out.resize(found);
+            if (all) {
+                break;
+            }
+        }
+        return out;
+    }
+    template <class Call>
+    [[nodiscard]] static std::string all_text(const Call& call) {
+        std::string out(256, '\0');
+        for (int i = 0; i < 2; ++i) {
+            const std::size_t length = call(out.data(), out.size());
+            const bool all = length <= out.size();
+            out.resize(length);
+            if (all) {
+                break;
+            }
+        }
+        return out;
+    }
+    [[nodiscard]] std::string content_field(std::string_view name, std::uint32_t field) const {
+        if (!has_building()) {
+            return {};
+        }
+        return all_text([&](char* at, std::size_t room) {
+            return api().content_text(context().host, name.data(), name.size(), field, at, room);
+        });
     }
     [[nodiscard]] static AckeeLanePlace raw_place(const LanePlace& place) {
         return AckeeLanePlace{place.lane.id, place.distance};

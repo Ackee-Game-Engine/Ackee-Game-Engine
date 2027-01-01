@@ -342,6 +342,18 @@ preview build, which uploads nothing; see [Shipping to Steam](../packaging.md#sh
 `--upload-symbols` sends the build's PDBs to the project's Sentry or GlitchTip (`[crash]
 symbols_url`, `symbols_org`, `symbols_project`, with the token in `SENTRY_AUTH_TOKEN`).
 
+## `ackee pack`
+
+```text
+ackee pack <folder | file.ackpak> [--out file.ackpak] [--rules file.ron] [--assets dir]
+```
+
+Packs a folder with a `content.ron` as [players' content](../player-content.md#packages), checked
+as a game checks it: by what no package may do, and by the game's rules file with `--rules`. Given a
+package, it only checks it. The package goes beside the folder unless `--out` says where, and is
+not written when something is wrong. With `--assets`, the game's files it names have to be in that
+folder.
+
 ## `ackee token`
 
 ```text

@@ -1,0 +1,17 @@
+// Two metres of fence from its origin along its forward. The next one joins on at its far end:
+// straight on (kind 1), or round a corner (kind 2).
+(
+    name: Some("Fence"),
+    snap_points: Some([
+        (position: (0.0, 0.0, -2.0), direction: (0.0, 0.0, -1.0), kinds: 1),
+        (position: (0.0, 0.0, -2.0), direction: (1.0, 0.0, 0.0), kinds: 2),
+    ]),
+    children: [
+        (transform: (translation: (0.0, 0.5, 0.0), scale: (0.15, 1.0, 0.15)), mesh: Some(Cube),
+         material: Some((base_color: (0.45, 0.3, 0.18, 1.0), roughness: 0.9))),
+        (transform: (translation: (0.0, 0.7, -1.0), scale: (0.06, 0.15, 2.0)), mesh: Some(Cube),
+         material: Some((base_color: (0.55, 0.38, 0.22, 1.0), roughness: 0.9))),
+        (transform: (translation: (0.0, 0.35, -1.0), scale: (0.06, 0.15, 2.0)), mesh: Some(Cube),
+         material: Some((base_color: (0.55, 0.38, 0.22, 1.0), roughness: 0.9))),
+    ],
+)

@@ -1,0 +1,12 @@
+// What a course players share may be: these parts of the game's, in this much of the world, with
+// 3 to 12 gates. What no package may do (scripts, files outside itself) needs no rule.
+(
+    kinds: ["course"],
+    max_bytes: 1048576,
+    max_files: 8,
+    max_entities: 500,
+    assets: Some(["prefabs/*.ron"]),
+    components: Some([]),
+    bounds: Some(((-20.0, -1.0, -20.0), (20.0, 10.0, 20.0))),
+    counts: [(prefab: "prefabs/gate.ron", min: 3, max: 12)],
+)

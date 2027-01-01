@@ -6,6 +6,7 @@
 
 pub mod added;
 pub mod ai;
+pub mod building;
 pub mod character;
 pub mod destruction;
 pub mod far_field;

@@ -17,7 +17,7 @@ use ackee_script_api::*;
 const NO_SERVICES: &str = "no services were installed";
 
 /// The services, made (null) where the engine installed none.
-fn services(world: &mut World) -> &mut Services {
+pub(crate) fn services(world: &mut World) -> &mut Services {
     if world.resource::<Services>().is_none() {
         world.insert_resource(Services::null(NO_SERVICES));
     }

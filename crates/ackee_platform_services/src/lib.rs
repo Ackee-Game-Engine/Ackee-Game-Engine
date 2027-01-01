@@ -52,6 +52,7 @@ pub mod steam;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
+use std::path::PathBuf;
 
 pub use controllers::{
     CapabilityBits, Controller, ControllerInput, ControllerKind, RecordingControllers, TriggerFeel,
@@ -337,6 +338,29 @@ pub trait PlatformServices: Send + Sync + Debug {
         None
     }
 
+    // ----- The Workshop (ABI 1.64, ADR 0165) -------------------------------------------------
+    /// Publishes a folder as an item. Whether the store took it on;
+    /// [`workshop_status`](Self::workshop_status) says how it goes.
+    fn workshop_publish(&mut self, _upload: &WorkshopUpload) -> bool {
+        false
+    }
+    /// How the last publishing goes; `None` without a Workshop.
+    fn workshop_status(&self) -> Option<WorkshopStatus> {
+        None
+    }
+    /// Subscribes the player to an item, or ends that. Whether the store took it on.
+    fn workshop_subscribe(&mut self, _item: u64, _on: bool) -> bool {
+        false
+    }
+    /// The items the player subscribes to.
+    fn workshop_items(&self) -> Vec<WorkshopItem> {
+        Vec::new()
+    }
+    /// Opens an item's page in the overlay, or the game's Workshop at 0. Whether it could.
+    fn open_workshop(&mut self, _item: u64) -> bool {
+        false
+    }
+
     // ----- Lobbies (Phase 44c) --------------------------------------------------------------
     /// Creates a lobby with the player in it; its id, `None` without lobbies.
     fn create_lobby(&mut self, _max_members: u32, _public: bool) -> Option<u64> {
@@ -409,6 +433,53 @@ pub trait DatagramRelay: Send + Sync + Debug {
     fn self_id(&self) -> u64;
     fn send(&mut self, to: u64, packet: &[u8]);
     fn receive(&mut self) -> Option<(u64, Vec<u8>)>;
+}
+
+/// A folder to publish to the store's Workshop (ABI 1.64).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkshopUpload {
+    /// The player's own item this is a newer version of; 0 for a new one.
+    pub item: u64,
+    /// What becomes the item's contents. It stays as it is until the publishing is over.
+    pub folder: PathBuf,
+    pub title: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    /// 0 for everyone, 1 for friends, 2 for the player alone.
+    pub visibility: u32,
+    /// What changed.
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkshopState {
+    Idle,
+    Working,
+    Done,
+    Failed,
+    /// Published, and seen by nobody else until the player accepts the store's agreement.
+    NeedsAgreement,
+}
+
+/// How publishing goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkshopStatus {
+    pub state: WorkshopState,
+    /// The item, once it has a number.
+    pub item: u64,
+    pub bytes_sent: u64,
+    pub bytes: u64,
+}
+
+/// An item the player subscribes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkshopItem {
+    pub item: u64,
+    pub installed: bool,
+    /// It, or a newer version, is on its way.
+    pub fetching: bool,
+    /// Where it is installed. Not in a transcript: it says where a player's files are.
+    pub folder: Option<PathBuf>,
 }
 
 /// No store: see the crate's documentation.
@@ -503,6 +574,20 @@ pub struct RecordingServices {
     pub tickets: bool,
     /// The store's id for the player; 0 takes one from the name.
     pub user_id: u64,
+    /// The folder this stand-in store installs Workshop items in; without one it has no Workshop.
+    pub workshop_dir: Option<PathBuf>,
+    /// What was published, by item, with the files it came with.
+    pub workshop: BTreeMap<u64, PublishedItem>,
+    pub subscribed: BTreeSet<u64>,
+    /// The item published last.
+    pub last_published: u64,
+}
+
+/// An item in [`RecordingServices`]' Workshop.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PublishedItem {
+    pub upload: WorkshopUpload,
+    pub files: BTreeMap<String, Vec<u8>>,
 }
 
 /// The stand-in store's ticket for player `user`.
@@ -551,6 +636,17 @@ impl RecordingServices {
             user: "player".into(),
             ..Self::default()
         }
+    }
+
+    /// Writes an item's files where they are installed.
+    fn install(&self, item: u64) -> bool {
+        let (Some(dir), Some(published)) = (&self.workshop_dir, self.workshop.get(&item)) else {
+            return false;
+        };
+        let dir = dir.join(item.to_string());
+        std::fs::create_dir_all(&dir).is_ok()
+            && (published.files.iter())
+                .all(|(name, data)| std::fs::write(dir.join(name), data).is_ok())
     }
 
     fn knows(&self, id: &str) -> bool {
@@ -716,6 +812,75 @@ impl PlatformServices for RecordingServices {
     }
     fn open_overlay(&mut self, page: OverlayPage) -> bool {
         self.calls.push(format!("overlay {}", page.steam_name()));
+        true
+    }
+    fn workshop_publish(&mut self, upload: &WorkshopUpload) -> bool {
+        self.calls
+            .push(format!("workshop publish {} {}", upload.item, upload.title));
+        // Only an item that is there has a newer version.
+        let known = upload.item == 0 || self.workshop.contains_key(&upload.item);
+        let Some(entries) = (self.workshop_dir.as_ref().filter(|_| known))
+            .and_then(|_| std::fs::read_dir(&upload.folder).ok())
+        else {
+            return false;
+        };
+        let files = entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name().into_string().ok()?;
+                Some((name, std::fs::read(entry.path()).ok()?))
+            })
+            .collect();
+        let item = match upload.item {
+            0 => self.workshop.keys().next_back().map_or(1, |item| item + 1),
+            item => item,
+        };
+        let upload = upload.clone();
+        self.workshop.insert(item, PublishedItem { upload, files });
+        self.last_published = item;
+        // Those who have it get the newer version.
+        if self.subscribed.contains(&item) {
+            self.install(item);
+        }
+        true
+    }
+    fn workshop_status(&self) -> Option<WorkshopStatus> {
+        self.workshop_dir.as_ref()?;
+        Some(WorkshopStatus {
+            state: match self.last_published {
+                0 => WorkshopState::Idle,
+                _ => WorkshopState::Done,
+            },
+            item: self.last_published,
+            bytes_sent: 0,
+            bytes: 0,
+        })
+    }
+    fn workshop_subscribe(&mut self, item: u64, on: bool) -> bool {
+        self.calls.push(format!("workshop subscribe {item} {on}"));
+        if !on {
+            return self.subscribed.remove(&item);
+        }
+        self.workshop.contains_key(&item) && self.workshop_dir.is_some() && {
+            self.subscribed.insert(item);
+            self.install(item)
+        }
+    }
+    fn workshop_items(&self) -> Vec<WorkshopItem> {
+        let Some(dir) = &self.workshop_dir else {
+            return Vec::new();
+        };
+        (self.subscribed.iter())
+            .map(|&item| WorkshopItem {
+                item,
+                installed: true,
+                fetching: false,
+                folder: Some(dir.join(item.to_string())),
+            })
+            .collect()
+    }
+    fn open_workshop(&mut self, item: u64) -> bool {
+        self.calls.push(format!("workshop open {item}"));
         true
     }
     fn create_lobby(&mut self, max_members: u32, public: bool) -> Option<u64> {

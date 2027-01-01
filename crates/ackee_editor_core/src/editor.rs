@@ -2997,11 +2997,7 @@ impl Editor {
             _ => &mut self.play_schedule,
         };
         let list = schedule.rule_list(&mut self.world);
-        let project_off: Vec<String> = self
-            .project
-            .as_ref()
-            .map(|p| p.manifest.rules.disabled.clone())
-            .unwrap_or_default();
+        let project_off = self.project_rules_off();
         list.into_iter()
             .map(|rule| {
                 let off = project_off.contains(&rule.name);
@@ -3565,6 +3561,7 @@ impl Editor {
                 self.play_schedule = game_schedule(true);
                 self.install_game_resources();
                 self.play_entities = self.spawn_document().into_iter().map(|(e, _)| e).collect();
+                self.start_scene_state();
                 self.graph_pause = None;
                 self.graph_debug.apply(&mut self.world);
                 self.nodes.clear();
@@ -3581,6 +3578,25 @@ impl Editor {
                 ackee_engine::core::log::info!("play");
             }
         }
+    }
+
+    /// What a game starts a scene with besides its entities: the project's and the scene's rule
+    /// switches (ADR 0156) and the values it gives module resources.
+    fn start_scene_state(&mut self) {
+        let off = self.project_rules_off();
+        ackee_engine::rules::start_off(&mut self.world, &off);
+        let resources =
+            ackee_engine::data_systems::scene_resources(&self.world, &self.document.resources);
+        ackee_engine::data_systems::apply_resources(&mut self.world, &resources);
+        ackee_engine::rules::apply_scene(&mut self.world, &self.document.rules);
+    }
+
+    /// The rules the project's `[rules] disabled` starts off.
+    fn project_rules_off(&self) -> Vec<String> {
+        self.project
+            .as_ref()
+            .map(|p| p.manifest.rules.disabled.clone())
+            .unwrap_or_default()
     }
 
     pub fn pause(&mut self) {
@@ -3603,6 +3619,9 @@ impl Editor {
         self.play_entities.clear();
         self.graph_pause = None;
         self.state = PlayState::Editing;
+        // The next play reads the project's switches afresh; the scene's go with the scene.
+        let off = self.project_rules_off();
+        ackee_engine::rules::start_on(&mut self.world, &off);
         self.world.insert_resource(Input::default());
         self.selection.clear();
         self.rebuild();

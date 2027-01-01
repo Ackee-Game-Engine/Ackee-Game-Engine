@@ -13,7 +13,16 @@ use ackee_ecs::{Rule, Rules, World};
 
 /// Rules a scene switched and how each was before, so a scene change can put them back.
 #[derive(Debug, Default)]
-pub struct SceneRules(Vec<(String, bool)>);
+pub struct SceneRules(Vec<Switched>);
+
+#[derive(Debug)]
+struct Switched {
+    name: String,
+    was_on: bool,
+    /// For a rule the schedule did not have yet: whether the game starts it off, which the
+    /// scene's switch stood in for.
+    started_off: Option<bool>,
+}
 
 /// Starts the rules `names` switched off: those the schedule has now are switched off, and the
 /// others start off when they appear (a module loaded later).
@@ -26,6 +35,16 @@ pub fn start_off(world: &mut World, names: &[String]) {
             rules.preset(name.clone(), true);
         }
         let _ = ackee_ecs::set_rule_enabled(world, name, false);
+    }
+}
+
+/// Takes back [`start_off`]: the rules `names` are switched on and start on again.
+pub fn start_on(world: &mut World, names: &[String]) {
+    for name in names {
+        if let Some(rules) = world.resource_mut::<Rules>() {
+            rules.preset(name.clone(), false);
+        }
+        let _ = ackee_ecs::set_rule_enabled(world, name, true);
     }
 }
 
@@ -46,7 +65,11 @@ pub fn apply_scene(world: &mut World, rules: &BTreeMap<String, bool>) {
                     ackee_core::log::warn!(rule = %name, %error, "the scene's rule was not switched");
                     continue;
                 }
-                before.push((name.clone(), was));
+                before.push(Switched {
+                    name: name.clone(),
+                    was_on: was,
+                    started_off: None,
+                });
             }
             None => {
                 let starts_off = world
@@ -55,7 +78,11 @@ pub fn apply_scene(world: &mut World, rules: &BTreeMap<String, bool>) {
                 if let Some(table) = world.resource_mut::<Rules>() {
                     table.preset(name.clone(), !on);
                 }
-                before.push((name.clone(), !starts_off));
+                before.push(Switched {
+                    name: name.clone(),
+                    was_on: !starts_off,
+                    started_off: Some(starts_off),
+                });
             }
         }
     }
@@ -67,11 +94,12 @@ pub fn undo_scene(world: &mut World) {
     let Some(SceneRules(before)) = world.remove_resource::<SceneRules>() else {
         return;
     };
-    for (name, was) in before.into_iter().rev() {
-        if ackee_ecs::rule(world, &name).is_some() {
-            let _ = ackee_ecs::set_rule_enabled(world, &name, was);
-        } else if let Some(table) = world.resource_mut::<Rules>() {
-            table.preset(name, !was);
+    for switched in before.into_iter().rev() {
+        let _ = ackee_ecs::set_rule_enabled(world, &switched.name, switched.was_on);
+        if let Some(off) = switched.started_off
+            && let Some(table) = world.resource_mut::<Rules>()
+        {
+            table.preset(switched.name, off);
         }
     }
 }
@@ -81,11 +109,17 @@ pub fn capture(world: &World) -> BTreeMap<String, bool> {
     let Some(rules) = world.resource::<Rules>() else {
         return BTreeMap::new();
     };
+    let starts_off = |name: &str| {
+        world
+            .resource::<SceneRules>()
+            .and_then(|scene| scene.0.iter().find(|s| s.name == name)?.started_off)
+            .unwrap_or_else(|| rules.starts_off(name))
+    };
     rules
         .iter()
         .filter_map(|(name, entity)| {
             let rule = world.get::<Rule>(entity)?;
-            (rule.enabled == rules.starts_off(name)).then(|| (name.to_owned(), rule.enabled))
+            (rule.enabled == starts_off(name)).then(|| (name.to_owned(), rule.enabled))
         })
         .collect()
 }
@@ -144,5 +178,22 @@ mod tests {
             Some(ackee_ecs::RuleState::On)
         );
         assert!(!world.resource::<Rules>().unwrap().starts_off("later"));
+    }
+
+    /// A startup scene switches rules before the schedule has made them. A save records the
+    /// switch, and the next scene starts from how the game does.
+    #[test]
+    fn a_scene_loaded_before_its_rules_exist_is_saved_and_undone() {
+        let (mut schedule, mut world) = schedule_with(&["weather"]);
+        apply_scene(&mut world, &BTreeMap::from([("weather".into(), false)]));
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(capture(&world), BTreeMap::from([("weather".into(), false)]));
+        undo_scene(&mut world);
+        assert_eq!(
+            ackee_ecs::rule_state(&world, "weather"),
+            Some(ackee_ecs::RuleState::On)
+        );
+        assert!(!world.resource::<Rules>().unwrap().starts_off("weather"));
+        assert!(capture(&world).is_empty());
     }
 }

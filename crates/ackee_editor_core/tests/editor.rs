@@ -1814,3 +1814,41 @@ fn the_weather_is_edited_in_the_scene_and_in_the_running_game() {
     assert_eq!(weather.time_of_day, 9.0);
     assert_eq!(weather.preset_name(), None);
 }
+
+/// Play starts the scene as the game does: its rule switches and the project's (ADR 0156) are
+/// on, and stopping puts them back.
+#[test]
+fn play_switches_the_rules_the_scene_and_the_project_name() {
+    let assets = demo_copy("play_rules");
+    let dir = assets.parent().unwrap().to_owned();
+    std::fs::write(
+        dir.join("ackee.toml"),
+        "[project]\nname = \"play_rules\"\nlanguage = \"rust\"\n\n[game]\nscene = \
+         \"demo_assets/level.ron\"\n\n[rules]\ndisabled = [\"water\"]\n",
+    )
+    .unwrap();
+    let mut editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            project: Some(dir),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let on = |editor: &Editor, name: &str| {
+        ackee_engine::ecs::rule(editor.world(), name).map(|rule| rule.enabled)
+    };
+    editor.set_rule("physics", Some(false)).unwrap();
+    editor.play();
+    editor.update(Duration::from_secs_f64(1.0 / 60.0));
+    assert_eq!(on(&editor, "physics"), Some(false), "the scene's switch");
+    assert_eq!(on(&editor, "water"), Some(false), "the project's switch");
+    editor.stop();
+
+    editor.set_rule("physics", None).unwrap();
+    editor.play();
+    editor.update(Duration::from_secs_f64(1.0 / 60.0));
+    assert_eq!(on(&editor, "physics"), Some(true), "no longer the scene's");
+    assert_eq!(on(&editor, "water"), Some(false));
+    editor.stop();
+}

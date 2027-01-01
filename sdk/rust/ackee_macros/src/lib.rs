@@ -72,6 +72,23 @@ pub fn system(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Makes a function one that rules declared in data call by name (ABI 1.59, ADR 0159): it takes
+/// `&mut Context` first (or not at all), then the rule's `params`, of any type a component's
+/// function takes but an entity. `ctx.entity()` is the entity the rule is for, and `ctx.events()`
+/// what fired it. List it in `ackee::module!`'s `functions:`.
+#[proc_macro_attribute]
+pub fn rule_function(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        return syn::Error::new(Span::call_site(), "`#[rule_function]` takes no arguments")
+            .into_compile_error()
+            .into();
+    }
+    let item = parse_macro_input!(item as syn::ItemFn);
+    expand_rule_function(&item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 /// Makes a `#[repr(i32)]` enum of unit variants usable as a property, array element,
 /// function parameter or result.
 #[proc_macro_derive(Enum)]
@@ -783,6 +800,105 @@ fn is_context(ty: &Type) -> bool {
             .segments
             .last()
             .is_some_and(|segment| segment.ident == "Context")
+}
+
+fn expand_rule_function(item: &syn::ItemFn) -> syn::Result<TokenStream2> {
+    let name = &item.sig.ident;
+    if !matches!(item.sig.output, ReturnType::Default) {
+        return Err(syn::Error::new_spanned(
+            &item.sig.output,
+            "a rule has nowhere to put a result; raise an event or write a component",
+        ));
+    }
+    let mut takes_context = false;
+    let mut params = Vec::new();
+    for (i, input) in item.sig.inputs.iter().enumerate() {
+        let FnArg::Typed(typed) = input else {
+            return Err(syn::Error::new_spanned(
+                input,
+                "a rule function belongs to the module, not to a type",
+            ));
+        };
+        if i == 0 && is_context(&typed.ty) {
+            takes_context = true;
+            continue;
+        }
+        let Pat::Ident(pat) = &*typed.pat else {
+            return Err(syn::Error::new_spanned(
+                &typed.pat,
+                "name function parameters",
+            ));
+        };
+        params.push((pat.ident.clone(), (*typed.ty).clone()));
+    }
+    let label = c_string_literal(name.to_string().trim_start_matches("r#"));
+    let count = params.len();
+    let entries = params.iter().map(|(ident, ty)| {
+        let label = c_string_literal(ident.to_string().trim_start_matches("r#"));
+        let ty = static_lifetimes(ty);
+        quote!(::ackee::__private::ParamEntry::new::<#ty>(#label))
+    });
+    let registrations = params.iter().map(|(_, ty)| {
+        let ty = static_lifetimes(ty);
+        quote!(<#ty as ::ackee::FunctionArg<'static>>::register_types(types);)
+    });
+    let conversions = params.iter().enumerate().map(|(i, (ident, ty))| {
+        quote!(let #ident = <#ty as ::ackee::FunctionArg<'_>>::from_value(*args.get(#i)?)?;)
+    });
+    let idents = params.iter().map(|(ident, _)| ident);
+    let context_arg = takes_context.then(|| quote!(ctx,));
+    let vis = &item.vis;
+    Ok(quote! {
+        #item
+
+        /// The declaration of the function of the same name, for `ackee::module!`'s `functions:`.
+        #[allow(non_camel_case_types)]
+        #[doc(hidden)]
+        #vis struct #name {
+            _private: (),
+        }
+
+        impl #name {
+            unsafe extern "C" fn __ackee_rule_thunk(
+                _object: *mut ::core::ffi::c_void,
+                context: *const ::ackee::ffi::AckeeContext,
+                args: *const ::ackee::ffi::AckeeValue,
+                arg_count: u32,
+                _out: *mut ::ackee::ffi::AckeeValue,
+            ) -> ::ackee::ffi::AckeeStatus {
+                // SAFETY: forwarded engine contract.
+                unsafe {
+                    ::ackee::__private::invoke_rule(context, args, arg_count, #label, |ctx, args| {
+                        let _ = (&ctx, &args);
+                        #(#conversions)*
+                        #name(#context_arg #(#idents),*);
+                        ::core::option::Option::Some(())
+                    })
+                }
+            }
+        }
+
+        impl ::ackee::RuleFunction for #name {
+            fn entry() -> ::ackee::__private::RuleFunctionEntry {
+                static PARAMS: [::ackee::__private::ParamEntry; #count] = [#(#entries),*];
+                fn register(types: &mut ::ackee::__private::TypeRegistry) {
+                    let _ = &types;
+                    #(#registrations)*
+                }
+                ::ackee::__private::RuleFunctionEntry {
+                    entry: ::ackee::__private::FunctionEntry::new(
+                        #label,
+                        0,
+                        &PARAMS,
+                        0,
+                        ::core::option::Option::None,
+                        Self::__ackee_rule_thunk,
+                    ),
+                    register,
+                }
+            }
+        }
+    })
 }
 
 fn expand_functions(mut item: ItemImpl) -> syn::Result<TokenStream2> {

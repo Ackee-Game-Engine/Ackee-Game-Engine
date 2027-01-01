@@ -90,6 +90,21 @@ pub struct FunctionTable {
     pub register: fn(&mut crate::__private::TypeRegistry),
 }
 
+/// A module's own function (ABI 1.59), which a rule in a scene's rules file calls as
+/// `module.name`: a type `#[rule_function]` names as the function is, so `ackee::module!`'s
+/// `functions:` list can name it.
+pub trait RuleFunction {
+    fn entry() -> RuleFunctionEntry;
+}
+
+/// What `#[rule_function]` makes of a function.
+#[derive(Debug, Clone, Copy)]
+pub struct RuleFunctionEntry {
+    pub entry: FunctionEntry,
+    /// Registers enums its parameters use.
+    pub register: fn(&mut crate::__private::TypeRegistry),
+}
+
 impl FunctionTable {
     pub const EMPTY: Self = Self {
         entries: &[],
@@ -127,6 +142,49 @@ pub trait NoTest {
 
 impl<T> NoTest for T {}
 
+/// The arguments of a call, or `None` if one is of no known type.
+///
+/// # Safety
+/// `args` must be null or valid for `arg_count` values, whose strings are valid for the call.
+unsafe fn read_args<'a>(args: *const AckeeValue, arg_count: u32) -> Option<Vec<Value<'a>>> {
+    if arg_count == 0 || args.is_null() {
+        return Some(Vec::new());
+    }
+    // SAFETY: caller contract.
+    let raw = unsafe { std::slice::from_raw_parts(args, arg_count as usize) };
+    // SAFETY: as above.
+    raw.iter().map(|v| unsafe { Value::from_raw(v) }).collect()
+}
+
+/// Runs a rule function's thunk: converts the arguments, calls `f` with the context, and catches
+/// a panic.
+///
+/// # Safety
+/// The engine contract for [`AckeeModuleExt::functions`]: `ctx` is a valid context, and `args` is
+/// valid for `arg_count` values.
+pub unsafe fn invoke_rule(
+    ctx: *const AckeeContext,
+    args: *const AckeeValue,
+    arg_count: u32,
+    name: &'static CStr,
+    f: impl FnOnce(&mut Context<'_>, &[Value<'_>]) -> Option<()>,
+) -> AckeeStatus {
+    // SAFETY: caller contract.
+    let (ctx, values) = unsafe { (&*ctx, read_args(args, arg_count)) };
+    let name = name.to_str().unwrap_or("?");
+    let result = catch_unwind(AssertUnwindSafe(|| f(&mut Context { raw: ctx }, &values?)));
+    let problem = match result {
+        Ok(Some(())) => return ACKEE_OK,
+        Ok(None) => "was called with arguments of the wrong type".to_owned(),
+        Err(payload) => format!("panicked: {}", crate::__private::panic_text(&*payload)),
+    };
+    crate::log(
+        crate::LogLevel::Error,
+        &format!("rule function {name} {problem}"),
+    );
+    ACKEE_ERROR
+}
+
 /// Runs a function thunk: converts the arguments, calls `f` with the component and
 /// context, and writes the result. Panics are caught and reported.
 ///
@@ -142,18 +200,8 @@ pub unsafe fn invoke<T: Component>(
     name: &str,
     f: impl FnOnce(&mut T, &mut Context<'_>, &[Value<'_>]) -> Option<Option<Value<'static>>>,
 ) -> AckeeStatus {
-    let raw_args = if arg_count == 0 || args.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: caller contract.
-        unsafe { std::slice::from_raw_parts(args, arg_count as usize) }
-    };
-    // SAFETY: the values' strings are valid for the call (engine contract).
-    let Some(values) = raw_args
-        .iter()
-        .map(|v| unsafe { Value::from_raw(v) })
-        .collect::<Option<Vec<_>>>()
-    else {
+    // SAFETY: caller contract; the values' strings are valid for the call.
+    let Some(values) = (unsafe { read_args(args, arg_count) }) else {
         return ACKEE_ERROR;
     };
     let result = catch_unwind(AssertUnwindSafe(|| {

@@ -15,6 +15,13 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Rules declared in data (ABI 1.59): a scene's `rules_file` says which function runs when, for
+  which entities and with what parameters, and a change to it needs no build. Modules offer
+  functions with `#[rule_function]` and `ACKEE_RULE_FUNCTION`; a component's functions, visual
+  scripts' included, can be called too. The Systems panel and MCP edit the file, each rule can be
+  switched as `rules.<name>`, and `system_delta` gives a rule's function its time step. See
+  `samples/data_rules_rust` ([Data and systems](docs/book/src/data-and-systems.md#rules-in-a-file)).
+
 - Triggers (ABI 1.58): a system can run when something happened instead of every time its
   stage does: `on_event = "name"`, `on_added`, `on_changed` or `on_removed` with a component.
   `event_send` raises an event with plain data, and an `Events` parameter reads what fired the

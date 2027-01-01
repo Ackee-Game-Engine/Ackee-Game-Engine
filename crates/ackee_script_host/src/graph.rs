@@ -435,6 +435,7 @@ pub(crate) fn load_module(
             data: Vec::new(),
             resources: Vec::new(),
             systems: Vec::new(),
+            functions: Vec::new(),
             abi_minor: ACKEE_API_VERSION_MINOR,
         },
         libraries,

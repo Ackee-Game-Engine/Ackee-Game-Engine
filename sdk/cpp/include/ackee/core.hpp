@@ -8547,6 +8547,7 @@ namespace detail {
 
 struct ComponentAccess {
     static void set_context(Component& component, const AckeeContext* ctx) noexcept { component.ctx_ = ctx; }
+    [[nodiscard]] static void* host(const Component& component) { return component.context().host; }
 };
 
 struct FunctionList;
@@ -8836,6 +8837,29 @@ template <auto Fn>
     };
     return entry;
 }
+
+/// A rule function's thunk (ABI 1.59): the engine passes no object, so the call makes its own.
+template <auto Fn>
+AckeeStatus invoke_rule(void*, const AckeeContext* ctx, const AckeeValue* args, std::uint32_t count,
+                        AckeeValue* out) noexcept {
+    typename MemberFunction<std::remove_cvref_t<decltype(Fn)>>::Class object;
+    return invoke_member<Fn>(&object, ctx, args, count, out);
+}
+
+/// The functions `ACKEE_RULE_FUNCTION` registered.
+inline std::vector<FunctionEntry>& rule_function_registry() {
+    static std::vector<FunctionEntry> entries;
+    return entries;
+}
+
+template <auto Fn>
+struct RuleFunctionRegistrar {
+    RuleFunctionRegistrar(const char* name, const FunctionOptions& options) {
+        FunctionEntry entry = make_function<Fn>(name, options);
+        entry.invoke = &invoke_rule<Fn>;
+        rule_function_registry().push_back(std::move(entry));
+    }
+};
 
 struct EventEntry {
     const char* name;
@@ -9261,6 +9285,24 @@ struct TestRegistrar {
         ext.resource_count = static_cast<std::uint32_t>(resource_infos.size());
         ext.resource_info_size = static_cast<std::uint32_t>(sizeof(AckeeDataInfo));
         ext.resources = resource_infos.empty() ? nullptr : resource_infos.data();
+        // ABI 1.59: the functions rules declared in data call.
+        static std::vector<AckeeFunctionInfo> rule_functions;
+        for (FunctionEntry& function : rule_function_registry()) {
+            function.register_types(types);
+            rule_functions.push_back(AckeeFunctionInfo{
+                function.name,
+                function.flags,
+                static_cast<std::uint32_t>(function.params.size()),
+                function.params.data(),
+                function.return_type,
+                0,
+                function.return_type_name,
+                function.invoke,
+            });
+        }
+        ext.function_count = static_cast<std::uint32_t>(rule_functions.size());
+        ext.function_size = static_cast<std::uint32_t>(sizeof(AckeeFunctionInfo));
+        ext.functions = rule_functions.empty() ? nullptr : rule_functions.data();
         // The enum and struct tables last: data fields add to them.
         ext.enum_count = static_cast<std::uint32_t>(types.enums().size());
         ext.enums = types.enums().data();

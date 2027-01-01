@@ -783,6 +783,21 @@ private:
     std::uint32_t count_ = 0;
 };
 
+/// What a function made by `ACKEE_RULE_FUNCTION` runs in (ABI 1.59): a component's engine access,
+/// with `entity()` the entity the rule is for (null for a rule that is for none).
+class RuleFunction : public Component {
+protected:
+    /// What fired the rule: its one event, or nothing for a rule without a trigger.
+    [[nodiscard]] Events events() const { return Events{detail::ComponentAccess::host(*this)}; }
+    /// The rule's time step in seconds: the fixed step in the fixed update, and otherwise the
+    /// frame's time.
+    [[nodiscard]] float delta_seconds() const {
+        const AckeeApi* api = detail::api_storage();
+        return api->abi_minor >= ACKEE_RULE_FUNCTIONS_MINOR ? api->system_delta(detail::ComponentAccess::host(*this))
+                                                            : 0.0F;
+    }
+};
+
 // ----- Declarations ---------------------------------------------------------------------------
 
 /// `ACKEE_SYSTEM` options.

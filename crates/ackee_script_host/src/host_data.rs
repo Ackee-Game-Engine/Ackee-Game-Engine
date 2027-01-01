@@ -188,6 +188,16 @@ pub(crate) fn insert_current_defaults(world: &mut World, entity: Entity, id: Com
     }
 }
 
+/// Unless ordered otherwise, a stage's module systems run after its behaviours; the schedule
+/// applies it, since it knows whether the stage has them.
+pub(crate) fn default_after(stage: u32) -> Vec<String> {
+    match stage {
+        ACKEE_STAGE_FIXED_UPDATE => vec!["scripts fixed".to_owned()],
+        ACKEE_STAGE_UPDATE => vec!["scripts".to_owned()],
+        _ => Vec::new(),
+    }
+}
+
 pub(crate) fn stage_name(stage: usize) -> &'static str {
     match stage {
         0 => "PreUpdate",
@@ -764,9 +774,25 @@ impl ScriptHost {
             .ok_or("which is no data component")
     }
 
+    /// The component `name` is, as [`ScriptHost::resolve_term`] finds it, or the behaviour.
+    pub(crate) fn resolve_component(
+        &self,
+        world: &mut World,
+        module_name: &str,
+        name: &str,
+    ) -> Result<ComponentId, &'static str> {
+        self.resolve_term(world, module_name, name)
+            .map(|(id, _)| id)
+            .or_else(|why| {
+                self.component_id(&format!("{module_name}.{name}"))
+                    .or_else(|| self.component_id(&self.resolve_type(name).ok()?))
+                    .ok_or(why)
+            })
+    }
+
     /// What makes a system run (ABI 1.58), its text for the editor, and the query's access it
     /// needs. Events and removals are logged from here on.
-    fn resolve_trigger(
+    pub(crate) fn resolve_trigger(
         &self,
         world: &mut World,
         module_name: &str,
@@ -778,17 +804,9 @@ impl ScriptHost {
                 .map_err(|e| e.to_string())
         };
         // A behaviour comes and goes as data does, but its fields' writes are not tracked.
-        let component = |world: &mut World| -> Result<ComponentId, String> {
-            self.resolve_term(world, module_name, subject)
-                .map(|(id, _)| id)
-                .or_else(|why| {
-                    let own = self.component_id(&format!("{module_name}.{subject}"));
-                    own.or_else(|| {
-                        let name = self.resolve_type(subject).ok()?;
-                        self.component_id(&name)
-                    })
-                    .ok_or_else(|| format!("its trigger names `{subject}`, {why}"))
-                })
+        let component = |world: &mut World| {
+            self.resolve_component(world, module_name, subject)
+                .map_err(|why| format!("its trigger names `{subject}`, {why}"))
         };
         Ok(match *kind {
             ACKEE_TRIGGER_ON_EVENT => {
@@ -1043,13 +1061,6 @@ impl ScriptHost {
                 Some(target.clone())
             }
         };
-        // Unless ordered otherwise, a stage's module systems run after its behaviours; the
-        // schedule applies it, since it knows whether the stage has them.
-        let default_after = match def.stage {
-            ACKEE_STAGE_FIXED_UPDATE => vec!["scripts fixed".to_owned()],
-            ACKEE_STAGE_UPDATE => vec!["scripts".to_owned()],
-            _ => Vec::new(),
-        };
         let mut names: Vec<String> = query_text.iter().flatten().cloned().collect();
         names.extend(resource_text.iter().cloned());
         if parallel {
@@ -1074,7 +1085,7 @@ impl ScriptHost {
             before,
             after,
             replaces,
-            default_after,
+            default_after: default_after(def.stage),
             access,
             names,
             runtime,
@@ -1084,8 +1095,10 @@ impl ScriptHost {
         })
     }
 
-    /// Hands every live module system to the schedule, through the world's [`ExternalSystems`].
-    pub(crate) fn publish_systems(&self, world: &mut World) {
+    /// Hands every live module system and the scene's data rules that fit what is loaded to the
+    /// schedule, through the world's [`ExternalSystems`].
+    pub(crate) fn publish_systems(&mut self, world: &mut World) {
+        let rules = self.data_rule_systems(world);
         let systems = self
             .systems
             .iter()
@@ -1118,6 +1131,7 @@ impl ScriptHost {
                     body,
                 }
             })
+            .chain(rules)
             .collect();
         if world.resource::<ExternalSystems>().is_none() {
             world.insert_resource(ExternalSystems::default());

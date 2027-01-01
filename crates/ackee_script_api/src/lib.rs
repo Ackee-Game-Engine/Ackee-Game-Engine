@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 58;
+pub const ACKEE_API_VERSION_MINOR: u32 = 59;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -491,6 +491,9 @@ pub const ACKEE_TRIGGER_ON_ADDED: u32 = 3;
 /// [`AckeeSystemInfo::trigger`]: it runs when its subject was removed from some entity, or an
 /// entity with it was despawned, since it last ran.
 pub const ACKEE_TRIGGER_ON_REMOVED: u32 = 4;
+/// The first minor version where a module offers functions that rules declared in a scene's rules
+/// file call by name (ABI 1.59, ADR 0159): [`AckeeModuleExt::functions`].
+pub const ACKEE_RULE_FUNCTIONS_MINOR: u32 = 59;
 /// The most bytes [`AckeeApi::event_send`] carries.
 pub const ACKEE_EVENT_MAX_DATA: u32 = 4096;
 /// [`AckeeComponentSchema::flags`]: systems may write it.
@@ -1683,6 +1686,19 @@ pub struct AckeeModuleExt {
     /// The module's resources: plain-data singletons under the data components' rules, or
     /// null.
     pub resources: *const AckeeDataInfo,
+
+    // ----- ABI 1.59 -------------------------------------------------------------------------
+    // Read only when the module's `abi_minor` is at least [`ACKEE_RULE_FUNCTIONS_MINOR`] and
+    // `struct_size` reaches past `functions`.
+    pub function_count: u32,
+    /// `sizeof(AckeeFunctionInfo)` as built by the module.
+    pub function_size: u32,
+    /// The module's own functions, which belong to no component, or null. A rule in a scene's
+    /// rules file calls one as `module.name` (ADR 0159). `invoke` gets a null object, and a
+    /// context whose entity is the one the rule is for, zeroed when it is for none; it may make
+    /// every engine call, and [`AckeeApi::system_event`] gives the event that fired the rule.
+    /// `flags` and the return type are not used.
+    pub functions: *const AckeeFunctionInfo,
 }
 
 /// Component callbacks and data added after 1.2.
@@ -6240,6 +6256,12 @@ pub struct AckeeApi {
     /// The `index`th thing that fired the running system, oldest first; false past the end.
     pub system_event:
         unsafe extern "C" fn(host: *mut c_void, index: u32, out: *mut AckeeSystemEvent) -> bool,
+
+    // ----- ABI 1.59 -------------------------------------------------------------------------
+    /// The time step of the running system, or of the rule whose function is running, in
+    /// seconds: the fixed step in the fixed update, and the frame's time in any other stage and
+    /// outside them.
+    pub system_delta: unsafe extern "C" fn(host: *mut c_void) -> f32,
 }
 
 /// One thing that fired a triggered system ([`AckeeApi::system_event`], ABI 1.58).
@@ -7586,7 +7608,6 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeModuleExt, test_count) == 48);
     // 64 through ABI 1.51; the 1.52 data, system and resource tables add 48.
     assert!(std::mem::offset_of!(AckeeModuleExt, data_count) == ACKEE_MODULE_EXT_1_51_SIZE);
-    assert!(size_of::<AckeeModuleExt>() == 112);
     assert!(size_of::<AckeeTestInfo>() == 40);
     // 80 through ABI 1.8; the 1.9 `flags` field and its padding add 8 (88 through 1.48), and
     // the 1.49 requirements 16 more.
@@ -7739,7 +7760,8 @@ const _: () = {
     // ABI 1.58 (ADR 0158): three trigger calls, from `event_send` to `system_event`.
     assert!(std::mem::offset_of!(AckeeApi, event_send) == ACKEE_API_1_57_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, system_event) == ACKEE_API_1_57_SIZE + 2 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_57_SIZE + 3 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, system_delta) == ACKEE_API_1_58_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_58_SIZE + 8);
     assert!(size_of::<AckeeSystemEvent>() == 24);
     assert!(size_of::<AckeePhysicsEventData>() == 8);
     assert!(size_of::<AckeeContactForceEventData>() == 24);
@@ -7773,6 +7795,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeSystemInfo, trigger) == 96);
     assert!(size_of::<AckeeSystemInfo>() == 120);
     assert!(size_of::<AckeeDataInfo>() == 64);
+    // ABI 1.59 appended the module's functions; a module built before it declares 112 bytes.
+    assert!(std::mem::offset_of!(AckeeModuleExt, function_count) == ACKEE_MODULE_EXT_1_52_SIZE);
+    assert!(size_of::<AckeeModuleExt>() == ACKEE_MODULE_EXT_1_52_SIZE + 16);
     assert!(size_of::<AckeeLatencyReport>() == 56);
     assert!(align_of::<AckeeLatencyReport>() == 8);
     assert!(std::mem::offset_of!(AckeeLatencyReport, frame) == 8);
@@ -7994,9 +8019,17 @@ pub const ACKEE_API_1_55_SIZE: usize = 4800;
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_56_SIZE: usize = 4840;
 
+/// The size of [`AckeeModuleExt`] as ABI 1.52 laid it out, which is where 1.59's fields begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_MODULE_EXT_1_52_SIZE: usize = 112;
+
 /// The size of [`AckeeApi`] as ABI 1.57 laid it out, which is where the 1.58 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_57_SIZE: usize = 4872;
+
+/// The size of [`AckeeApi`] as ABI 1.58 laid it out, which is where the 1.59 entry begins.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_58_SIZE: usize = 4896;
 
 #[cfg(test)]
 mod tests {

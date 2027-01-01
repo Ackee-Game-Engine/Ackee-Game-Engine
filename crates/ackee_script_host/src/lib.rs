@@ -94,6 +94,8 @@ mod api_weather_map;
 mod api_world_origin;
 mod bindings;
 mod data;
+mod data_rules;
+pub use data_rules::{DataRuleStatus, RuleFunction};
 mod debug_shapes;
 mod host_data;
 pub use host_data::{EngineField, EngineTerm, SystemSummary};
@@ -267,6 +269,10 @@ pub struct ScriptHost {
     resource_by_name: HashMap<String, usize>,
     /// Module systems (ABI 1.52), in the order the schedule is given them.
     systems: Vec<systems::ModuleSystem>,
+    /// Modules' own functions (ABI 1.59), by `module.name`, which data rules call.
+    module_functions: std::collections::BTreeMap<String, data_rules::ModuleFunction>,
+    /// The scene's rules file (ADR 0159).
+    data_rules: data_rules::DataRules,
 }
 
 /// Input for a script's entity from somewhere other than this machine's devices: on a
@@ -1573,6 +1579,8 @@ impl ScriptHost {
             resource_types: Vec::new(),
             resource_by_name: HashMap::new(),
             systems: Vec::new(),
+            module_functions: Default::default(),
+            data_rules: Default::default(),
         }
     }
 
@@ -2169,6 +2177,7 @@ impl ScriptHost {
         // Data components, resources and systems (ABI 1.52), after the behaviours so a system's
         // checks see every type. A refusal takes the whole module back out.
         let module_name = def.info.name.clone();
+        self.register_functions(module_index, &module_name, &def.functions, def.abi_minor);
         let registered = self
             .register_data(world, module_index, &module_name, &def.data, def.abi_minor)
             .and_then(|_| {
@@ -2186,6 +2195,7 @@ impl ScriptHost {
         self.publish_data_defaults(world);
         if let Err(error) = registered {
             self.retire_data(world, module_index);
+            self.end_functions(module_index);
             self.publish_data_defaults(world);
             for system in &self.systems {
                 if system.module == module_index {
@@ -3737,6 +3747,7 @@ impl ScriptHost {
         // Its systems stop before the old code goes (a body the schedule still holds for the
         // rest of a stage sees the flag and returns); the new ones are handed over below.
         self.end_systems(world, module_index);
+        self.end_functions(module_index);
         let old_library = std::mem::replace(&mut self.modules[module_index].library, new_library);
         old_library.unload();
         self.modules[module_index].info = def.info.clone();
@@ -3745,6 +3756,7 @@ impl ScriptHost {
         let reloaded = self.reload_data(world, module_index, &old_name, &def, &mut report);
         self.publish_data_defaults(world);
         reloaded?;
+        self.register_functions(module_index, &old_name, &def.functions, def.abi_minor);
         self.register_systems(world, module_index, &old_name, &def.systems, def.abi_minor)?;
 
         for component in &def.components {
@@ -3755,6 +3767,10 @@ impl ScriptHost {
             }
         }
         self.modules[module_index].types = new_types;
+        if !report.types_added.is_empty() {
+            // A data rule may name a type that has just come.
+            self.publish_systems(world);
+        }
         // What its components require (ABI 1.49), read again: the old declarations end, and
         // the new ones are met from now on with whatever else was waiting.
         self.end_declared(world, |module| module == module_index);
@@ -3803,8 +3819,10 @@ impl ScriptHost {
     /// Destroys every script instance in `world` and unloads all modules.
     pub fn unload_all(&mut self, world: &mut World) {
         // Systems stop first, then data leaves its entities (Phase 26).
+        self.clear_data_rules(world);
         for index in 0..self.modules.len() {
             self.end_systems(world, index);
+            self.end_functions(index);
             self.retire_data(world, index);
         }
         self.publish_data_defaults(world);

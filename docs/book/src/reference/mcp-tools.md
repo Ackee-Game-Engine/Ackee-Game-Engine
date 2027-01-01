@@ -893,6 +893,68 @@ Permission: `edit`
 
 Returns: the rule as it now stands, as `scene.rules` gives it.
 
+### `scene.data_rules`
+
+Lists the rules the scene's rules file declares (ADR 0159), what is wrong with any that would not run, and the functions a rule can call.
+
+A rule calls a function by name when its trigger fires, or on every run of its stage, for each entity with the components it names. Each is also a rule of the schedule, `rules.<name>`, which `scene.set_rule` switches.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `file` (null when the scene has none); `rules`: each as `scene.set_data_rule` takes it, with `problem` (null when it runs) and, while playing, `calls`; `functions`: `{ name, params: [{ name, type }], component }`.
+
+### `scene.set_data_rule`
+
+Writes a rule to the scene's rules file (ADR 0159), as one undo step.
+
+A rule of the same name is replaced whole; give `replaces` to rename one. A scene without a rules file gets one beside it. A rule that names something no loaded module has is still written, and `problem` says what.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | Unique in the file |
+| `call` | string | required | `my_game.open_door`, or a component's function: `my_game.Door.open` |
+| `params` | any | optional | An object: the function's parameters by name |
+| `trigger` | every_run \| event \| added \| changed \| removed | optional | What makes it run; `every_run` when left out |
+| `subject` | string | optional | The trigger's event or component: `physics.CollisionBegin`, `Health` |
+| `with` | array<string> | optional | Components an entity must have for the rule to be for it |
+| `without` | array<string> | optional | Components it must not have |
+| `stage` | PreUpdate \| FixedUpdate \| Update \| PostUpdate | optional | `Update` when left out |
+| `before` | array<string> | optional | Rules of the stage it runs before |
+| `after` | array<string> | optional | Rules of the stage it runs after |
+| `replaces` | string | optional | The rule it takes the place of |
+
+Returns: the rule as `scene.data_rules` lists it.
+
+### `scene.remove_data_rule`
+
+Takes a rule out of the scene's rules file, as one undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The rule's name |
+
+Returns: what `scene.data_rules` gives afterwards.
+
+### `scene.set_rules_file`
+
+Points the scene at another rules file, as one undo step.
+
+Several scenes may share one. Leave `path` out to take the file off the scene; the file itself stays.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | optional | Relative to the asset directory: `town.data_rules.ron` |
+
+Returns: what `scene.data_rules` gives afterwards.
+
 ## `sky`
 
 ### `sky.create`

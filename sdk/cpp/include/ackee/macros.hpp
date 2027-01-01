@@ -236,6 +236,27 @@ private:
     [[maybe_unused]] static const ::ackee::detail::SystemRegistrar<&Function> ACKEE_DETAIL_CONCAT(     \
         ackee_system_, __LINE__){#Function, ::ackee::detail::system_options(__VA_ARGS__)}
 
+/// A function that rules declared in data call by name, as `module.Name` (ABI 1.59, ADR 0159).
+/// Its parameters are the rule's `params`, of any type a component's function takes but an
+/// entity; `ackee::params` names them. The body has a component's engine access, with `entity()`
+/// the entity the rule is for and `events()` what fired it.
+///
+///     ACKEE_RULE_FUNCTION(set_light, (float lumens), ackee::params("lumens")) {
+///         if (auto* light = data_mut<ackee::PointLight>(entity())) {
+///             light->intensity = lumens;
+///         }
+///     }
+#define ACKEE_RULE_FUNCTION(Name, Parameters, ...)                                                     \
+    namespace {                                                                                        \
+    struct ackee_rule_##Name final : ::ackee::RuleFunction {                                           \
+        static constexpr const char* ackee_type_name = #Name;                                          \
+        void call Parameters;                                                                          \
+    };                                                                                                 \
+    [[maybe_unused]] const ::ackee::detail::RuleFunctionRegistrar<&ackee_rule_##Name::call>            \
+        ackee_rule_registrar_##Name{#Name, ::ackee::detail::function_options(__VA_ARGS__)};            \
+    }                                                                                                  \
+    void ackee_rule_##Name::call Parameters
+
 /// `ACKEE_SYSTEM` with a name of its own, for a function whose name cannot be the system's
 /// (`ACKEE_SYSTEM_NAMED(catch_, "catch", ackee::update)`).
 #define ACKEE_SYSTEM_NAMED(Function, Name, ...)                                                        \

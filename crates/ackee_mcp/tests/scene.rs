@@ -478,6 +478,55 @@ fn rules_are_listed_and_switched_in_the_scene() {
     assert!(message.contains("no rule is called `fysics`"), "{message}");
 }
 
+/// ADR 0159: the scene's rules file is made, changed and taken apart through the tools.
+#[test]
+fn data_rules_are_written_to_the_scenes_rules_file() {
+    let (dir, _session, mut harness) = harness("data_rules_tools");
+    let listed = ok(&harness.call("scene.data_rules", json!({}))).clone();
+    assert_eq!(listed["file"], Value::Null);
+    assert_eq!(listed["rules"], json!([]));
+
+    let rule = json!({
+        "name": "open", "call": "game.open", "trigger": "event", "subject": "door.knock",
+        "with": ["Door"], "params": { "speed": 2.0 },
+    });
+    let made = ok(&harness.call("scene.set_data_rule", rule)).clone();
+    // Written although no module has the function, and it says so.
+    assert!(
+        made["problem"].as_str().unwrap().contains("`game.open`"),
+        "{made}"
+    );
+    let listed = ok(&harness.call("scene.data_rules", json!({}))).clone();
+    let file = listed["file"]
+        .as_str()
+        .expect("the scene has a file now")
+        .to_owned();
+    assert!(file.ends_with(".data_rules.ron"), "{file}");
+    assert_eq!(listed["rules"][0]["subject"], "door.knock");
+    assert_eq!(listed["rules"][0]["params"]["speed"], 2.0);
+
+    let renamed = json!({ "name": "knock", "call": "game.open", "replaces": "open" });
+    ok(&harness.call("scene.set_data_rule", renamed));
+    let listed = ok(&harness.call("scene.data_rules", json!({}))).clone();
+    assert_eq!(listed["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["rules"][0]["trigger"], "every_run");
+    harness.call("scene.undo", json!({}));
+    let listed = ok(&harness.call("scene.data_rules", json!({}))).clone();
+    assert_eq!(listed["rules"][0]["name"], "open");
+
+    let message = failed(&harness.call(
+        "scene.set_data_rule",
+        json!({ "name": "x", "call": "game.open", "trigger": "added" }),
+    ));
+    assert!(message.contains("needs a `subject`"), "{message}");
+    ok(&harness.call("scene.remove_data_rule", json!({ "name": "open" })));
+    let message = failed(&harness.call("scene.remove_data_rule", json!({ "name": "open" })));
+    assert!(message.contains("no rule is called `open`"), "{message}");
+    let listed = ok(&harness.call("scene.set_rules_file", json!({}))).clone();
+    assert_eq!(listed["file"], Value::Null);
+    drop(dir);
+}
+
 // ----- Saving --------------------------------------------------------------------------------
 
 /// The roadmap's test: a scene edited through the tools saves byte for byte what the editor

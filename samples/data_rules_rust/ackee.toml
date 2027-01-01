@@ -1,0 +1,9 @@
+[project]
+name = "data_rules_rust"
+language = "rust"
+
+[game]
+scene = "../data_rules_assets/level.ron"
+
+[window]
+title = "Ackee Data Rules (Rust)"

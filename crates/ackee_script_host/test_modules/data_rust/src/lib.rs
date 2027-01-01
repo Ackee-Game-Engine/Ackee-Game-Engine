@@ -271,6 +271,39 @@ impl Behaviour for Walker {
     }
 }
 
+#[ackee::functions]
+impl Walker {
+    /// A component's function that a data rule calls.
+    #[function]
+    fn scale(&mut self, factor: f32) {
+        self.velocity *= factor;
+    }
+}
+
+/// Adds to the pulse of the entity the rule is for, and what its event carried.
+#[rule_function]
+fn bump(ctx: &mut Context, amount: u32) {
+    let carried: u32 = ctx
+        .events()
+        .iter()
+        .filter_map(|e| e.data::<Ping>())
+        .map(|p| p.amount)
+        .sum();
+    let entity = ctx.entity();
+    if let Some(pulse) = ctx.get_mut::<Pulse>(entity) {
+        pulse.beats += amount + carried;
+    }
+}
+
+/// Counts calls for the world, with every kind of parameter a literal writes simply.
+#[rule_function]
+fn note(ctx: &mut Context, by: u32, loud: bool, name: &str) {
+    let by = by + u32::from(loud) + name.len() as u32;
+    if let Some(heard) = ctx.resource_mut::<Heard>() {
+        heard.pings += by;
+    }
+}
+
 /// Sends every even-numbered crowd agent to one place: a crowd's agents as data (Phase 67a).
 #[system(stage = fixed_update)]
 fn regroup(mut agents: Query<&mut CrowdAgentData>) {
@@ -388,6 +421,7 @@ ackee::module!(
         integrate, decay, count, spawn_children, expire, census, cap, capped, regroup, on_ping,
         on_echo, on_fresh, on_beat, on_gone,
     ],
+    functions: [bump, note],
 );
 
 #[cfg(data_variant_b)]
@@ -400,4 +434,5 @@ ackee::module!(
         integrate, decay, count, spawn_children, census, cap, capped, regroup, on_ping, on_echo,
         on_fresh, on_beat, on_gone,
     ],
+    functions: [note],
 );

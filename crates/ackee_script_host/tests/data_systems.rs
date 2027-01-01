@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use ackee_ecs::{Entity, ExternalBody, ExternalSystems, World};
 use ackee_reflect::PropertyValue;
 use ackee_scene::Transform;
+use ackee_scene::rules_file::RulesFile;
 use ackee_script_api::{ACKEE_OBSERVE_ADDED, ACKEE_OBSERVE_REMOVED};
 use ackee_script_host::ScriptHost;
 
@@ -958,6 +959,218 @@ fn triggered_systems_run_when_something_happened() {
             lang.name
         );
     });
+}
+
+/// A rules file's text, with `MODULE` standing for the module's name.
+fn rules(lang: &Lang, text: &str) -> RulesFile {
+    RulesFile::parse(&text.replace("MODULE", lang.name)).expect("the rules read")
+}
+
+fn set_rules(world: &mut World, rules: &RulesFile) {
+    world.resource_scope::<ScriptHost, _>(|world, host| {
+        host.set_data_rules(world, "test.ron", rules);
+    });
+}
+
+/// ADR 0159: rules in a file call a module's functions and a component's, for the entities and
+/// on the events the file says.
+#[test]
+fn rules_in_data_call_functions_by_name() {
+    both(|lang| {
+        let mut world = world_with_module(lang);
+        let mut runner = Runner::default();
+        let (pulse, walker) = (lang.q("Pulse"), lang.q("Walker"));
+        let file = rules(
+            lang,
+            r#"(rules: [
+                (name: "every", with: ["Pulse"], without: ["Health"], call: "MODULE.bump",
+                 params: {"amount": 1}),
+                (name: "pinged", on: Event("ping"), with: ["Pulse"], call: "MODULE.bump",
+                 params: {"amount": 100}, after: ["rules.every"]),
+                (name: "noted", on: Event("ping"), call: "MODULE.note",
+                 params: {"by": 10, "loud": true, "name": "four"}),
+                (name: "slow", on: Added("Walker"), call: "MODULE.Walker.scale",
+                 params: {"factor": 0.5}),
+            ])"#,
+        );
+        let (a, b, c) = (world.spawn(), world.spawn(), world.spawn());
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.add_script(world, a, &pulse).unwrap();
+            host.add_script(world, b, &pulse).unwrap();
+            host.add_script(world, b, &lang.q("Health")).unwrap();
+            host.add_script(world, c, &walker).unwrap();
+            let fast = PropertyValue::Vec3([8.0, 0.0, 0.0]);
+            host.set_property(world, c, &walker, "velocity", fast)
+                .unwrap();
+        });
+        set_rules(&mut world, &file);
+        for status in host(&world).data_rules() {
+            assert_eq!(status.problem, None, "{} {}", lang.name, status.desc.name);
+        }
+        let beats =
+            |world: &World, e: Entity| match host(world).get_property(world, e, &pulse, "beats") {
+                Some(PropertyValue::U32(n)) => n,
+                other => panic!("{other:?}"),
+            };
+        let frame = |world: &mut World, runner: &mut Runner| update(world, runner, 1.0 / 60.0);
+
+        frame(&mut world, &mut runner);
+        frame(&mut world, &mut runner);
+        assert_eq!(
+            (beats(&world, a), beats(&world, b)),
+            (2, 0),
+            "{}",
+            lang.name
+        );
+        // Added once, so scaled once.
+        assert_eq!(
+            host(&world).get_property(&world, c, &walker, "velocity"),
+            Some(PropertyValue::Vec3([4.0, 0.0, 0.0])),
+            "{}",
+            lang.name
+        );
+
+        // An entity's event is for that entity; the world's is for every match; and one on an
+        // entity the rule is not for calls nothing.
+        world.send_event(Some(b), "ping", &5u32.to_ne_bytes());
+        frame(&mut world, &mut runner);
+        assert_eq!(
+            (beats(&world, a), beats(&world, b)),
+            (3, 105),
+            "{}",
+            lang.name
+        );
+        world.send_event(None, "ping", &7u32.to_ne_bytes());
+        frame(&mut world, &mut runner);
+        assert_eq!(
+            (beats(&world, a), beats(&world, b)),
+            (111, 212),
+            "{}",
+            lang.name
+        );
+        world.send_event(Some(c), "ping", &[]);
+        frame(&mut world, &mut runner);
+        assert_eq!(
+            (beats(&world, a), beats(&world, b)),
+            (112, 212),
+            "{}",
+            lang.name
+        );
+        // `on_ping` heard three pings, and `note` added 10, 1 and the name's length for each.
+        assert_eq!(
+            host(&world)
+                .resource_properties(&world, &lang.q("Heard"))
+                .into_iter()
+                .find(|(name, _)| name == "pings")
+                .map(|(_, value)| value),
+            Some(PropertyValue::U32(3 + 3 * 15)),
+            "{}",
+            lang.name
+        );
+
+        // Gone with the scene.
+        world.resource_scope::<ScriptHost, _>(|world, host| host.clear_data_rules(world));
+        frame(&mut world, &mut runner);
+        assert_eq!(beats(&world, a), 112, "{}", lang.name);
+        assert!(host(&world).data_rules().is_empty());
+    });
+}
+
+/// A rule that does not fit what is loaded says why, and the others run.
+#[test]
+fn a_bad_rule_is_refused_by_name_and_the_rest_run() {
+    both(|lang| {
+        let mut world = world_with_module(lang);
+        let file = rules(
+            lang,
+            r#"(rules: [
+                (name: "function", call: "MODULE.nothing"),
+                (name: "missing", call: "MODULE.bump"),
+                (name: "unknown", call: "MODULE.bump", params: {"amount": 1, "size": 2}),
+                (name: "type", call: "MODULE.bump", params: {"amount": "lots"}),
+                (name: "component", with: ["Plse"], call: "MODULE.bump", params: {"amount": 1}),
+                (name: "entity", call: "MODULE.Watcher.seen", params: {"subject": 0}),
+                (name: "order", after: ["rules.nobody"], call: "MODULE.bump", params: {"amount": 1}),
+                (name: "trigger", on: Changed("Nobody"), call: "MODULE.bump", params: {"amount": 1}),
+                (name: "good", with: ["Pulse"], call: "MODULE.bump", params: {"amount": 1}),
+            ])"#,
+        );
+        set_rules(&mut world, &file);
+        let wanted = [
+            Some("which no loaded module has"),
+            Some("needs the parameter `amount`"),
+            Some("has no parameter `size`"),
+            Some("the parameter `amount`"),
+            Some("`Plse`, which is no component"),
+            Some("takes an entity as `subject`"),
+            Some("`rules.nobody`, which is no rule"),
+            Some("its trigger names `Nobody`"),
+            None,
+        ];
+        let statuses = host(&world).data_rules();
+        assert_eq!(statuses.len(), wanted.len());
+        for (status, wanted) in statuses.iter().zip(wanted) {
+            match (&status.problem, wanted) {
+                (None, None) => {}
+                (Some(problem), Some(wanted)) if problem.contains(wanted) => {}
+                other => panic!("{} {}: {other:?}", lang.name, status.desc.name),
+            }
+        }
+        let labels: Vec<String> = world
+            .resource::<ExternalSystems>()
+            .unwrap()
+            .systems()
+            .iter()
+            .map(|s| s.label.clone())
+            .filter(|l| l.starts_with("rules."))
+            .collect();
+        assert_eq!(labels, ["rules.good"]);
+    });
+}
+
+/// A rule follows its function through a reload: gone with it, and back with it, without an old
+/// event firing it again.
+#[test]
+fn data_rules_are_checked_again_when_a_module_reloads() {
+    let dir = common::scratch_dir("data_rules_reload");
+    let module = dir.join(common::library_file_name("data_rust"));
+    common::copy(&common::data_rust("a"), &module);
+    let mut lang = rust();
+    lang.path = module.clone();
+    let mut world = world_with_module(&lang);
+    let mut runner = Runner::default();
+    let e = world.spawn();
+    world.resource_scope::<ScriptHost, _>(|world, host| {
+        host.add_script(world, e, "data_rust.Pulse").unwrap();
+    });
+    let file = rules(
+        &lang,
+        r#"(rules: [(name: "pinged", on: Event("ping"), with: ["Pulse"], call: "MODULE.bump",
+                     params: {"amount": 1})])"#,
+    );
+    set_rules(&mut world, &file);
+    world.send_event(Some(e), "ping", &[]);
+    update(&mut world, &mut runner, 0.1);
+    assert_eq!(host(&world).data_rules()[0].calls, 1);
+
+    let id = host(&world)
+        .modules()
+        .find(|(_, info)| info.name == "data_rust")
+        .unwrap()
+        .0;
+    // Build `b` has no `bump`.
+    for (build, problem) in [("b", true), ("a", false)] {
+        common::copy(&common::data_rust(build), &module);
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.reload_module(world, id).unwrap();
+        });
+        assert_eq!(host(&world).data_rules()[0].problem.is_some(), problem);
+        update(&mut world, &mut runner, 0.1);
+        assert_eq!(host(&world).data_rules()[0].calls, 1, "no old event again");
+    }
+    world.send_event(Some(e), "ping", &[]);
+    update(&mut world, &mut runner, 0.1);
+    assert_eq!(host(&world).data_rules()[0].calls, 2);
 }
 
 #[test]

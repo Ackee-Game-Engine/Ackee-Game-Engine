@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 58
+#define ACKEE_API_VERSION_MINOR 59
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -573,6 +573,10 @@
 // [`AckeeSystemInfo::trigger`]: it runs when its subject was removed from some entity, or an
 // entity with it was despawned, since it last ran.
 #define ACKEE_TRIGGER_ON_REMOVED 4
+
+// The first minor version where a module offers functions that rules declared in a scene's rules
+// file call by name (ABI 1.59, ADR 0159): [`AckeeModuleExt::functions`].
+#define ACKEE_RULE_FUNCTIONS_MINOR 59
 
 // The most bytes [`AckeeApi::event_send`] carries.
 #define ACKEE_EVENT_MAX_DATA 4096
@@ -1752,8 +1756,14 @@
 // The size of [`AckeeApi`] as ABI 1.56 laid it out, which is where the 1.57 entries begin.
 #define ACKEE_API_1_56_SIZE 4840
 
+// The size of [`AckeeModuleExt`] as ABI 1.52 laid it out, which is where 1.59's fields begin.
+#define ACKEE_MODULE_EXT_1_52_SIZE 112
+
 // The size of [`AckeeApi`] as ABI 1.57 laid it out, which is where the 1.58 entries begin.
 #define ACKEE_API_1_57_SIZE 4872
+
+// The size of [`AckeeApi`] as ABI 1.58 laid it out, which is where the 1.59 entry begins.
+#define ACKEE_API_1_58_SIZE 4896
 
 typedef int32_t AckeeStatus;
 
@@ -5866,6 +5876,10 @@ typedef struct {
     uint32_t (*system_event_count)(void *host);
     // The `index`th thing that fired the running system, oldest first; false past the end.
     bool (*system_event)(void *host, uint32_t index, AckeeSystemEvent *out);
+    // The time step of the running system, or of the rule whose function is running, in
+    // seconds: the fixed step in the fixed update, and the frame's time in any other stage and
+    // outside them.
+    float (*system_delta)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -6211,6 +6225,15 @@ typedef struct {
     // The module's resources: plain-data singletons under the data components' rules, or
     // null.
     const AckeeDataInfo *resources;
+    uint32_t function_count;
+    // `sizeof(AckeeFunctionInfo)` as built by the module.
+    uint32_t function_size;
+    // The module's own functions, which belong to no component, or null. A rule in a scene's
+    // rules file calls one as `module.name` (ADR 0159). `invoke` gets a null object, and a
+    // context whose entity is the one the rule is for, zeroed when it is for none; it may make
+    // every engine call, and [`AckeeApi::system_event`] gives the event that fired the rule.
+    // `flags` and the return type are not used.
+    const AckeeFunctionInfo *functions;
 } AckeeModuleExt;
 
 // What `ackee_module_init` returns.

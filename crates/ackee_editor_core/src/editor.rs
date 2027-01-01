@@ -1997,7 +1997,7 @@ impl Editor {
                 }
             }
             // The scene's switches take effect when it is played.
-            Edit::Rules { .. } => {}
+            Edit::Rules { .. } | Edit::RulesFile { .. } => {}
             Edit::Resources { after, .. } => {
                 ackee_engine::data_systems::apply_resources(&mut self.world, after);
             }
@@ -3588,6 +3588,10 @@ impl Editor {
         let resources =
             ackee_engine::data_systems::scene_resources(&self.world, &self.document.resources);
         ackee_engine::data_systems::apply_resources(&mut self.world, &resources);
+        if let Some(path) = self.document.rules_file.clone() {
+            let root = self.asset_root.clone();
+            ackee_engine::data_rules::load_scene_file(&mut self.world, &path, &root);
+        }
         ackee_engine::rules::apply_scene(&mut self.world, &self.document.rules);
     }
 

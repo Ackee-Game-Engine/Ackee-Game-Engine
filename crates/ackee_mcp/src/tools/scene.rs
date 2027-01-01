@@ -767,6 +767,114 @@ pub const TOOLS: &[ToolDesc] = &[
         read_only: false,
         long_running: false,
     },
+    ToolDesc {
+        name: "scene.data_rules",
+        title: "The scene's data rules",
+        summary: "Lists the rules the scene's rules file declares (ADR 0159), what is wrong with \
+                  any that would not run, and the functions a rule can call.",
+        details: "A rule calls a function by name when its trigger fires, or on every run of its \
+                  stage, for each entity with the components it names. Each is also a rule of the \
+                  schedule, `rules.<name>`, which `scene.set_rule` switches.",
+        permission: Permission::Read,
+        params: &[],
+        result: "`file` (null when the scene has none); `rules`: each as `scene.set_data_rule` \
+                 takes it, with `problem` (null when it runs) and, while playing, `calls`; \
+                 `functions`: `{ name, params: [{ name, type }], component }`.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.set_data_rule",
+        title: "Add or change a data rule",
+        summary: "Writes a rule to the scene's rules file (ADR 0159), as one undo step.",
+        details: "A rule of the same name is replaced whole; give `replaces` to rename one. A \
+                  scene without a rules file gets one beside it. A rule that names something no \
+                  loaded module has is still written, and `problem` says what.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("name", ParamType::Text, "Unique in the file"),
+            Param::required(
+                "call",
+                ParamType::Text,
+                "`my_game.open_door`, or a component's function: `my_game.Door.open`",
+            ),
+            Param::optional(
+                "params",
+                ParamType::Any,
+                "An object: the function's parameters by name",
+            ),
+            Param::optional(
+                "trigger",
+                ParamType::Enum(&["every_run", "event", "added", "changed", "removed"]),
+                "What makes it run; `every_run` when left out",
+            ),
+            Param::optional(
+                "subject",
+                ParamType::Text,
+                "The trigger's event or component: `physics.CollisionBegin`, `Health`",
+            ),
+            Param::optional(
+                "with",
+                ParamType::Array(&ParamType::Text),
+                "Components an entity must have for the rule to be for it",
+            ),
+            Param::optional(
+                "without",
+                ParamType::Array(&ParamType::Text),
+                "Components it must not have",
+            ),
+            Param::optional(
+                "stage",
+                ParamType::Enum(&["PreUpdate", "FixedUpdate", "Update", "PostUpdate"]),
+                "`Update` when left out",
+            ),
+            Param::optional(
+                "before",
+                ParamType::Array(&ParamType::Text),
+                "Rules of the stage it runs before",
+            ),
+            Param::optional(
+                "after",
+                ParamType::Array(&ParamType::Text),
+                "Rules of the stage it runs after",
+            ),
+            Param::optional(
+                "replaces",
+                ParamType::Text,
+                "The rule it takes the place of",
+            ),
+        ],
+        result: "the rule as `scene.data_rules` lists it.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.remove_data_rule",
+        title: "Remove a data rule",
+        summary: "Takes a rule out of the scene's rules file, as one undo step.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[Param::required("name", ParamType::Text, "The rule's name")],
+        result: "what `scene.data_rules` gives afterwards.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.set_rules_file",
+        title: "Name the scene's rules file",
+        summary: "Points the scene at another rules file, as one undo step.",
+        details: "Several scenes may share one. Leave `path` out to take the file off the scene; \
+                  the file itself stays.",
+        permission: Permission::Edit,
+        params: &[Param::optional(
+            "path",
+            ParamType::Text,
+            "Relative to the asset directory: `town.data_rules.ron`",
+        )],
+        result: "what `scene.data_rules` gives afterwards.",
+        read_only: false,
+        long_running: false,
+    },
 ];
 
 const RESOURCES: &[ResourceDesc] = &[ResourceDesc {
@@ -842,6 +950,18 @@ impl ToolSet for SceneTools {
             "scene.set_globals" => set_globals(session, args),
             "scene.rules" => Ok(ToolOutput::json(rules_json(session.editor_mut()))),
             "scene.set_rule" => set_rule(session, args),
+            "scene.data_rules" => data_rules_output(session),
+            "scene.set_data_rule" => set_data_rule(session, args),
+            "scene.remove_data_rule" => {
+                let name = args.text("name")?.to_owned();
+                failed(session.editor_mut().remove_data_rule(&name))?;
+                data_rules_output(session)
+            }
+            "scene.set_rules_file" => {
+                let path = args.opt_text("path")?.map(str::to_owned);
+                failed(session.editor_mut().set_rules_file(path))?;
+                data_rules_output(session)
+            }
             "scene.resources" => Ok(ToolOutput::json(resources_json(session.editor()))),
             "scene.set_resource" => set_resource(session, args),
             "scene.schedule" => Ok(ToolOutput::json(schedule_json(session.editor_mut()))),
@@ -2060,6 +2180,131 @@ fn set_rule(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError>
         .find(|r| r.name == name)
         .expect("checked above");
     Ok(ToolOutput::json(rule_json(&rule)))
+}
+
+fn data_rule_json(row: &ackee_editor_core::DataRuleRow) -> Value {
+    use ackee_engine::scene::rules_file::RuleTrigger as On;
+    let rule = &row.desc;
+    let (trigger, subject) = match &rule.on {
+        On::EveryRun => ("every_run", None),
+        On::Event(name) => ("event", Some(name)),
+        On::Added(name) => ("added", Some(name)),
+        On::Changed(name) => ("changed", Some(name)),
+        On::Removed(name) => ("removed", Some(name)),
+    };
+    let params: Map<String, Value> = rule
+        .params
+        .iter()
+        .map(|(name, literal)| (name.clone(), value::literal_json(literal)))
+        .collect();
+    serde_json::json!({
+        "name": rule.name,
+        "stage": format!("{:?}", rule.stage),
+        "trigger": trigger,
+        "subject": subject,
+        "with": rule.with,
+        "without": rule.without,
+        "call": rule.call,
+        "params": params,
+        "before": rule.before,
+        "after": rule.after,
+        "problem": row.problem,
+        "calls": row.calls,
+    })
+}
+
+fn data_rules_output(session: &mut Session) -> Result<ToolOutput, ToolError> {
+    let editor = session.editor_mut();
+    let rules: Vec<Value> = failed(editor.data_rules())?
+        .iter()
+        .map(data_rule_json)
+        .collect();
+    let functions: Vec<Value> = editor
+        .rule_functions()
+        .iter()
+        .map(|f| {
+            let params: Vec<Value> = f
+                .desc
+                .params
+                .iter()
+                .map(|p| serde_json::json!({ "name": p.name, "type": p.ty.to_string() }))
+                .collect();
+            serde_json::json!({ "name": f.name, "params": params, "component": f.component })
+        })
+        .collect();
+    Ok(ToolOutput::json(serde_json::json!({
+        "file": editor.rules_file(),
+        "rules": rules,
+        "functions": functions,
+    })))
+}
+
+fn set_data_rule(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    use ackee_engine::scene::rules_file::{RuleDesc, RuleStage, RuleTrigger};
+    let names = |key: &str| -> Result<Vec<String>, ToolError> {
+        Ok(args
+            .array(key)?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect())
+    };
+    let subject = args.opt_text("subject")?.map(str::to_owned);
+    let trigger = args.opt_text("trigger")?.unwrap_or("every_run");
+    let on = match (trigger, subject) {
+        ("every_run", None) => RuleTrigger::EveryRun,
+        ("every_run", Some(_)) => {
+            return Err(ToolError::new(
+                "`subject` needs a `trigger` other than `every_run`",
+            ));
+        }
+        (kind, None) => {
+            return Err(ToolError::new(format!(
+                "the trigger `{kind}` needs a `subject`: the event or component it is about"
+            )));
+        }
+        ("event", Some(name)) => RuleTrigger::Event(name),
+        ("added", Some(name)) => RuleTrigger::Added(name),
+        ("changed", Some(name)) => RuleTrigger::Changed(name),
+        (_, Some(name)) => RuleTrigger::Removed(name),
+    };
+    let stage = args.opt_text("stage")?.unwrap_or("Update");
+    let stage = RuleStage::ALL
+        .into_iter()
+        .find(|s| format!("{s:?}") == stage)
+        .ok_or_else(|| ToolError::new(format!("no stage is called `{stage}`")))?;
+    let params = match args.value("params")? {
+        None => Default::default(),
+        Some(Value::Object(given)) => given
+            .iter()
+            .map(|(name, v)| Ok((name.clone(), value::literal_from_json(v)?)))
+            .collect::<Result<_, ToolError>>()?,
+        Some(_) => {
+            return Err(ToolError::new(
+                "`params` must be an object of name to value",
+            ));
+        }
+    };
+    let rule = RuleDesc {
+        name: args.text("name")?.to_owned(),
+        stage,
+        on,
+        with: names("with")?,
+        without: names("without")?,
+        call: args.text("call")?.to_owned(),
+        params,
+        before: names("before")?,
+        after: names("after")?,
+    };
+    let replaces = args.opt_text("replaces")?.map(str::to_owned);
+    let editor = session.editor_mut();
+    let problem = failed(editor.set_data_rule(replaces.as_deref(), rule.clone()))?;
+    Ok(ToolOutput::json(data_rule_json(
+        &ackee_editor_core::DataRuleRow {
+            desc: rule,
+            problem,
+            calls: None,
+        },
+    )))
 }
 
 fn set_globals(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {

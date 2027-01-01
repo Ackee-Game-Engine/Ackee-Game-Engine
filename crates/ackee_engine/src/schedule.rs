@@ -384,6 +384,26 @@ impl StageSystems {
         let mut marks = vec![Mark::New; n];
         for i in 0..n {
             if let Err(cycle) = visit(i, &predecessors, &mut marks, &mut order, &mut Vec::new()) {
+                // A rule from a scene's file is data: a mistake in it must not end the game. It
+                // loses its order, and the rest are placed again.
+                let data_rule = cycle.iter().copied().find(|&i| {
+                    self.entries[i]
+                        .display
+                        .starts_with(ackee_scene::rules_file::LABEL_PREFIX)
+                        && self.entries[i].external
+                });
+                if let Some(i) = data_rule {
+                    let entry = &mut self.entries[i];
+                    ackee_core::log::error!(
+                        ?stage,
+                        rule = %entry.display,
+                        "the rule's `before` and `after` go round in a circle; they are ignored"
+                    );
+                    entry.before.clear();
+                    entry.after.clear();
+                    self.dirty = true;
+                    return self.sort(stage, world);
+                }
                 let names: Vec<_> = cycle
                     .iter()
                     .map(|&i| self.entries[i].display.as_str())

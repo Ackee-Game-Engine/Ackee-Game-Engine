@@ -42,6 +42,15 @@ fn id_of(harness: &mut ackee_mcp::testing::Harness, label: &str) -> i64 {
         .unwrap()
 }
 
+/// The module's `Tally` in a `scene.resources` listing.
+fn tally_of(listing: &Value) -> Value {
+    listing["resources"]
+        .as_array()
+        .and_then(|all| all.iter().find(|r| r["name"] == "data_rust.Tally"))
+        .cloned()
+        .unwrap_or_else(|| panic!("no Tally: {listing}"))
+}
+
 #[test]
 fn a_scripted_session_edits_data_and_resources_and_reads_the_schedule() {
     let (_dir, _session, mut harness) = harness_with("data_systems", vec![data_module()]);
@@ -71,8 +80,7 @@ fn a_scripted_session_edits_data_and_resources_and_reads_the_schedule() {
     // The module's resource, with its fields; the scene starts it at a value of its own.
     let result = harness.call("scene.resources", json!({}));
     let listing = ok(&result).clone();
-    let tally = &listing["resources"][0];
-    assert_eq!(tally["name"], "data_rust.Tally", "{listing}");
+    let tally = tally_of(&listing);
     let fields: Vec<&str> = tally["fields"]
         .as_array()
         .unwrap()
@@ -86,7 +94,7 @@ fn a_scripted_session_edits_data_and_resources_and_reads_the_schedule() {
     );
     assert_eq!(ok(&result)["spawned"].as_f64(), Some(9.0), "{result}");
     let result = harness.call("scene.resources", json!({}));
-    let tally = ok(&result)["resources"][0].clone();
+    let tally = tally_of(ok(&result));
     assert_eq!(tally["scene"]["spawned"].as_f64(), Some(9.0));
     assert_eq!(
         tally["fields"][1]["value"].as_f64(),
@@ -97,11 +105,7 @@ fn a_scripted_session_edits_data_and_resources_and_reads_the_schedule() {
     let result = harness.call("scene.undo", json!({}));
     ok(&result);
     let result = harness.call("scene.resources", json!({}));
-    assert!(
-        ok(&result)["resources"][0]["scene"]
-            .get("spawned")
-            .is_none()
-    );
+    assert!(tally_of(ok(&result))["scene"].get("spawned").is_none());
     // A resource or a field nobody declares is refused.
     let result = harness.call(
         "scene.set_resource",

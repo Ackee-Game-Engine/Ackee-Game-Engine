@@ -1065,4 +1065,5 @@ ackee_abi_core::abi_table! {
     system_event_count() -> u32 = 0; parallel => crate::api_events::system_event_count;
     system_event(index: u32, out: OptOut<AckeeSystemEvent>) -> bool = false;
         parallel => crate::api_events::system_event;
+    system_delta() -> f32 = 0.0; parallel => crate::api_events::system_delta;
 }

@@ -498,6 +498,10 @@ impl SystemCtx {
     pub(crate) fn host(&self) -> *mut c_void {
         self.raw.host
     }
+
+    pub(crate) fn raw_engine(&self) -> &AckeeContext {
+        &self.engine
+    }
 }
 
 /// What a query holds of its type parameters: nothing, covariantly, and `Send` whatever they are.
@@ -1088,11 +1092,7 @@ pub unsafe fn run_system(
     match result {
         Ok(()) => ACKEE_OK,
         Err(payload) => {
-            let message = payload
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_owned())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "non-string panic payload".into());
+            let message = crate::__private::panic_text(&*payload);
             crate::log(
                 crate::LogLevel::Error,
                 &format!(

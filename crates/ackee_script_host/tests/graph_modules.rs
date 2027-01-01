@@ -296,6 +296,42 @@ fn graph_components_live_beside_rust_components() {
     );
 }
 
+/// A rule in a rules file (ADR 0159) calls a graph's function, as it does any component's.
+#[test]
+fn a_data_rule_calls_a_graph_function() {
+    let (mut world, mut host, _dir) = setup("data_rule", &[("Counter", COUNTER_GRAPH)]);
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, COUNTER).unwrap();
+    let file = ackee_scene::rules_file::RulesFile::parse(&format!(
+        "(rules: [(name: \"heal\", call: \"{COUNTER}.OnHealth\")])"
+    ))
+    .unwrap();
+    host.set_data_rules(&mut world, "test.ron", &file);
+    assert_eq!(host.data_rules()[0].problem, None);
+    assert_eq!(
+        property(&host, &world, entity, COUNTER, "healed"),
+        PropertyValue::Bool(false)
+    );
+    world.insert_resource(host);
+    let system = world
+        .resource::<ackee_ecs::ExternalSystems>()
+        .unwrap()
+        .systems()
+        .iter()
+        .find(|s| s.label == "rules.heal")
+        .cloned()
+        .expect("the rule is a system");
+    let ackee_ecs::ExternalBody::Exclusive(run) = &system.body else {
+        panic!("rules run alone");
+    };
+    run(&mut world);
+    let host = world.resource::<ScriptHost>().unwrap();
+    assert_eq!(
+        property(host, &world, entity, COUNTER, "healed"),
+        PropertyValue::Bool(true)
+    );
+}
+
 const MOVER_GRAPH: &str = r#"(
     version: 1,
     kind: Component,

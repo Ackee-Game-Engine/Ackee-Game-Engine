@@ -22,6 +22,7 @@ pub mod preload;
 pub mod reflected;
 pub mod render_extras;
 pub mod rich_text;
+pub mod rules_file;
 pub mod save_records;
 pub mod save_slot;
 pub mod sky_presets;

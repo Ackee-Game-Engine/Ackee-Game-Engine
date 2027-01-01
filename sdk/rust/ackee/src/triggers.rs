@@ -115,9 +115,10 @@ impl SystemEvent<'_> {
     }
 }
 
-/// What fired the running system, oldest first: a parameter of a system with a trigger.
+/// What fired the running system, oldest first: a parameter of a system with a trigger. A rule
+/// function has [`Context::events`].
 pub struct Events<'a> {
-    ctx: &'a SystemCtx,
+    raw: &'a AckeeContext,
 }
 
 impl std::fmt::Debug for Events<'_> {
@@ -129,11 +130,13 @@ impl std::fmt::Debug for Events<'_> {
 impl<'a> Events<'a> {
     #[doc(hidden)]
     pub fn new(ctx: &'a SystemCtx) -> Self {
-        Self { ctx }
+        Self {
+            raw: ctx.raw_engine(),
+        }
     }
 
     pub fn len(&self) -> usize {
-        let engine = self.ctx.engine();
+        let engine = Context { raw: self.raw };
         if !engine.has_triggers() {
             return 0;
         }
@@ -145,7 +148,7 @@ impl<'a> Events<'a> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = SystemEvent<'a>> + use<'a> {
-        let ctx = self.ctx;
+        let engine_raw = self.raw;
         (0..self.len() as u32).filter_map(move |index| {
             let mut raw = AckeeSystemEvent {
                 entity: AckeeEntity::default(),
@@ -153,12 +156,30 @@ impl<'a> Events<'a> {
                 data_size: 0,
                 _reserved: 0,
             };
-            let engine = ctx.engine();
+            let engine = Context { raw: engine_raw };
             host_call!(engine, system_event, index, &mut raw).then_some(SystemEvent {
                 raw,
                 _run: PhantomData,
             })
         })
+    }
+}
+
+impl<'a> Context<'a> {
+    /// What fired the rule this function was called for (ABI 1.59): its one event, or nothing for
+    /// a rule without a trigger and for any other caller.
+    pub fn events(&self) -> Events<'a> {
+        Events { raw: self.raw }
+    }
+
+    /// The time step of the running system, or of the rule this function was called for, in
+    /// seconds (ABI 1.59): the fixed step in the fixed update, and otherwise the frame's time.
+    /// 0 on an older host.
+    pub fn delta_seconds(&self) -> f32 {
+        if self.api().abi_minor < ACKEE_RULE_FUNCTIONS_MINOR {
+            return 0.0;
+        }
+        host_call!(self, system_delta)
     }
 }
 

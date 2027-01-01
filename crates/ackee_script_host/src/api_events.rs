@@ -48,6 +48,20 @@ pub(crate) fn system_event_count(state: &mut HostState, _: &mut World) -> u32 {
     state.system_run().map_or(0, |run| run.events.len() as u32)
 }
 
+/// The step of the rule whose function is running, in the world while it does: a component's
+/// function has no [`crate::systems::SystemRun`].
+pub(crate) struct RuleDelta(pub(crate) f32);
+
+pub(crate) fn system_delta(state: &mut HostState, world: &mut World) -> f32 {
+    if let Some(run) = state.system_run() {
+        return run.delta;
+    }
+    world.resource::<RuleDelta>().map_or_else(
+        || crate::systems::stage_delta(world, ackee_script_api::ACKEE_STAGE_UPDATE),
+        |d| d.0,
+    )
+}
+
 pub(crate) fn system_event(
     state: &mut HostState,
     _: &mut World,

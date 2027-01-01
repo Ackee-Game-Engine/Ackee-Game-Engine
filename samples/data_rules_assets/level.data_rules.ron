@@ -1,0 +1,40 @@
+// What happens when, for samples/data_rules_rust (ADR 0159). `call` names a function of the
+// module; `params` are its parameters.
+(
+    rules: [
+        // Every lamp starts dim.
+        (
+            name: "dim",
+            on: Added("PointLight"),
+            with: ["PointLight"],
+            call: "data_rules_rust.set_light",
+            params: {"lumens": 200.0},
+        ),
+        // A ball that touches something is counted, and says so to the world.
+        (
+            name: "landed",
+            stage: FixedUpdate,
+            on: Event("physics.CollisionBegin"),
+            with: ["Ball"],
+            call: "data_rules_rust.count_landing",
+            params: {"announce": "lamp.flash"},
+            after: ["physics"],
+        ),
+        (
+            name: "flash",
+            on: Event("lamp.flash"),
+            with: ["PointLight"],
+            call: "data_rules_rust.set_light",
+            params: {"lumens": 2400.0},
+            after: ["rules.dim"],
+        ),
+        // No trigger: every frame, for every lamp.
+        (
+            name: "fade",
+            with: ["PointLight"],
+            call: "data_rules_rust.fade_light",
+            params: {"resting": 200.0, "kept_per_second": 0.2},
+            after: ["rules.flash"],
+        ),
+    ],
+)

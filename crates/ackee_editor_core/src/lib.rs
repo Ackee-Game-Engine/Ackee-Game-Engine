@@ -19,6 +19,7 @@ pub mod build;
 pub mod camera;
 pub mod character_creator;
 pub mod curves;
+pub mod data_rules;
 mod editor;
 pub mod effect_editor;
 pub mod extension_actions;
@@ -71,6 +72,7 @@ pub mod world_view;
 
 pub use camera::{EditorCamera, ViewAngle};
 pub use character_creator::{CreatorSession, CreatorState};
+pub use data_rules::DataRuleRow;
 pub use editor::{
     ComponentView, DropTarget, Editor, EditorOptions, EntityKind, HierarchyRow, ModuleResourceRow,
     ModuleSystemRow, PlayState, Preset, PresetCategory, PropertyRow, RuleRow, VatPreview,

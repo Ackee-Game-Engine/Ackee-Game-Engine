@@ -110,6 +110,8 @@ pub(crate) struct ModuleDef {
     pub(crate) data: Vec<crate::data::DataDef>,
     pub(crate) resources: Vec<crate::data::DataDef>,
     pub(crate) systems: Vec<crate::systems::SystemDef>,
+    /// ABI 1.59: the module's own functions, which rules declared in data call.
+    pub(crate) functions: Vec<(FunctionDesc, AckeeInvokeFn)>,
     /// `AckeeModuleDesc::abi_minor`.
     pub(crate) abi_minor: u32,
 }
@@ -439,7 +441,7 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
     // reaches past them.
     let reaches_1_52 = ext.as_ref().is_some_and(|ext| {
         desc.abi_minor >= ACKEE_DATA_SYSTEMS_MINOR
-            && ext.struct_size as usize >= size_of::<AckeeModuleExt>()
+            && ext.struct_size as usize >= std::mem::offset_of!(AckeeModuleExt, function_count)
     });
     let (data, resources, systems) = match (&ext, reaches_1_52) {
         (Some(ext), true) => {
@@ -484,6 +486,18 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
         }
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };
+    // ABI 1.59's functions, for rules declared in data.
+    let functions = match &ext {
+        Some(ext)
+            if desc.abi_minor >= ACKEE_RULE_FUNCTIONS_MINOR
+                && ext.struct_size as usize >= size_of::<AckeeModuleExt>() =>
+        {
+            // SAFETY: forwarded from the caller.
+            unsafe { types.functions(ext.functions, ext.function_count, ext.function_size) }
+                .map_err(invalid)?
+        }
+        _ => Vec::new(),
+    };
     let tests = match (&ext, desc.abi_minor >= ACKEE_STOREFRONT_MINOR) {
         // SAFETY: forwarded from the caller.
         (Some(ext), true) => unsafe { read_tests(ext, &name, &components) }.map_err(invalid)?,
@@ -503,6 +517,7 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
         data,
         resources,
         systems,
+        functions,
         abi_minor: desc.abi_minor,
     })
 }

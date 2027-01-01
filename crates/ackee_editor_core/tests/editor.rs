@@ -1852,3 +1852,36 @@ fn play_switches_the_rules_the_scene_and_the_project_name() {
     assert_eq!(on(&editor, "water"), Some(false));
     editor.stop();
 }
+
+/// ADR 0159: the first rule makes the scene's rules file, both in one undo step; Play loads it.
+#[test]
+fn data_rules_make_the_scenes_file_and_play_loads_them() {
+    use ackee_engine::scene::rules_file::RuleDesc;
+    let assets = demo_copy("data_rules");
+    let mut editor = open(&assets, Vec::new());
+    let rule = RuleDesc {
+        name: "greet".into(),
+        call: "game.greet".into(),
+        ..Default::default()
+    };
+    let problem = editor.set_data_rule(None, rule.clone()).unwrap();
+    assert!(problem.unwrap().contains("`game.greet`"));
+    let path = assets.join(editor.rules_file().expect("the scene names it"));
+    assert!(path.is_file());
+    assert!(editor.set_data_rule(Some("nobody"), rule).is_err());
+
+    editor.play();
+    let rows = editor.data_rules().unwrap();
+    assert_eq!(rows[0].desc.name, "greet");
+    assert!(rows[0].problem.is_some());
+    assert!(
+        editor.remove_data_rule("greet").is_err(),
+        "not while playing"
+    );
+    editor.stop();
+
+    editor.undo().unwrap();
+    assert_eq!(editor.rules_file(), None);
+    assert!(!path.exists());
+    assert!(editor.data_rules().unwrap().is_empty());
+}

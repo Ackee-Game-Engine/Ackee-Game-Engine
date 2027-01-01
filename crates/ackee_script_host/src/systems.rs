@@ -277,6 +277,28 @@ impl TriggerState {
         }
     }
 
+    /// Takes another's trigger, going on from where this one has looked: the same rule, checked
+    /// again after a module changed.
+    pub(crate) fn become_like(&mut self, other: Self) {
+        self.trigger = other.trigger;
+    }
+
+    /// [`TriggerState::poll`] for a system that runs alone: its ticks are the world's own.
+    pub(crate) fn poll_alone(&mut self, world: &mut World) -> Option<(Vec<Fired>, Ticks)> {
+        let ticks = Ticks {
+            last_run: world.last_change_tick(),
+            this_run: world.change_tick(),
+        };
+        // SAFETY: the world is borrowed mutably, so nothing else writes the trigger's component.
+        unsafe { self.poll(world, ticks) }
+    }
+
+    /// What fired since the last run; `Some(None)` if there is no trigger, `None` if nothing did.
+    pub(crate) fn poll_exclusive(&mut self, world: &mut World) -> Option<Option<Vec<Fired>>> {
+        let (fired, _) = self.poll_alone(world)?;
+        Some((!matches!(self.trigger, Trigger::EveryRun)).then_some(fired))
+    }
+
     /// What fired since the last run, and the ticks to run with; `None` if nothing did.
     ///
     /// # Safety
@@ -342,11 +364,26 @@ pub(crate) struct SystemRuntime {
     warned: AtomicBool,
 }
 
+/// A stage's time step in seconds.
+pub(crate) fn stage_delta(world: &World, stage: u32) -> f32 {
+    if stage == ACKEE_STAGE_FIXED_UPDATE {
+        world
+            .resource::<ackee_core::FixedTime>()
+            .map_or(0.0, ackee_core::FixedTime::step_secs)
+    } else {
+        world
+            .resource::<ackee_core::Time>()
+            .map_or(0.0, ackee_core::Time::delta_secs)
+    }
+}
+
 /// What `system_query_next` and its siblings work on for the call that is running.
 pub(crate) struct SystemRun<'w> {
     /// Looked at afresh by each call: a main-thread system changes the world between them.
     world: *const World,
     ticks: Ticks,
+    /// The time step it runs with.
+    pub(crate) delta: f32,
     walks: Vec<Walk<'w>>,
     resources: Vec<Option<NonNull<u8>>>,
     pub(crate) commands: bool,
@@ -377,6 +414,25 @@ enum Walk<'w> {
 }
 
 impl<'w> SystemRun<'w> {
+    /// What a data rule's function runs with (ADR 0159): no queries, only what fired the rule.
+    pub(crate) fn for_rule(world: &World, delta: f32, events: &'w [Fired]) -> Self {
+        Self {
+            world,
+            ticks: Ticks {
+                last_run: world.last_change_tick(),
+                this_run: world.change_tick(),
+            },
+            delta,
+            walks: Vec::new(),
+            resources: Vec::new(),
+            commands: true,
+            columns: Vec::new(),
+            rows: 0,
+            events,
+            only: None,
+        }
+    }
+
     /// The next run of query `index` into `out`.
     pub(crate) fn next(&mut self, index: usize, out: &mut AckeeChunk) -> bool {
         // SAFETY: the world outlives the run; nothing mutates it while this call runs.
@@ -565,15 +621,7 @@ impl SystemRuntime {
     }
 
     fn delta(&self, world: &World) -> f32 {
-        if self.stage == ACKEE_STAGE_FIXED_UPDATE {
-            world
-                .resource::<ackee_core::FixedTime>()
-                .map_or(0.0, ackee_core::FixedTime::step_secs)
-        } else {
-            world
-                .resource::<ackee_core::Time>()
-                .map_or(0.0, ackee_core::Time::delta_secs)
-        }
+        stage_delta(world, self.stage)
     }
 
     /// Calls `run` once with a context for `state`.
@@ -664,6 +712,7 @@ impl SystemRuntime {
             let mut run = SystemRun {
                 world: std::ptr::from_ref(world),
                 ticks,
+                delta,
                 walks: queries
                     .iter()
                     .enumerate()
@@ -734,17 +783,11 @@ impl SystemRuntime {
             return;
         }
         let started = std::time::Instant::now();
-        let ticks = Ticks {
-            last_run: world.last_change_tick(),
-            this_run: world.change_tick(),
-        };
-        // SAFETY: the system runs alone, so nothing writes the trigger's component.
-        let polled = unsafe {
-            self.trigger
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .poll(world, ticks)
-        };
+        let polled = self
+            .trigger
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .poll_alone(world);
         let Some((fired, ticks)) = polled else {
             return;
         };
@@ -766,6 +809,7 @@ impl SystemRuntime {
         let mut run = SystemRun {
             world: world_ptr.cast_const(),
             ticks,
+            delta,
             // Each walk reaches its query through a pointer, refreshed at every call: the
             // system may make archetypes between calls. The guard keeps them for the run.
             walks: queries

@@ -85,3 +85,18 @@ reason = "triggers (ABI 1.58, ADR 0158, src/systems.rs): a system beside others 
 crate = "sdk/rust/ackee"
 extra = 1
 reason = "triggers (ABI 1.58, ADR 0158, src/triggers.rs): an event's plain data copied out of the host's bytes as the type the sender used, with its safety comment"
+
+[[allow]]
+crate = "crates/ackee_script_host"
+extra = 2
+reason = "rules declared in data (ABI 1.59, ADR 0159): the call through a module's function pointer in src/data_rules.rs, as a component's functions are called, and the module's function table read at load in src/module.rs, each with its safety comment"
+
+[[allow]]
+crate = "sdk/rust/ackee"
+extra = 2
+reason = "rules declared in data (ABI 1.59, ADR 0159, src/functions.rs): a rule function's thunk reads its context and arguments from the host's pointers, in one helper the component functions share, with its safety comment"
+
+[[allow]]
+crate = "sdk/rust/ackee_macros"
+extra = 1
+reason = "rules declared in data (ABI 1.59, ADR 0159): the thunk `#[rule_function]` writes forwards the engine's contract to `invoke_rule`, as the one for a component's function does"

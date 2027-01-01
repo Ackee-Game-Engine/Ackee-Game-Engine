@@ -134,7 +134,9 @@ mod world_origin;
 
 use std::ffi::CStr;
 
-pub use ackee_macros::{Component, Data, Enum, Resource, Struct, functions, system, test};
+pub use ackee_macros::{
+    Component, Data, Enum, Resource, Struct, functions, rule_function, system, test,
+};
 pub use action::{MontageId, MontageState, SequenceHandle};
 pub use agents::{QueryItem, Sense};
 pub use animators::MatchState;
@@ -159,7 +161,7 @@ pub use engine_data::{
     Camera, ComponentField, ComponentSchema, DirectionalLight, PointLight, SpotLight, Velocity,
 };
 pub use far_field::GridCell;
-pub use functions::OwnedValue;
+pub use functions::{OwnedValue, RuleFunction};
 pub use fx_channels::ChannelStats;
 pub use game_rules::{
     AbilityBlocked, AbilityCue, CameraBlend, CameraModifier, CameraShake, MatchPhase, MatchPlayer,
@@ -235,7 +237,7 @@ pub mod prelude {
     };
     pub use crate::{
         Added, Changed, Commands, CrowdAgentData, Data, GlobalTransform, Marked, Mut, Parent,
-        Query, Res, ResMut, Resource, SystemCtx, With, Without, system,
+        Query, Res, ResMut, Resource, SystemCtx, With, Without, rule_function, system,
     };
     pub use crate::{Camera, DirectionalLight, PointLight, SpotLight, Velocity};
     pub use crate::{ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent};
@@ -308,6 +310,7 @@ macro_rules! module {
         $(, data: [$($data:ty),* $(,)?])?
         $(, resources: [$($resource:ty),* $(,)?])?
         $(, systems: [$($system:ident),* $(,)?])?
+        $(, functions: [$($function:ident),* $(,)?])?
         $(,)?
     ) => {
         $crate::__entry_point! {
@@ -334,6 +337,7 @@ macro_rules! module {
                         ::std::vec![$($($crate::__private::data_entry::<$data>()),*)?],
                         ::std::vec![$($($crate::__private::resource_entry::<$resource>()),*)?],
                         ::std::vec![$($(<$system as $crate::System>::declaration()),*)?],
+                        ::std::vec![$($(<$function as $crate::RuleFunction>::entry()),*)?],
                     )
                     .with_tests(::std::vec![$(<$component>::__ackee_test()),*])
                 })
@@ -374,7 +378,8 @@ pub mod __private {
         DataEntry, DataTables, SystemDecl, data_entry, resource_entry, run_system,
     };
     pub use crate::functions::{
-        EventEntry, FunctionEntry, FunctionTable, NoFunctions, NoTest, ParamEntry, TestDecl, invoke,
+        EventEntry, FunctionEntry, FunctionTable, NoFunctions, NoTest, ParamEntry,
+        RuleFunctionEntry, TestDecl, invoke, invoke_rule,
     };
     use crate::{Behaviour, Component, Context, LogLevel, Property};
 
@@ -548,6 +553,7 @@ pub mod __private {
         _ext: Box<AckeeModuleExt>,
         _tests: Vec<AckeeTestInfo>,
         _data: DataTables,
+        _functions: Vec<FunctionEntry>,
     }
 
     // SAFETY: the description only points at `'static` data and this struct's own
@@ -580,10 +586,12 @@ pub mod __private {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
             )
         }
 
-        /// [`ModuleDesc::new`] with data components, resources and systems (ABI 1.52).
+        /// [`ModuleDesc::new`] with data components, resources and systems (ABI 1.52), and rule
+        /// functions (ABI 1.59).
         pub fn with_data(
             name_with_nul: &'static str,
             edition: u32,
@@ -591,6 +599,7 @@ pub mod __private {
             data: Vec<DataEntry>,
             resources: Vec<DataEntry>,
             systems: Vec<SystemDecl>,
+            functions: Vec<RuleFunctionEntry>,
         ) -> Self {
             let toolchain = concat!(env!("ACKEE_RUSTC_VERSION"), "\0");
             let components: Vec<AckeeComponentInfo> = entries.iter().map(|e| e.info).collect();
@@ -615,6 +624,10 @@ pub mod __private {
                 (entry.register_types)(&mut types);
                 (entry.register_function_types)(&mut types);
             }
+            for function in &functions {
+                (function.register)(&mut types);
+            }
+            let functions: Vec<FunctionEntry> = functions.iter().map(|f| f.entry).collect();
             // Before the extension points at the type tables: data fields add to them.
             let tables = DataTables::new(data, resources, systems, &mut types);
             let ext = Box::new(AckeeModuleExt {
@@ -639,6 +652,9 @@ pub mod __private {
                 resource_count: tables.resources.len() as u32,
                 resource_info_size: size_of::<AckeeDataInfo>() as u32,
                 resources: tables.resources.as_ptr(),
+                function_count: functions.len() as u32,
+                function_size: size_of::<AckeeFunctionInfo>() as u32,
+                functions: functions.as_ptr().cast(),
             });
             let desc = AckeeModuleDesc {
                 abi_major: ACKEE_API_VERSION_MAJOR,
@@ -660,6 +676,7 @@ pub mod __private {
                 _ext: ext,
                 _tests: Vec::new(),
                 _data: tables,
+                _functions: functions,
             }
         }
 
@@ -771,12 +788,17 @@ pub mod __private {
         }
     }
 
-    pub(crate) fn report_panic<T: Component>(callback: &str, payload: &(dyn std::any::Any + Send)) {
-        let message = payload
+    /// What a panic said.
+    pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+        payload
             .downcast_ref::<&str>()
             .map(|s| (*s).to_owned())
             .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "non-string panic payload".into());
+            .unwrap_or_else(|| "non-string panic payload".into())
+    }
+
+    pub(crate) fn report_panic<T: Component>(callback: &str, payload: &(dyn std::any::Any + Send)) {
+        let message = panic_text(payload);
         let type_name = T::NAME.to_str().unwrap_or("?");
         crate::log(
             LogLevel::Error,

@@ -249,8 +249,30 @@ public:
         t.translation += velocity.get() * step;
         set_local_transform(t);
     }
+
+    void scale(float factor) { velocity = velocity.get() * factor; }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(scale, ackee::params("factor")))
 };
 ACKEE_REGISTER(Walker);
+
+ACKEE_RULE_FUNCTION(bump, (std::uint32_t amount), ackee::params("amount")) {
+    std::uint32_t carried = 0;
+    for (const ackee::SystemEvent event : events()) {
+        if (const auto ping = event.data<Ping>()) {
+            carried += ping->amount;
+        }
+    }
+    if (Pulse* pulse = data_mut<Pulse>(entity())) {
+        pulse->beats += amount + carried;
+    }
+}
+
+ACKEE_RULE_FUNCTION(note, (std::uint32_t by, bool loud, std::string name), ackee::params("by", "loud", "name")) {
+    if (Heard* heard = resource_mut<Heard>()) {
+        heard->pings += by + (loud ? 1u : 0u) + static_cast<std::uint32_t>(name.size());
+    }
+}
 
 /// Observes data components coming and going, as `data_rust`'s `Watcher` does.
 class Watcher : public ackee::Component {

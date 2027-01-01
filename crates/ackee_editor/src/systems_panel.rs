@@ -3,10 +3,13 @@
 //! last run took. The profiler shows each one too, under its label. Below them, the modules'
 //! resources, whose fields set the value the scene starts each at (its `resources` map). Last,
 //! every rule of the game's schedule (ADR 0156), the engine's and the modules', with a switch:
-//! the scene's while editing, the running game's while playing.
+//! the scene's while editing, the running game's while playing. Above it, the rules the scene's
+//! rules file declares (ADR 0159), which are added, edited and removed here.
 
 use ackee_editor_core::{Editor, ModuleResourceRow, ModuleSystemRow, RuleRow};
-use ackee_engine::reflect::FieldFlags;
+use ackee_engine::reflect::{FieldFlags, PropertyValue, TypeDesc};
+use ackee_engine::scene::format::PropertyLiteral;
+use ackee_engine::scene::rules_file::{RuleDesc, RuleStage, RuleTrigger};
 
 use crate::theme;
 
@@ -43,10 +46,275 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                     resource_card(ui, editor, resource);
                 }
             }
+            data_rules_section(ui, editor);
             if !rules.is_empty() {
                 rules_section(ui, editor, &rules);
             }
         });
+}
+
+/// A data rule being written: the rule, the one it replaces, and its lists as text.
+#[derive(Clone, Default)]
+struct RuleDraft {
+    replaces: Option<String>,
+    rule: RuleDesc,
+    with: String,
+    without: String,
+    before: String,
+    after: String,
+    error: Option<String>,
+}
+
+impl RuleDraft {
+    fn of(rule: &RuleDesc) -> Self {
+        Self {
+            replaces: Some(rule.name.clone()),
+            with: rule.with.join(", "),
+            without: rule.without.join(", "),
+            before: rule.before.join(", "),
+            after: rule.after.join(", "),
+            rule: rule.clone(),
+            error: None,
+        }
+    }
+
+    fn finished(&self) -> RuleDesc {
+        let list = |text: &str| -> Vec<String> {
+            text.split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        RuleDesc {
+            name: self.rule.name.trim().to_owned(),
+            with: list(&self.with),
+            without: list(&self.without),
+            before: list(&self.before),
+            after: list(&self.after),
+            ..self.rule.clone()
+        }
+    }
+}
+
+/// The rules of the scene's rules file (ADR 0159), each with what is wrong with it, and the one
+/// being written.
+fn data_rules_section(ui: &mut egui::Ui, editor: &mut Editor) {
+    let playing = editor.state() != ackee_editor_core::PlayState::Editing;
+    let id = egui::Id::new("data rule draft");
+    let mut draft: Option<RuleDraft> = ui.data(|d| d.get_temp(id));
+    let small = |text: String| egui::RichText::new(text).small();
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new("Data rules")
+            .strong()
+            .color(theme::TEXT),
+    );
+    let file = editor.rules_file().map_or_else(
+        || "No rules file yet; the first rule makes one beside the scene.".to_owned(),
+        str::to_owned,
+    );
+    ui.label(small(file).color(theme::TEXT_SECONDARY));
+    match editor.data_rules() {
+        Ok(rows) => {
+            for row in rows {
+                let rule = &row.desc;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(&rule.name).color(theme::TEXT));
+                    let when = match &rule.on {
+                        RuleTrigger::EveryRun => format!("every {:?}", rule.stage),
+                        RuleTrigger::Event(name) => format!("on {name}"),
+                        RuleTrigger::Added(name) => format!("when {name} is added"),
+                        RuleTrigger::Changed(name) => format!("when {name} changes"),
+                        RuleTrigger::Removed(name) => format!("when {name} is removed"),
+                    };
+                    ui.label(small(format!("{when}: {}", rule.call)).color(theme::TEXT_SECONDARY));
+                    if let Some(calls) = row.calls {
+                        ui.label(small(format!("{calls} calls")).color(theme::TEXT_TERTIARY));
+                    }
+                    if !playing && ui.small_button("edit").clicked() {
+                        draft = Some(RuleDraft::of(rule));
+                    }
+                    if !playing
+                        && ui.small_button("remove").clicked()
+                        && let Err(error) = editor.remove_data_rule(&rule.name)
+                    {
+                        ackee_engine::core::log::warn!(%error, "cannot remove the rule");
+                    }
+                });
+                if let Some(problem) = &row.problem {
+                    ui.label(
+                        small(format!("does not run: {problem}")).color(ui.visuals().warn_fg_color),
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            ui.label(small(error).color(ui.visuals().error_fg_color));
+        }
+    }
+    if !playing {
+        match &mut draft {
+            None => {
+                if ui.small_button("Add rule").clicked() {
+                    draft = Some(RuleDraft::default());
+                }
+            }
+            Some(open) => {
+                if !rule_form(ui, editor, open) {
+                    draft = None;
+                }
+            }
+        }
+    }
+    ui.data_mut(|d| match draft {
+        Some(draft) => {
+            d.insert_temp(id, draft);
+        }
+        None => d.remove::<RuleDraft>(id),
+    });
+}
+
+/// The fields of the rule being written. False once it is saved or given up.
+fn rule_form(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut RuleDraft) -> bool {
+    let mut open = true;
+    let functions = editor.rule_functions();
+    let root = editor.asset_root().to_owned();
+    egui::Grid::new("data rule form")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Name");
+            ui.text_edit_singleline(&mut draft.rule.name);
+            ui.end_row();
+
+            ui.label("Runs");
+            ui.horizontal(|ui| {
+                trigger_widget(ui, &mut draft.rule.on);
+                egui::ComboBox::from_id_salt("data rule stage")
+                    .selected_text(format!("{:?}", draft.rule.stage))
+                    .show_ui(ui, |ui| {
+                        for stage in RuleStage::ALL {
+                            ui.selectable_value(&mut draft.rule.stage, stage, format!("{stage:?}"));
+                        }
+                    });
+            });
+            ui.end_row();
+
+            for (label, text, hint) in [
+                ("With", &mut draft.with, "components, by comma"),
+                ("Without", &mut draft.without, "components, by comma"),
+                ("Before", &mut draft.before, "rules of the stage"),
+                ("After", &mut draft.after, "rules of the stage"),
+            ] {
+                ui.label(label);
+                ui.add(egui::TextEdit::singleline(text).hint_text(hint));
+                ui.end_row();
+            }
+
+            ui.label("Calls");
+            egui::ComboBox::from_id_salt("data rule call")
+                .selected_text(match draft.rule.call.as_str() {
+                    "" => "a function",
+                    call => call,
+                })
+                .show_ui(ui, |ui| {
+                    for function in &functions {
+                        let chosen = draft.rule.call == function.name;
+                        if ui.selectable_label(chosen, &function.name).clicked() && !chosen {
+                            draft.rule.call.clone_from(&function.name);
+                            draft.rule.params.clear();
+                        }
+                    }
+                });
+            ui.end_row();
+
+            let called = functions.iter().find(|f| f.name == draft.rule.call);
+            for param in called.iter().flat_map(|f| &f.desc.params) {
+                if param.ty == TypeDesc::Entity {
+                    continue;
+                }
+                ui.label(&param.name).on_hover_text(param.ty.to_string());
+                let given = draft
+                    .rule
+                    .params
+                    .get(&param.name)
+                    .and_then(|literal| literal.to_value(&param.ty));
+                let missing = given.is_none();
+                let mut value = given.unwrap_or_else(|| PropertyValue::default_for(&param.ty));
+                let meta = Default::default();
+                let changed =
+                    crate::inspector::plain_value_widget(ui, &root, &param.ty, &meta, &mut value);
+                // What the form shows is what is saved, so a parameter starts with a value.
+                if (changed || missing)
+                    && let Some(literal) = PropertyLiteral::from_value(&value, &param.ty)
+                {
+                    draft.rule.params.insert(param.name.clone(), literal);
+                }
+                ui.end_row();
+            }
+        });
+    ui.horizontal(|ui| {
+        if ui.button("Save rule").clicked() {
+            match editor.set_data_rule(draft.replaces.as_deref(), draft.finished()) {
+                Ok(_) => open = false,
+                Err(error) => draft.error = Some(error),
+            }
+        }
+        if ui.button("Cancel").clicked() {
+            open = false;
+        }
+    });
+    if let Some(error) = &draft.error {
+        ui.label(
+            egui::RichText::new(error)
+                .small()
+                .color(ui.visuals().error_fg_color),
+        );
+    }
+    open
+}
+
+/// What makes the rule run, and the event or component it is about.
+fn trigger_widget(ui: &mut egui::Ui, on: &mut RuleTrigger) {
+    let (kind, mut subject) = match &*on {
+        RuleTrigger::EveryRun => (0, String::new()),
+        RuleTrigger::Event(name) => (1, name.clone()),
+        RuleTrigger::Added(name) => (2, name.clone()),
+        RuleTrigger::Changed(name) => (3, name.clone()),
+        RuleTrigger::Removed(name) => (4, name.clone()),
+    };
+    const KINDS: [&str; 5] = ["every run", "on event", "added", "changed", "removed"];
+    let mut chosen = kind;
+    egui::ComboBox::from_id_salt("data rule trigger")
+        .selected_text(KINDS[kind])
+        .show_ui(ui, |ui| {
+            for (i, text) in KINDS.iter().enumerate() {
+                ui.selectable_value(&mut chosen, i, *text);
+            }
+        });
+    let mut changed = chosen != kind;
+    if chosen != 0 {
+        let hint = match chosen {
+            1 => "physics.CollisionBegin",
+            _ => "a component",
+        };
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut subject)
+                    .hint_text(hint)
+                    .desired_width(160.0),
+            )
+            .changed();
+    }
+    if changed {
+        *on = match chosen {
+            0 => RuleTrigger::EveryRun,
+            1 => RuleTrigger::Event(subject),
+            2 => RuleTrigger::Added(subject),
+            3 => RuleTrigger::Changed(subject),
+            _ => RuleTrigger::Removed(subject),
+        };
+    }
 }
 
 /// Every rule with its switch (ADR 0156).

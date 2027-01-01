@@ -418,3 +418,97 @@ fn a_parallel_system_is_the_same_at_one_thread_and_four() {
         );
     }
 }
+
+/// ADR 0159: a scene's rules file runs while the scene is loaded, is read again when it changes,
+/// comes back with a save, and goes with the scene. Rules whose order goes round in a circle lose
+/// their order, not the game.
+#[test]
+fn a_scenes_rules_file_runs_reloads_saves_and_goes_with_it() {
+    let mut sim = game("rules_file", 0);
+    let dir = sim.world().resource::<GameAssets>().unwrap().root.clone();
+    let rules = |amount: u32, more: &str| {
+        format!(
+            "(rules: [(name: \"beat\", with: [\"Pulse\"], call: \"data_rust.bump\", \
+             params: {{\"amount\": {amount}}}, before: [\"rules.other\"]), {more}])"
+        )
+    };
+    std::fs::write(
+        dir.join("level.data_rules.ron"),
+        rules(
+            1,
+            "(name: \"other\", with: [\"Pulse\"], call: \"data_rust.bump\", \
+             params: {\"amount\": 10}, before: [\"rules.beat\"])",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("ruled.ron"),
+        r#"(
+    rules_file: Some("level.data_rules.ron"),
+    entities: [(name: Some("Camera"), camera: Some(())), (name: Some("Heart"), components: [(type: "Pulse")])],
+)"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("plain.ron"),
+        r#"(entities: [(name: Some("Camera"), camera: Some(())), (name: Some("Heart"), components: [(type: "Pulse")])])"#,
+    )
+    .unwrap();
+    let request = |sim: &mut ackee_engine::Simulation, set: fn(&mut EngineRequests)| {
+        set(sim.world_mut().resource_mut::<EngineRequests>().unwrap());
+        sim.step().unwrap();
+    };
+    let beats = |world: &World| match property(
+        world,
+        support::named(world, "Heart"),
+        "data_rust.Pulse",
+        "beats",
+    ) {
+        PropertyValue::U32(n) => n,
+        other => panic!("{other:?}"),
+    };
+    // How much one frame adds.
+    let gained = |sim: &mut ackee_engine::Simulation| {
+        let before = beats(sim.world());
+        sim.step().unwrap();
+        beats(sim.world()) - before
+    };
+    let status = |world: &World| world.resource::<ScriptHost>().unwrap().data_rules();
+
+    request(&mut sim, |r| r.load_scene = Some("ruled.ron".into()));
+    assert!(status(sim.world()).iter().all(|r| r.problem.is_none()));
+    sim.step().unwrap();
+    assert_eq!(gained(&mut sim), 11, "both run, circle or not");
+
+    // Each is a rule of the schedule.
+    ackee_engine::ecs::set_rule_enabled(sim.world_mut(), "rules.other", false).unwrap();
+    assert_eq!(gained(&mut sim), 1);
+
+    // The file changes. One that does not read leaves the rules as they were.
+    let file = dir.join("level.data_rules.ron");
+    let rewrite = |text: &str, seconds: u64| {
+        std::fs::write(&file, text).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(seconds);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+    };
+    rewrite(&rules(3, "").replace(", before: [\"rules.other\"]", ""), 10);
+    ackee_engine::data_rules::reload_changed(sim.world_mut());
+    assert_eq!(gained(&mut sim), 3);
+    rewrite("(rules: [(nme: 1)])", 20);
+    ackee_engine::data_rules::reload_changed(sim.world_mut());
+    assert_eq!(gained(&mut sim), 3);
+    rewrite(&rules(5, "").replace(", before: [\"rules.other\"]", ""), 30);
+
+    request(&mut sim, |r| r.save = Some("slot".into()));
+    request(&mut sim, |r| r.load_scene = Some("plain.ron".into()));
+    assert_eq!(gained(&mut sim), 0, "gone with its scene");
+    assert!(status(sim.world()).is_empty());
+    request(&mut sim, |r| r.load = Some("slot".into()));
+    sim.step().unwrap();
+    assert_eq!(gained(&mut sim), 5, "the save brings its scene's rules");
+}

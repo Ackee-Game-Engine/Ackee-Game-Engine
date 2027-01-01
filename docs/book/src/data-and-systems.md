@@ -327,6 +327,79 @@ fn controls(ctx: &SystemCtx) {
 `samples/rules_rust` brings its own physics: its `fall` system replaces `physics`, and Space
 switches it off and on again.
 
+### Rules in a file
+
+Since ABI 1.59 ([ADR 0159](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0159-rules-in-data.md))
+a scene can name a file of rules, `rules_file: Some("level.data_rules.ron")`. Each rule says when
+it runs, which entities it is for, and which function it calls with what. The code offers the
+functions, and the file does the wiring:
+
+```ron
+(
+    rules: [
+        (
+            name: "flash",
+            on: Event("lamp.flash"),
+            with: ["PointLight"],
+            call: "my_game.set_light",
+            params: {"lumens": 2400.0},
+        ),
+    ],
+)
+```
+
+| Field | Meaning | Left out |
+|---|---|---|
+| `name` | unique in the file; the rule is `rules.<name>` to switches and orders | required |
+| `call` | `module.function`, or a component's function as `Type.function` | required |
+| `params` | the function's parameters, by name | none |
+| `on` | `Event("x")`, `Added("T")`, `Changed("T")`, `Removed("T")` | every run of the stage |
+| `with`, `without` | components an entity must have, and must not | the rule is for no entity |
+| `stage` | `PreUpdate`, `FixedUpdate`, `Update`, `PostUpdate` | `Update` |
+| `before`, `after` | rules of the same stage | as a system's |
+
+A module's own function takes the rule's parameters, and is listed in the module:
+
+```rust
+#[rule_function]
+fn set_light(ctx: &mut Context, lumens: f32) {
+    let entity = ctx.entity();
+    if let Some(light) = ctx.get_mut::<PointLight>(entity) {
+        light.intensity = lumens;
+    }
+}
+
+ackee::module!("my_game", [], functions: [set_light]);
+```
+
+```cpp
+ACKEE_RULE_FUNCTION(set_light, (float lumens), ackee::params("lumens")) {
+    if (auto* light = data_mut<ackee::PointLight>(entity())) {
+        light->intensity = lumens;
+    }
+}
+```
+
+A component's function works too, in any language, including one made in a
+[visual script](visual-scripting.md). Its rule is for the entities that have the component.
+
+- Without a trigger the function is called for every matching entity each run. An event on an
+  entity calls it for that entity if it matches, and an event of the world for every match. A
+  rule with no `with` calls once, with no entity.
+- `ctx.entity()` is the entity, `ctx.events()` the event behind the call, and
+  `ctx.delta_seconds()` the time step.
+- A parameter is a number, a bool, a string, an enum's variant, a vector, an array or a struct,
+  written as a scene writes a property. It cannot be an entity.
+- A rule that names something no loaded module has does not run. The log and the Systems panel
+  say why, and the other rules go on. Rules are checked again when a module reloads.
+- A running game reads the file again when it changes on disk.
+- Rules run one at a time on the main thread. For thousands of entities each frame, write a
+  system.
+
+The Systems panel lists, adds, edits and removes the scene's rules. MCP has `scene.data_rules`,
+`scene.set_data_rule`, `scene.remove_data_rule` and `scene.set_rules_file`.
+`samples/data_rules_rust` is the triggers sample with its wiring in a file.
+
 ### Parallel and main-thread systems
 
 A system is one of three kinds.

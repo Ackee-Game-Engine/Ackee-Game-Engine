@@ -392,6 +392,10 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ),
     ("system_event_count", SYSTEM_EVENTS),
     ("system_event", SYSTEM_EVENTS),
+    (
+        "system_delta",
+        "a graph's Tick events carry their own time step",
+    ),
 ];
 
 /// Why the ABI 1.58 calls a triggered system reads have no node.

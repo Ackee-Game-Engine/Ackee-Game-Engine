@@ -61,6 +61,10 @@ pub struct SceneFile {
     /// other than how the game starts it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rules: BTreeMap<String, bool>,
+    /// The scene's rules declared in data (ADR 0159): a [`crate::rules_file::RulesFile`],
+    /// relative to the asset directory. They run while the scene is loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_file: Option<String>,
 }
 
 /// A sub-level of a persistent scene.
@@ -6458,6 +6462,7 @@ impl SceneFile {
             world_origin: self.world_origin,
             resources: self.resources.clone(),
             rules: self.rules.clone(),
+            rules_file: self.rules_file.clone(),
         }
     }
 }

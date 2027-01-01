@@ -136,6 +136,16 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Changed
 
+- Drawing is cheaper, most of all landscapes on Apple's GPUs: ground painted with one or two layers, and
+  ground and foliage in a scene without toon shading, clouds, tunnels, probes or reflections, are lit
+  by shorter shaders to the same picture; the sky's tables are kept while the sun stands still; FSR 3
+  takes about 3 ms less at 1080p. The profiler times each render pass on a Mac, and dynamic
+  resolution goes by the GPU's time there ([ADR 0163](docs/adr/0163-cheaper-drawing.md),
+  [numbers](docs/perf.md)).
+- The editor draws ten frames a second while nobody touches it; **Draw every frame when idle** in Editor
+  Preferences turns that off.
+- A headless run reads the shaders `ACKEE_SHADER_DIR` names, as a windowed one does.
+
 - A frame with tens of thousands of placed meshes takes the processor about 40% less time
   ([perf.md](docs/perf.md)).
 - The engine is open source under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`),

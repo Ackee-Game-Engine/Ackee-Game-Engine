@@ -948,7 +948,7 @@ impl Prepare {
     pub(super) fn record(&self, encoder: &mut wgpu::CommandEncoder, bind_group: &wgpu::BindGroup) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee dlss prepare"),
-            timestamp_writes: None,
+            timestamp_writes: crate::stamp().compute(),
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, bind_group, &[]);

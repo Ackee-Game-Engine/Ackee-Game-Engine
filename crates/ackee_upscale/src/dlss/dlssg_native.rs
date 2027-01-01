@@ -657,7 +657,7 @@ impl FgInner {
                 .encoder()
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("ackee dlss fg import"),
-                    timestamp_writes: None,
+                    timestamp_writes: crate::stamp().compute(),
                 });
             pass.set_pipeline(&import.pipeline);
             pass.set_bind_group(0, &group, &[]);
@@ -818,7 +818,7 @@ impl FgInner {
                 .encoder()
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("ackee dlss fg composite"),
-                    timestamp_writes: None,
+                    timestamp_writes: crate::stamp().compute(),
                 });
             pass.set_pipeline(&export.pipeline);
             pass.set_bind_group(0, &group, &[]);
@@ -844,7 +844,7 @@ impl FgInner {
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: crate::stamp().render(),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });

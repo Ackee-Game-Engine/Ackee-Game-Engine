@@ -1084,7 +1084,7 @@ impl FogGpu {
         let groups = (FROXELS.0.div_ceil(8), FROXELS.1.div_ceil(8));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee fog"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_pipeline(&self.pipelines.scatter);
         pass.set_bind_group(0, frame_bind_group, &[]);
@@ -1151,7 +1151,7 @@ impl FogGpu {
             // A workgroup a tile: which beams reach it, in the frame's order.
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee fog beam binning"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&self.pipelines.bin);
             pass.set_bind_group(0, &self.empty_group, &[]);
@@ -1170,7 +1170,7 @@ impl FogGpu {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });

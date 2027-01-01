@@ -50,6 +50,46 @@ pub mod frame_generation;
 pub mod fsr1;
 pub mod fsr3;
 
+/// Where a render or compute pass writes when it began and ended: a set, and the first of two
+/// queries in it.
+pub type PassStamp = fn() -> Option<(wgpu::QuerySet, u32)>;
+
+static PASS_STAMP: std::sync::OnceLock<PassStamp> = std::sync::OnceLock::new();
+
+/// Has every pass the upscalers and frame generators record from now on ask `stamp` for its
+/// timestamps. For a caller whose device can time a pass only from the pass itself, as Apple's
+/// GPUs can; the first caller's is kept.
+pub fn time_passes_with(stamp: PassStamp) {
+    let _ = PASS_STAMP.set(stamp);
+}
+
+/// The timestamps of the pass about to begin.
+pub(crate) fn stamp() -> Stamp {
+    Stamp(PASS_STAMP.get().and_then(|stamp| stamp()))
+}
+
+pub(crate) struct Stamp(Option<(wgpu::QuerySet, u32)>);
+
+impl Stamp {
+    pub fn render(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        let (query_set, first) = self.0.as_ref()?;
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set,
+            beginning_of_pass_write_index: Some(*first),
+            end_of_pass_write_index: Some(first + 1),
+        })
+    }
+
+    pub fn compute(&self) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        let (query_set, first) = self.0.as_ref()?;
+        Some(wgpu::ComputePassTimestampWrites {
+            query_set,
+            beginning_of_pass_write_index: Some(*first),
+            end_of_pass_write_index: Some(first + 1),
+        })
+    }
+}
+
 /// How far below the output the renderer draws. `Native` draws at the output size and uses the
 /// upscaler as anti-aliasing alone (DLAA, or FSR's native anti-aliasing).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

@@ -36,6 +36,8 @@ pub struct Preferences {
     /// Count CPU allocations by tag from the moment the project opens, not only while the
     /// Profiler records (Phase 47b). Off by default: counting costs about 17 ns an allocation.
     pub count_memory: bool,
+    /// Draw every frame even while nobody touches the editor (`idle.rs`). Off by default.
+    pub draw_when_idle: bool,
     /// Snap presets saved from the toolbar (Phase 78d), after the built-in ones.
     pub snap_presets: Vec<crate::level::SnapPreset>,
 }
@@ -56,6 +58,7 @@ impl Default for Preferences {
             online_library: false,
             live_link: false,
             count_memory: false,
+            draw_when_idle: false,
             snap_presets: Vec::new(),
         }
     }
@@ -124,6 +127,12 @@ pub fn preferences_ui(ui: &mut egui::Ui, prefs: &mut Preferences, keyboard: &mut
             ui.end_row();
             ui.label("Snap sizes");
             ui.horizontal(|ui| crate::level::snap_sizes(ui, &mut prefs.snap));
+            ui.end_row();
+
+            ui.label("Draw every frame when idle");
+            ui.checkbox(&mut prefs.draw_when_idle, "").on_hover_text(
+                "Left alone, the editor draws ten frames a second until it is touched again",
+            );
             ui.end_row();
 
             ui.label("Camera fly speed");

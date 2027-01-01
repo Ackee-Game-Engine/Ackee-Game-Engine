@@ -1501,7 +1501,7 @@ impl HairGpu {
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee hair simulation"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_pipeline(pipeline);
         for draw in &self.draws {
@@ -1520,7 +1520,7 @@ impl HairGpu {
         };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee hair expansion"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_pipeline(pipeline);
         for draw in &self.draws {
@@ -1575,7 +1575,7 @@ impl HairGpu {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().render(),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1595,7 +1595,7 @@ impl HairGpu {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1724,7 +1724,7 @@ impl HairGpu {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1749,7 +1749,7 @@ impl HairGpu {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });

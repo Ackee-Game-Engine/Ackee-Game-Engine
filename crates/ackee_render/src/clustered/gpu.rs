@@ -935,7 +935,7 @@ impl ClusterData {
         if work.bounds {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee cluster bounds"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&full.pipelines.bounds);
             pass.set_bind_group(0, &full.pipelines.bounds_group, &[]);
@@ -944,7 +944,7 @@ impl ClusterData {
         if work.cull {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee light cull"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&full.pipelines.cull);
             pass.set_bind_group(0, &full.pipelines.cull_group, &[]);

@@ -417,7 +417,7 @@ impl VirtualSoftware {
             encoder.clear_buffer(&self.pixels, 0, Some(u64::from(frame.pixels) * 8));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee virtual software wide"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(raster);
             pass.set_bind_group(0, group, &[]);
@@ -427,7 +427,7 @@ impl VirtualSoftware {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee virtual software clear"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&self.clear);
             pass.set_bind_group(0, group, &[]);
@@ -439,7 +439,7 @@ impl VirtualSoftware {
         ] {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(label),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
@@ -485,7 +485,7 @@ impl VirtualSoftware {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });

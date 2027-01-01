@@ -1139,7 +1139,7 @@ impl MeshletRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee instance cull"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&self.instance_cull);
             for view in 0..frame.views {
@@ -1160,7 +1160,7 @@ impl MeshletRenderer {
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee meshlet cull"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_pipeline(&self.meshlet_cull);
         for view in 0..frame.views {
@@ -1186,7 +1186,7 @@ impl MeshletRenderer {
         };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee meshlet compact"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         // Each pass over every view before the next, so the GPU has every view's chunks to
         // spread at once.
@@ -1295,7 +1295,7 @@ impl MeshletRenderer {
         };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee depth pyramid"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         // Level 0 is the pre-pass depth as it is: the same clip-space values a cull projects
         // into. Every level above it is the furthest of the four below.
@@ -1330,7 +1330,7 @@ impl MeshletRenderer {
         );
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee deferred meshlet cull"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_pipeline(&self.deferred_cull);
         pass.set_bind_group(0, group, &[self.cull_offset(0, 1)]);

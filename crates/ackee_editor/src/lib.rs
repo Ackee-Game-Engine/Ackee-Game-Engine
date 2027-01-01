@@ -29,6 +29,7 @@ mod graphics;
 mod help;
 mod hierarchy;
 mod history;
+mod idle;
 mod import;
 mod inspector;
 mod keymap;

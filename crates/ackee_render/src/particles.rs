@@ -1493,7 +1493,7 @@ impl ParticleCompute {
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee particle simulation"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, group, &[]);

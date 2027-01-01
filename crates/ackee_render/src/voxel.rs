@@ -1073,7 +1073,7 @@ impl VoxelClipmap {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee voxel ground"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(terrain);
             for (group, offset, workgroups) in &self.ground_dispatches {
@@ -1085,7 +1085,7 @@ impl VoxelClipmap {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee voxel resolve"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&self.pipelines.resolve);
             pass.set_bind_group(0, &self.resolve_group, &[]);
@@ -1095,7 +1095,7 @@ impl VoxelClipmap {
         if let Some(inject) = &self.pipelines.inject {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee voxel light"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(inject);
             pass.set_bind_group(0, frame, &[]);
@@ -1113,7 +1113,7 @@ impl VoxelClipmap {
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some(label),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         for (rows, pipeline) in [(false, &self.pipelines.scene), (true, &self.pipelines.rows)] {
             pass.set_pipeline(pipeline);
@@ -1138,7 +1138,7 @@ impl VoxelClipmap {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });

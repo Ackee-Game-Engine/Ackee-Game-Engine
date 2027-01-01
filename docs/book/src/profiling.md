@@ -2,8 +2,10 @@
 
 Ackee has a built-in frame profiler. It records a timeline of named scopes for each frame:
 every engine system, every gameplay component type, the render passes, and any scopes you add
-yourself. Where the GPU supports timestamp queries (most desktop Vulkan and DirectX 12 GPUs), it
-also records how long each render pass took on the GPU.
+yourself. Where the GPU supports timestamp queries (most desktop Vulkan and DirectX 12 GPUs, and Apple's), it
+also records how long each render pass took on the GPU. Apple's GPUs work on several passes at once;
+each moment is counted for the pass that finished next, so there too the passes add up to the GPU's
+time on the frame.
 
 ## In the editor
 

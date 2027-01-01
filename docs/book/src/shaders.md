@@ -78,6 +78,9 @@ compile is cached by shader, feature set and the text of every module it read, s
 shaders that import what you changed are compiled again. A reload that fails keeps the previous
 shaders and logs the error.
 
+A headless run (`--screenshot`, `ackee perf`) reads `ACKEE_SHADER_DIR` too, when it is given, without
+watching it: that is how to photograph or time a changed shader.
+
 ## Errors
 
 Errors name the file and line where the mistake is, not a line of pasted-together text; for

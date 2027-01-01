@@ -5547,3 +5547,25 @@ Most of it was moving draws about: a stable sort of whole draws, a copy of each 
 that the GPU culls for itself, and SipHash on entities and meshes. The cost still grows with the
 count, about 0.3 µs a thing. Past some tens of thousands, things far away belong in impostors or
 the far field, which take them out of the list.
+
+## Cheaper drawing (ADR 0163)
+
+A city game on a real valley, replayed for 900 frames at 1920 × 1080 on an Apple M2 (Metal, full tier,
+release build, temporal anti-aliasing), the last 300 frames timed with the GPU waited for. The machine
+was warm, and the builds were run in turn with a pause between, so the times compare with each other
+and not with a cool machine's, which are about a third less.
+
+| Scene | Frame before | after | Forward pass before | after |
+|---|---|---|---|---|
+| A new city | 54.6 ms | 42.9 ms | 34.8 ms | 23.8 ms |
+| The same, close | 59.1 ms | 41.1 ms | 40.0 ms | 23.6 ms |
+| A wide valley with forest | 92.8 ms | 62.4 ms | 70.1 ms | 41.0 ms |
+| Building roads | 65.6 ms | 42.9 ms | 44.2 ms | 23.6 ms |
+
+The pictures are the same but for one pixel by one step in two of them. The sky's tables went from
+about 2.1 ms to 1.1 ms. `depth_reuse` takes 2.5 to 3 ms more off each, and changes up to 2,300 pixels.
+
+FSR 3 at Quality, the new city on a cooler machine: 29.6 ms a frame before and 26.7 ms after. Its
+shading-change pass went from 2.6 ms to 0.8 ms and its accumulation from about 5 ms to 3.9 ms, which is
+still more than temporal anti-aliasing takes: at 1080p on this GPU, FSR 3 pays only where the frame is
+heavy for its pixels.

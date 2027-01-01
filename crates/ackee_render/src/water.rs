@@ -477,7 +477,7 @@ impl Ripples {
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee water ripples"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(3, &group, &[]);
@@ -538,7 +538,7 @@ impl SpectrumWork {
         let layers = (CASCADES * FFT_FIELDS) as u32;
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee water spectrum"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_bind_group(0, &self.group, &[]);
         // Each dispatch sees the last one's writes: they are separate usage scopes.
@@ -1588,7 +1588,7 @@ impl WaterRenderer {
                 depth_ops: None,
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });

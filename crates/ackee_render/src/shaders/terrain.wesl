@@ -192,6 +192,87 @@ fn normal_offset(pr: Projections, texels: array<vec4<f32>, 3>, scale: f32) -> ve
     return from_x * pr.weights.x + from_y * pr.weights.y + from_z * pr.weights.z;
 }
 
+// The painted ground under a fragment: what the layers' maps blend to.
+struct Ground {
+    albedo: vec3<f32>,
+    orm: vec3<f32>,
+    // How the layers' normal maps tilt the surface.
+    offset: vec3<f32>,
+};
+
+// Adds layer `i`, whose albedo is read already, weighing `w`.
+fn add_layer(ground: Ground, pr: Projections, i: u32, albedo: vec3<f32>, w: f32) -> Ground {
+    var out = ground;
+    let layer = terrain.layers[i];
+    out.albedo += albedo * terrain_layer_albedo(layer) * w;
+    let texel = blend(pr, project(KIND_ORM, pr, i));
+    out.orm += vec3<f32>(texel.r, texel.g * terrain_layer_roughness(layer), texel.b) * w;
+    out.offset += normal_offset(pr, project(KIND_NORMAL, pr, i), layer.tiling.y) * w;
+    return out;
+}
+
+fn every_layer(pr: Projections, weights: array<f32, 8>) -> Ground {
+    // Albedo first: its alpha is the height the layers blend by.
+    var albedos = array<vec4<f32>, 8>();
+    var blended = array<f32, 8>();
+    var top = 0.0;
+    for (var i = 0u; i < SHADER_LAYERS; i++) {
+        if weights[i] < MIN_LAYER_WEIGHT {
+            continue;
+        }
+        albedos[i] = blend(pr, project(KIND_ALBEDO, pr, i));
+        blended[i] = albedos[i].a + weights[i];
+        top = max(top, blended[i]);
+    }
+    let depth = terrain.material.x;
+    var total = 0.0;
+    for (var i = 0u; i < SHADER_LAYERS; i++) {
+        if weights[i] < MIN_LAYER_WEIGHT {
+            blended[i] = 0.0;
+        } else {
+            blended[i] = max(blended[i] - (top - depth), 0.0);
+        }
+        total += blended[i];
+    }
+
+    var ground: Ground;
+    for (var i = 0u; i < SHADER_LAYERS; i++) {
+        if blended[i] <= 0.0 {
+            continue;
+        }
+        ground = add_layer(ground, pr, i, albedos[i].rgb, blended[i] / total);
+    }
+    return ground;
+}
+
+// The same for ground painted with one layer or two, `a` before `b` (8 for no second), to the
+// same bits. Most of a terrain is this, and the arrays `every_layer` indexes by a loop's counter
+// live in memory, not registers: without them the fragment costs a fraction (`docs/perf.md`).
+fn two_layers(pr: Projections, a: u32, b: u32, weight_a: f32, weight_b: f32) -> Ground {
+    let depth = terrain.material.x;
+    let albedo_a = blend(pr, project(KIND_ALBEDO, pr, a));
+    var albedo_b = vec4<f32>(0.0);
+    var blended_a = albedo_a.a + weight_a;
+    var blended_b = 0.0;
+    var top = max(0.0, blended_a);
+    if b < SHADER_LAYERS {
+        albedo_b = blend(pr, project(KIND_ALBEDO, pr, b));
+        blended_b = albedo_b.a + weight_b;
+        top = max(top, blended_b);
+        blended_b = max(blended_b - (top - depth), 0.0);
+    }
+    blended_a = max(blended_a - (top - depth), 0.0);
+    let total = blended_a + blended_b;
+    var ground: Ground;
+    if blended_a > 0.0 {
+        ground = add_layer(ground, pr, a, albedo_a.rgb, blended_a / total);
+    }
+    if blended_b > 0.0 {
+        ground = add_layer(ground, pr, b, albedo_b.rgb, blended_b / total);
+    }
+    return ground;
+}
+
 // A hash of a lattice point in [0, 1], in integer arithmetic so every GPU agrees.
 fn lattice_hash(p: vec2<i32>) -> f32 {
     var h = (bitcast<u32>(p.x) * 0x8da6b343u) ^ (bitcast<u32>(p.y) * 0xd8163841u);
@@ -248,43 +329,32 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     let side = 1.0 - smoothstep(fade_end * 0.75, fade_end, distance(position, frame.camera_position.xyz));
     let pr = projections(position, dx, dy, geometry_normal, side);
 
-    // Albedo first: its alpha is the height the layers blend by.
-    var albedos = array<vec4<f32>, 8>();
-    var blended = array<f32, 8>();
-    var top = 0.0;
+    // The layers that count here, the first two by name.
+    var painted = 0u;
+    var first = SHADER_LAYERS;
+    var second = SHADER_LAYERS;
     for (var i = 0u; i < SHADER_LAYERS; i++) {
         if weights[i] < MIN_LAYER_WEIGHT {
             continue;
         }
-        albedos[i] = blend(pr, project(KIND_ALBEDO, pr, i));
-        blended[i] = albedos[i].a + weights[i];
-        top = max(top, blended[i]);
-    }
-    let depth = terrain.material.x;
-    var total = 0.0;
-    for (var i = 0u; i < SHADER_LAYERS; i++) {
-        if weights[i] < MIN_LAYER_WEIGHT {
-            blended[i] = 0.0;
-        } else {
-            blended[i] = max(blended[i] - (top - depth), 0.0);
+        if painted == 0u {
+            first = i;
+        } else if painted == 1u {
+            second = i;
         }
-        total += blended[i];
+        painted++;
     }
-
-    var albedo = vec3<f32>(0.0);
-    var orm = vec3<f32>(0.0);
-    var offset = vec3<f32>(0.0);
-    for (var i = 0u; i < SHADER_LAYERS; i++) {
-        if blended[i] <= 0.0 {
-            continue;
-        }
-        let w = blended[i] / total;
-        let layer = terrain.layers[i];
-        albedo += albedos[i].rgb * terrain_layer_albedo(layer) * w;
-        let texel = blend(pr, project(KIND_ORM, pr, i));
-        orm += vec3<f32>(texel.r, texel.g * terrain_layer_roughness(layer), texel.b) * w;
-        offset += normal_offset(pr, project(KIND_NORMAL, pr, i), layer.tiling.y) * w;
+    var ground: Ground;
+    if painted == 1u {
+        ground = two_layers(pr, first, second, weights[first], 0.0);
+    } else if painted == 2u {
+        ground = two_layers(pr, first, second, weights[first], weights[second]);
+    } else {
+        ground = every_layer(pr, weights);
     }
+    var albedo = ground.albedo;
+    let orm = ground.orm;
+    let offset = ground.offset;
     let macro_noise = value_noise(position.xz / 47.0) * 0.6 + value_noise(position.xz / 173.0 + 31.7) * 0.4;
     albedo *= mix(1.0, 0.7 + 0.6 * macro_noise, terrain.material.y);
     var painted_normal = normalize(geometry_normal + offset);

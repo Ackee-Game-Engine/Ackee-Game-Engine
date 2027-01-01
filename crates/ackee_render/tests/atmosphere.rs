@@ -894,3 +894,24 @@ fn a_fast_day_does_not_pop() {
         worst.1,
     );
 }
+
+/// The sky's tables are kept while what they are made from stands still: a renderer that has
+/// drawn another sun, and then another view, draws what one starting fresh does.
+#[test]
+fn tables_kept_between_frames_follow_the_sun_and_the_view() {
+    let _gpu = gpu_lock();
+    let Some(mut used) = headless_renderer() else {
+        return;
+    };
+    let ahead = Vec3::new(0.0, 0.2, -1.0);
+    let aside = Vec3::new(1.0, 0.1, -0.3);
+    for (view, elevation) in [(ahead, 50.0), (ahead, 4.0), (aside, 4.0), (aside, 4.0)] {
+        let world = sky_world(view, elevation);
+        let kept = render(&mut used, &world);
+        let fresh = render(&mut headless_renderer().unwrap(), &world);
+        assert!(
+            kept.rgba8 == fresh.rgba8,
+            "looking along {view} with the sun at {elevation} degrees"
+        );
+    }
+}

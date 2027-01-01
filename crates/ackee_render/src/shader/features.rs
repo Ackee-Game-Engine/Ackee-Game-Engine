@@ -51,8 +51,8 @@ pub const CAPABILITY_FEATURES: &[&str] = &[
 
 /// The defines the renderer adds to the capability ones for a pass of its own, by shader: the
 /// atmosphere's four tables, the water's refraction, the wide software raster, the pre-pass's
-/// Ray Reconstruction guides and object ids, and the deferred G-buffer's forward and meshlet
-/// passes. A graph material's builds (`MATERIAL_GRAPH`) are not here: they bring generated
+/// Ray Reconstruction guides and object ids, the deferred G-buffer's forward and meshlet
+/// passes, and the ground and foliage of a frame whose light is plain. A graph material's builds (`MATERIAL_GRAPH`) are not here: they bring generated
 /// files of their own and always compile at run time.
 pub const PASS_FEATURES: &[(&str, &[&str])] = &[
     (
@@ -63,11 +63,13 @@ pub const PASS_FEATURES: &[(&str, &[&str])] = &[
             "ATMOSPHERE_SKY_VIEW",
         ],
     ),
+    ("foliage.wgsl", &["PLAIN_LIGHT"]),
     ("forward.wgsl", &["DEFERRED"]),
     ("meshlet_draw.wgsl", &["DEFERRED"]),
     ("meshlet_mesh.wgsl", &["DEFERRED"]),
     ("meshlet_motion.wgsl", &["RR_GUIDES"]),
     ("motion.wgsl", &["RR_GUIDES", "OBJECT_IDS"]),
+    ("terrain.wgsl", &["PLAIN_LIGHT"]),
     ("virtual_software.wgsl", &["SOFTWARE_WIDE"]),
     ("water.wgsl", &["WATER_REFRACTION"]),
 ];
@@ -89,6 +91,7 @@ pub fn can_ask_for(features: &[&str]) -> bool {
         "DEFERRED",
         "SOFTWARE_WIDE",
         "RR_GUIDES",
+        "PLAIN_LIGHT",
     ];
     if !has("TIER_FULL") && FULL_ONLY.iter().any(|f| has(f)) {
         return false;

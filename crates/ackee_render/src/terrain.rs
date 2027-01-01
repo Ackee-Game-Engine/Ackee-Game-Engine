@@ -377,6 +377,8 @@ pub(crate) struct TerrainGpu {
 
 pub(crate) struct TerrainPipelines {
     forward: wgpu::RenderPipeline,
+    /// `[forward, forward_reuse]` for a frame whose light is plain (`PLAIN_LIGHT`), on the Full tier.
+    plain: Option<[wgpu::RenderPipeline; 2]>,
     /// The forward pipeline of a frame that tests against the pre-pass's depth
     /// (`Renderer::set_depth_reuse`): the same, writing no depth.
     forward_reuse: wgpu::RenderPipeline,
@@ -387,6 +389,8 @@ pub(crate) struct TerrainPipelines {
 /// The shaders and layouts terrain pipelines are built from.
 pub(crate) struct TerrainPipelineInputs<'a> {
     pub forward_shader: &'a str,
+    /// The same built with `PLAIN_LIGHT`, on the Full tier.
+    pub plain_shader: Option<&'a str>,
     pub shadow_shader: &'a str,
     pub motion_shader: &'a str,
     pub frame_layout: &'a wgpu::BindGroupLayout,
@@ -620,12 +624,12 @@ impl TerrainGpu {
             })
         };
         let forward_layout = pipeline_layout("ackee terrain layout", inputs.frame_layout);
-        let forward = |reuse: bool| {
+        let forward = |forward_shader: &wgpu::ShaderModule, reuse: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee terrain pipeline"),
                 layout: Some(&forward_layout),
                 vertex: wgpu::VertexState {
-                    module: &forward_shader,
+                    module: forward_shader,
                     entry_point: Some("vs_terrain"),
                     compilation_options: Default::default(),
                     buffers: &buffers,
@@ -641,7 +645,7 @@ impl TerrainGpu {
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &forward_shader,
+                    module: forward_shader,
                     entry_point: Some("fs_terrain"),
                     compilation_options: Default::default(),
                     targets: &[target(inputs.hdr_format)],
@@ -706,8 +710,12 @@ impl TerrainGpu {
             cache: inputs.cache,
         });
         TerrainPipelines {
-            forward: forward(false),
-            forward_reuse: forward(true),
+            forward: forward(&forward_shader, false),
+            plain: inputs.plain_shader.map(|source| {
+                let shader = module("ackee terrain shader, plain light", source);
+                [forward(&shader, false), forward(&shader, true)]
+            }),
+            forward_reuse: forward(&forward_shader, true),
             shadow,
             motion,
         }
@@ -1026,10 +1034,9 @@ impl TerrainGpu {
         pass.draw_indexed(0..self.index_count, 0, 0..(range.end - range.start) as u32);
     }
 
-    /// Draws the terrains into the forward pass (the frame bind group is set by the caller at
-    /// group 0 before each terrain).
     /// Draws the terrain into the forward pass; with `reuse`, tested against the pre-pass's
-    /// depth (`Renderer::set_depth_reuse`).
+    /// depth (`Renderer::set_depth_reuse`), and with `plain`, lit without what the frame has none
+    /// of (`PLAIN_LIGHT`).
     pub fn draw_forward(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1037,13 +1044,15 @@ impl TerrainGpu {
         terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         draws: &[TerrainDraw],
         reuse: bool,
+        plain: bool,
     ) {
         let Some(pipelines) = &self.pipelines else {
             return;
         };
-        let pipeline = match reuse {
-            true => &pipelines.forward_reuse,
-            false => &pipelines.forward,
+        let pipeline = match (pipelines.plain.as_ref().filter(|_| plain), reuse) {
+            (Some(plain), reuse) => &plain[usize::from(reuse)],
+            (None, true) => &pipelines.forward_reuse,
+            (None, false) => &pipelines.forward,
         };
         for draw in draws {
             if let Some(terrain) = terrains.get(draw.terrain) {

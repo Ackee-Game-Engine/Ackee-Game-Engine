@@ -3852,7 +3852,7 @@ fn present_held_image(
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -10373,9 +10373,12 @@ impl RenderFrame {
         if !std::mem::replace(&mut self.dynamic.timer_tried, true) {
             self.dynamic.timer =
                 crate::dynamic_resolution::FrameTimer::new(&self.device, &self.queue);
-            if self.dynamic.timer.is_none() {
+            self.dynamic.by_pass = self.dynamic.timer.is_none()
+                && (self.gpu_timer.as_ref())
+                    .is_some_and(crate::gpu_timing::GpuTimer::times_by_pass);
+            if self.dynamic.timer.is_none() && !self.dynamic.by_pass {
                 tracing::warn!(
-                    "dynamic resolution: this device has no timestamps inside encoders, so the \
+                    "dynamic resolution: this device has no timestamps, so the \
                      CPU's frame interval stands in for the GPU's frame time"
                 );
             }
@@ -10385,9 +10388,10 @@ impl RenderFrame {
         let budget = self.dynamic.settings.sanitized().budget_ms;
         let mut samples = std::mem::take(&mut self.dynamic.injected);
         if self.dynamic.source.is_none() {
-            match self.dynamic.timer.as_mut() {
-                Some(timer) => samples.extend(timer.collect(&self.device)),
-                None => {
+            match (self.dynamic.timer.as_mut(), self.gpu_timer.as_mut()) {
+                (Some(timer), _) => samples.extend(timer.collect(&self.device)),
+                (None, Some(timer)) if self.dynamic.by_pass => samples.extend(timer.take_frames()),
+                _ => {
                     if let Some((at, scale)) = self.dynamic.last_draw
                         && let Some(interval) = now.checked_sub(at)
                     {
@@ -11564,7 +11568,7 @@ impl RenderFrame {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee trace rays"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
@@ -15910,7 +15914,9 @@ impl RenderFrame {
             );
         }
         // Earlier frames' GPU timings, if the GPU has reported them.
+        let scale = self.dynamic.scale().filter(|_| self.dynamic.by_pass);
         if let Some(timer) = self.gpu_timer.as_mut() {
+            timer.time_frame(scale);
             timer.collect(&self.device);
         }
         self.collect_ready_times();
@@ -16725,6 +16731,14 @@ impl RenderFrame {
             shelter_max: shelters.max,
             shelters: shelters.packed,
         };
+        // Whether the frame has none of what `PLAIN_LIGHT` leaves out (common/lighting.wesl):
+        // each of these is the value its shader function tests. The probes' are asked below,
+        // once they are placed.
+        let plain_light = frame.toon[0] <= 0.5
+            && frame.cloud_shadow[3] <= 0.0
+            && frame.shelter_info[0] <= 0.0
+            && frame.screen[3] <= 0.0
+            && frame.reflections[0] <= 0.0;
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         // The mirror's view of the frame (planar.rs): the camera's uniform with the view
@@ -18653,6 +18667,7 @@ impl RenderFrame {
             forward_draws: forward_batches.len() as u32,
             // Decided with the depth target, below.
             depth_reused: false,
+            plain_light: false,
             shadow_casters: shadow_casters.iter().map(|c| c.len() as u32).sum(),
             shadow_draws: shadow_batches.iter().map(|b| b.len() as u32).sum(),
             shadow_cascades: cascades.len() as u32,
@@ -19064,6 +19079,10 @@ impl RenderFrame {
                 reach,
             );
         }
+        let plain_light = plain_light
+            && !(self.probes.is_some() && trace_probes)
+            && !(self.reflection_probes.as_ref()).is_some_and(ReflectionProbes::any);
+        self.stats.plain_light = plain_light;
         if let Some(clipmap) = self.voxels.as_mut().filter(|_| voxelize) {
             clipmap.prepare(
                 &self.device,
@@ -19797,7 +19816,7 @@ impl RenderFrame {
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: crate::gpu_timing::stamp().render(),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -19842,7 +19861,7 @@ impl RenderFrame {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().render(),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -20248,7 +20267,7 @@ impl RenderFrame {
                             },
                         })],
                         depth_stencil_attachment: None,
-                        timestamp_writes: None,
+                        timestamp_writes: crate::gpu_timing::stamp().render(),
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
@@ -20552,7 +20571,7 @@ impl RenderFrame {
                             label: Some("ackee depth and motion"),
                             color_attachments: &usual,
                             depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Clear(1.0)),
-                            timestamp_writes: None,
+                            timestamp_writes: crate::gpu_timing::stamp().render(),
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
@@ -20585,7 +20604,7 @@ impl RenderFrame {
                             label: Some("ackee depth and motion with ray reconstruction guides"),
                             color_attachments: &attachments,
                             depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Clear(1.0)),
-                            timestamp_writes: None,
+                            timestamp_writes: crate::gpu_timing::stamp().render(),
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
@@ -20597,7 +20616,7 @@ impl RenderFrame {
                         label: Some("ackee depth and motion"),
                         color_attachments: &keep,
                         depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Load),
-                        timestamp_writes: None,
+                        timestamp_writes: crate::gpu_timing::stamp().render(),
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
@@ -20646,7 +20665,7 @@ impl RenderFrame {
                                     stencil_ops: None,
                                 },
                             ),
-                            timestamp_writes: None,
+                            timestamp_writes: crate::gpu_timing::stamp().render(),
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
@@ -20682,7 +20701,7 @@ impl RenderFrame {
                             }),
                             stencil_ops: None,
                         }),
-                        timestamp_writes: None,
+                        timestamp_writes: crate::gpu_timing::stamp().render(),
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
@@ -20791,7 +20810,7 @@ impl RenderFrame {
                                     stencil_ops: None,
                                 },
                             ),
-                            timestamp_writes: None,
+                            timestamp_writes: crate::gpu_timing::stamp().render(),
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
@@ -21033,7 +21052,7 @@ impl RenderFrame {
                                     stencil_ops: None,
                                 },
                             ),
-                            timestamp_writes: None,
+                            timestamp_writes: crate::gpu_timing::stamp().render(),
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
@@ -21146,6 +21165,7 @@ impl RenderFrame {
                     terrains,
                     &terrain_draws,
                     depth_reuse,
+                    plain_light,
                 );
                 foliage.draw_forward(
                     pass,
@@ -21154,7 +21174,7 @@ impl RenderFrame {
                     &foliage_frame,
                     (asset_meshes, arena),
                     materials,
-                    depth_reuse,
+                    (depth_reuse, plain_light),
                     (impostor, impostors),
                 );
                 vat.draw_forward(
@@ -21704,7 +21724,7 @@ impl RenderFrame {
                             }),
                             stencil_ops: None,
                         }),
-                        timestamp_writes: None,
+                        timestamp_writes: crate::gpu_timing::stamp().render(),
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
@@ -21740,7 +21760,7 @@ impl RenderFrame {
                         }),
                         stencil_ops: None,
                     }),
-                    timestamp_writes: None,
+                    timestamp_writes: crate::gpu_timing::stamp().render(),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -22311,7 +22331,7 @@ impl RenderFrame {
                             },
                         })],
                         depth_stencil_attachment: None,
-                        timestamp_writes: None,
+                        timestamp_writes: crate::gpu_timing::stamp().render(),
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
@@ -23769,7 +23789,7 @@ fn begin_forward_pass_over_depth<'e>(
             }),
             stencil_ops: None,
         }),
-        timestamp_writes: None,
+        timestamp_writes: crate::gpu_timing::stamp().render(),
         occlusion_query_set: None,
         multiview_mask: None,
     })
@@ -23806,7 +23826,7 @@ fn begin_forward_pass<'e>(
             }),
             stencil_ops: None,
         }),
-        timestamp_writes: None,
+        timestamp_writes: crate::gpu_timing::stamp().render(),
         occlusion_query_set: None,
         multiview_mask: None,
     })
@@ -23885,9 +23905,12 @@ struct BuiltShaders {
     cloud_shadow: String,
     cloud_debug: String,
     terrain: String,
+    /// Built with `PLAIN_LIGHT`, on the Full tier, as `foliage_plain` is.
+    terrain_plain: Option<String>,
     terrain_shadow: String,
     terrain_motion: String,
     foliage: String,
+    foliage_plain: Option<String>,
     foliage_shadow: String,
     foliage_motion: String,
     foliage_cull: String,
@@ -24034,6 +24057,8 @@ impl BuiltShaders {
         // from them indirectly; a tier without all three draws the CPU field instead, and its
         // shaders are never built.
         let precipitation = caps.compute_shaders && caps.storage_buffers && caps.indirect_draws;
+        // The surfaces that fill a landscape, built once more for the frames whose light is plain.
+        let plain = (caps.tier == Tier::Full).then(|| with_defines(defines, &["PLAIN_LIGHT"]));
         Ok(Self {
             forward: sources.build("forward.wgsl", defines)?,
             shadow: sources.build("shadow.wgsl", defines)?,
@@ -24099,9 +24124,15 @@ impl BuiltShaders {
             cloud_shadow: sources.build("cloud_shadow.wgsl", defines)?,
             cloud_debug: sources.build("cloud_debug.wgsl", defines)?,
             terrain: sources.build("terrain.wgsl", defines)?,
+            terrain_plain: (plain.as_deref())
+                .map(|defines| sources.build("terrain.wgsl", defines))
+                .transpose()?,
             terrain_shadow: sources.build("terrain_shadow.wgsl", defines)?,
             terrain_motion: sources.build("terrain_motion.wgsl", defines)?,
             foliage: sources.build("foliage.wgsl", defines)?,
+            foliage_plain: (plain.as_deref())
+                .map(|defines| sources.build("foliage.wgsl", defines))
+                .transpose()?,
             foliage_shadow: sources.build("foliage_shadow.wgsl", defines)?,
             foliage_motion: sources.build("foliage_motion.wgsl", defines)?,
             foliage_cull: sources.build("foliage_cull.wgsl", defines)?,
@@ -24347,6 +24378,7 @@ fn foliage_inputs<'a>(
 ) -> crate::foliage::FoliagePipelineInputs<'a> {
     crate::foliage::FoliagePipelineInputs {
         forward_shader: &shaders.foliage,
+        plain_shader: shaders.foliage_plain.as_deref(),
         shadow_shader: &shaders.foliage_shadow,
         motion_shader: &shaders.foliage_motion,
         cull_shader: &shaders.foliage_cull,
@@ -24375,6 +24407,7 @@ fn terrain_inputs<'a>(
 ) -> crate::terrain::TerrainPipelineInputs<'a> {
     crate::terrain::TerrainPipelineInputs {
         forward_shader: &shaders.terrain,
+        plain_shader: shaders.terrain_plain.as_deref(),
         shadow_shader: &shaders.terrain_shadow,
         motion_shader: &shaders.terrain_motion,
         frame_layout,

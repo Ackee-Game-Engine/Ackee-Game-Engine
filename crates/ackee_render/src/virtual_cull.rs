@@ -532,7 +532,7 @@ impl VirtualCuller {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("ackee virtual instance cull"),
-                    timestamp_writes: None,
+                    timestamp_writes: crate::gpu_timing::stamp().compute(),
                 });
                 pass.set_pipeline(&self.instance_cull);
                 pass.set_bind_group(0, group, &[self.uniform_offset(view, 0)]);
@@ -548,7 +548,7 @@ impl VirtualCuller {
                 encoder.copy_buffer_to_buffer(&self.control, from, &self.dispatch, into, 4);
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("ackee virtual traverse"),
-                    timestamp_writes: None,
+                    timestamp_writes: crate::gpu_timing::stamp().compute(),
                 });
                 pass.set_pipeline(&self.traverse);
                 pass.set_bind_group(0, group, &[self.uniform_offset(view, wave)]);

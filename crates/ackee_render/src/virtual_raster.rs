@@ -959,7 +959,7 @@ impl VirtualRasterer {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1206,7 +1206,7 @@ impl VirtualRasterer {
             };
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee virtual mesh arguments"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&mesh.args_pipeline);
             pass.set_bind_group(2, args_group, &[]);

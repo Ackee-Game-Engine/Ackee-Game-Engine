@@ -347,6 +347,11 @@ impl ReflectionProbes {
         (&self.uniforms, &self.view)
     }
 
+    /// Whether the shading finds a probe to reflect.
+    pub fn any(&self) -> bool {
+        !self.probes.is_empty()
+    }
+
     pub fn rebuild_pipelines(
         &mut self,
         device: &wgpu::Device,
@@ -502,7 +507,7 @@ impl ReflectionProbes {
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee reflection probes"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         for dispatch in &self.dispatches {
             let (pipeline, group, depth) = match dispatch.step {

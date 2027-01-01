@@ -320,7 +320,7 @@ impl SkyEventsRenderer {
                     depth_ops: None,
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().render(),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -341,7 +341,7 @@ impl SkyEventsRenderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().render(),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

@@ -24,6 +24,11 @@ struct Running {
     painter: UiPainter,
     app: EditorApp,
     last_frame: Instant,
+    /// When the window last had input, whether all of it is covered, and how soon the interface
+    /// asked to be drawn again: what paces the frames (`idle.rs`).
+    touched: Instant,
+    hidden: bool,
+    repaint_in: std::time::Duration,
     frame_index: u64,
     title: String,
     /// The machine's gamepads, which reach the game while it is playing and has focus.
@@ -221,6 +226,9 @@ impl Shell {
                 app
             },
             last_frame: Instant::now(),
+            touched: Instant::now(),
+            hidden: false,
+            repaint_in: std::time::Duration::ZERO,
             frame_index: 0,
             title: String::new(),
             pads: ackee_engine::platform::GamepadBackend::new(),
@@ -258,6 +266,7 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
             Reader::ActionRequested(request) => running.egui.on_accesskit_action_request(request),
             Reader::AccessibilityDeactivated => running.egui.egui_ctx().disable_accesskit(),
         }
+        running.touched = Instant::now();
         running.window.request_redraw();
     }
 
@@ -279,6 +288,11 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
             return;
         };
         let response = running.egui.on_window_event(&running.window, &event);
+        match &event {
+            WindowEvent::RedrawRequested => {}
+            WindowEvent::Occluded(hidden) => running.hidden = *hidden,
+            _ => running.touched = Instant::now(),
+        }
         let viewport = running.app.game_view_rect();
         if running.app.game_wants_input()
             && let Some(input) = running.app.editor.game_input_mut()
@@ -297,6 +311,7 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
                 _ => input.handle_window_event(&event),
             }
         }
+        let redrawn = matches!(event, WindowEvent::RedrawRequested);
         match event {
             WindowEvent::CloseRequested => running.app.guarded(PendingAction::Exit),
             WindowEvent::Resized(size) => {
@@ -315,7 +330,7 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
             }
             _ => {}
         }
-        if response.repaint {
+        if response.repaint && !redrawn {
             running.window.request_redraw();
         }
         if running.app.ui.exit {
@@ -327,8 +342,22 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
         let Some(running) = &mut self.running else {
             return;
         };
+        let now = Instant::now();
+        let activity = crate::idle::Activity {
+            touched: running.touched,
+            drawn: running.last_frame,
+            hidden: running.hidden,
+            busy: !running.app.editor.is_editing()
+                || running.app.ui.prefs.draw_when_idle
+                || self.frame_limit.is_some(),
+            wanted: running.repaint_in,
+        };
+        let mut due = activity.next_frame(now);
+        if due <= now {
+            running.window.request_redraw();
+            due = now + crate::idle::IDLE_FRAME;
+        }
         if let Some(session) = &mut running.session {
-            let now = Instant::now();
             // The launcher asked for this window: the developer clicked the card of a
             // project that is open here.
             if session.focus_requested(now) {
@@ -340,9 +369,9 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
             }
             // A minimised window is sent nothing to draw, and the loop would sleep until it
             // is: wake at least this often, so the launcher is still answered.
-            event_loop.set_control_flow(ControlFlow::WaitUntil(now + crate::launcher::FOCUS_POLL));
+            due = due.min(now + crate::launcher::FOCUS_POLL);
         }
-        running.window.request_redraw();
+        event_loop.set_control_flow(ControlFlow::WaitUntil(due));
     }
 }
 
@@ -379,6 +408,8 @@ impl Running {
             let _scope = ackee_engine::core::profile::scope("editor ui");
             context.run_ui(input, |ui| self.app.ui(ui, texture))
         };
+        self.repaint_in = (output.viewport_output.get(&egui::ViewportId::ROOT))
+            .map_or(std::time::Duration::ZERO, |root| root.repaint_delay);
         self.egui
             .handle_platform_output(&self.window, std::mem::take(&mut output.platform_output));
         self.app.render_scene();

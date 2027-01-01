@@ -668,7 +668,7 @@ impl DeferredGpu {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().render(),
                 occlusion_query_set: None,
                 multiview_mask: None,
             })
@@ -685,7 +685,7 @@ impl DeferredGpu {
     ) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some(label),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, frame_group, &[]);
@@ -771,7 +771,7 @@ impl DeferredGpu {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });

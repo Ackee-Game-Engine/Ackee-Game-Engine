@@ -472,7 +472,7 @@ impl ExposureGpu {
             Some(pipelines) => {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("ackee exposure"),
-                    timestamp_writes: None,
+                    timestamp_writes: crate::gpu_timing::stamp().compute(),
                 });
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&pipelines.histogram);
@@ -496,7 +496,7 @@ impl ExposureGpu {
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: crate::gpu_timing::stamp().render(),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });

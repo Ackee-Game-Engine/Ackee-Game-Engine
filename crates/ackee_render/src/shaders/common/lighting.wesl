@@ -20,6 +20,12 @@ import package::common::surface_state;
     probe_state_texel, probe_tile
 };
 
+// `PLAIN_LIGHT` builds the lighting for a frame that uses none of what a scene seldom has: toon
+// bands, clouds, tunnels, probes that light or reflect, traced and screen reflections
+// (`Renderer::plain_light` decides it from the frame uniform these functions read). Each then
+// answers at once what its own test would have: the picture is the same, and the code behind the
+// tests is gone, which a large surface is measurably quicker for (`docs/perf.md`).
+
 // The cloud deck as a field: the weather map and the sun's way down through it. Pure
 // functions of the frame uniform above, which is what lets a tier with no binding left for
 // the cloud shadow map work the same answer out for itself.
@@ -700,6 +706,8 @@ fn cascade_index(depth: f32) -> u32 {
 // binding at all. The two agree to within the map's own filtering, which is what makes the
 // tier split a matter of where the answer comes from rather than of what the answer is.
 fn cloud_shadow(world_position: vec3<f32>) -> f32 {
+    @if(PLAIN_LIGHT)
+    if true { return 1.0; }
     if frame.cloud_shadow.w <= 0.0 || !has_clouds(frame.cloud_slab) {
         return 1.0;
     }
@@ -717,6 +725,8 @@ fn cloud_shadow(world_position: vec3<f32>) -> f32 {
 // ended or their texels are wider than the tunnel, and all of it near an opening, where the
 // cascades know which way it shines in.
 fn sun_shelter(world_position: vec3<f32>) -> f32 {
+    @if(PLAIN_LIGHT)
+    if true { return 1.0; }
     return smoothstep(0.0, 0.4, sky_shelter(world_position));
 }
 
@@ -1596,6 +1606,8 @@ fn traced_radiance(frag_coord: vec4<f32>) -> vec4<f32> {
 // to it. Where nothing was traced -- the pixel was sky, or too rough, or reflections are off
 // -- this hands `environment` straight back and the screen-space trace gets its turn.
 fn traced_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    @if(PLAIN_LIGHT)
+    if true { return environment; }
     @if(RAY_QUERY)
     let cut = frame.reflections.x;
     @if(RAY_QUERY)
@@ -1639,6 +1651,8 @@ fn specular_occlusion(frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, roughne
 // is intersected with that box before the cube map is read, or a mirror on a wall shows the
 // room from the probe's position instead of its own.
 fn probe_reflection(position: vec3<f32>, direction: vec3<f32>, roughness: f32) -> vec4<f32> {
+    @if(PLAIN_LIGHT)
+    if true { return vec4<f32>(0.0); }
     @if(TIER_FULL)
     var best = -1;
     @if(TIER_FULL)
@@ -1711,6 +1725,8 @@ fn probe_reflection(position: vec3<f32>, direction: vec3<f32>, roughness: f32) -
 // the environment's reflection is all that is left, which is the fallback the whole thing
 // rests on.
 fn screen_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    @if(PLAIN_LIGHT)
+    if true { return environment; }
     @if(TIER_FULL)
     let cut = frame.screen.w;
     @if(TIER_FULL)
@@ -1758,6 +1774,8 @@ fn ambient_sky(n: vec3<f32>) -> vec3<f32> {
 // which has none -- this hands `ambient` straight back, so a scene without them renders
 // exactly as it did.
 fn dynamic_ambient(open_ambient: vec3<f32>, frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    @if(PLAIN_LIGHT)
+    if true { return open_ambient; }
     // Inside a tunnel the sky is not there to light anything, nor to be reflected.
     let sheltered = sky_shelter(position);
     let ambient = open_ambient * sheltered;
@@ -1856,6 +1874,8 @@ fn probe_ambient(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: ve
 
 // Whether this frame is toon shaded.
 fn toon_on() -> bool {
+    @if(PLAIN_LIGHT)
+    if true { return false; }
     return frame.toon.x > 0.5;
 }
 

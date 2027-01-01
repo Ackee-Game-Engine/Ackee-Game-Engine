@@ -83,26 +83,41 @@ const DIFFERENCE: i32 = 0;
 const SIGN_SUM: i32 = 1;
 const MIP0_INDICATOR: i32 = 2;
 
+// The five samples of SampleSet by name rather than in an array: one indexed by a variable is
+// scratch memory on Apple's GPUs, and this pass reads and sorts two of them a pixel.
 struct SampleSet {
-    fSamples: array<f32, 5>,
+    s0: f32,
+    s1: f32,
+    s2: f32,
+    s3: f32,
+    s4: f32,
 }
 
-fn CompareSwap(fSet: ptr<function, SampleSet>, i: i32, j: i32) {
-    let fTmp = min((*fSet).fSamples[i], (*fSet).fSamples[j]);
-    (*fSet).fSamples[j] = max((*fSet).fSamples[i], (*fSet).fSamples[j]);
-    (*fSet).fSamples[i] = fTmp;
+fn SampleAt(fSet: SampleSet, i: i32) -> f32 {
+    return select(
+        select(select(fSet.s3, fSet.s2, i == 2), fSet.s4, i == 4),
+        select(fSet.s0, fSet.s1, i == 1),
+        i < 2,
+    );
 }
 
-fn SortSet(fSet: ptr<function, SampleSet>) {
-    CompareSwap(fSet, 0, 3);
-    CompareSwap(fSet, 1, 4);
-    CompareSwap(fSet, 0, 2);
-    CompareSwap(fSet, 1, 3);
-    CompareSwap(fSet, 0, 1);
-    CompareSwap(fSet, 2, 4);
-    CompareSwap(fSet, 1, 2);
-    CompareSwap(fSet, 3, 4);
-    CompareSwap(fSet, 2, 3);
+// The smaller of the two, then the larger.
+fn CompareSwap(a: f32, b: f32) -> vec2<f32> {
+    return vec2<f32>(min(a, b), max(a, b));
+}
+
+fn SortSet(fSetIn: SampleSet) -> SampleSet {
+    var t = fSetIn;
+    var p = CompareSwap(t.s0, t.s3); t.s0 = p.x; t.s3 = p.y;
+    p = CompareSwap(t.s1, t.s4); t.s1 = p.x; t.s4 = p.y;
+    p = CompareSwap(t.s0, t.s2); t.s0 = p.x; t.s2 = p.y;
+    p = CompareSwap(t.s1, t.s3); t.s1 = p.x; t.s3 = p.y;
+    p = CompareSwap(t.s0, t.s1); t.s0 = p.x; t.s1 = p.y;
+    p = CompareSwap(t.s2, t.s4); t.s2 = p.x; t.s4 = p.y;
+    p = CompareSwap(t.s1, t.s2); t.s1 = p.x; t.s2 = p.y;
+    p = CompareSwap(t.s3, t.s4); t.s3 = p.x; t.s4 = p.y;
+    p = CompareSwap(t.s2, t.s3); t.s2 = p.x; t.s3 = p.y;
+    return t;
 }
 
 fn ComputeMinimumDifference(iPxPos: vec2<i32>, fSet0In: SampleSet, fSet1In: SampleSet) -> f32 {
@@ -110,29 +125,29 @@ fn ComputeMinimumDifference(iPxPos: vec2<i32>, fSet0In: SampleSet, fSet1In: Samp
     var a = 0;
     var b = 0;
 
-    var fSet0 = fSet0In;
-    var fSet1 = fSet1In;
-    SortSet(&fSet0);
-    SortSet(&fSet1);
+    let fSet0 = SortSet(fSet0In);
+    let fSet1 = SortSet(fSet1In);
 
-    let fMax = min(fSet0.fSamples[SHADING_CHANGE_SET_SIZE - 1], fSet1.fSamples[SHADING_CHANGE_SET_SIZE - 1]);
+    let fMax = min(fSet0.s4, fSet1.s4);
 
     if (fMax > FSR3UPSCALER_FP32_MIN) {
 
         for (var i = 0; i < SHADING_CHANGE_SET_SIZE && (fMinDiff < FSR3UPSCALER_FP16_MAX); i++) {
 
-            var fDiff = fSet0.fSamples[a] - fSet1.fSamples[b];
+            let fA = SampleAt(fSet0, a);
+            let fB = SampleAt(fSet1, b);
+            var fDiff = fA - fB;
 
             if (abs(fDiff) > FSR3UPSCALER_FP16_MIN) {
 
-                fDiff = sign(fDiff) * (1.0 - MinDividedByMax(fSet0.fSamples[a], fSet1.fSamples[b]));
+                fDiff = sign(fDiff) * (1.0 - MinDividedByMax(fA, fB));
 
                 fMinDiff = select(fMinDiff, fDiff, abs(fDiff) < abs(fMinDiff));
 
-                a += select(0, 1, fSet0.fSamples[a] < fSet1.fSamples[b]);
+                a += select(0, 1, fA < fB);
                 // a has at most reached 5 here on the last iteration, and b is not read
                 // again after it; the SDK's out-of-range read there is clamped.
-                b += select(0, 1, fSet0.fSamples[min(a, SHADING_CHANGE_SET_SIZE - 1)] >= fSet1.fSamples[b]);
+                b += select(0, 1, SampleAt(fSet0, min(a, SHADING_CHANGE_SET_SIZE - 1)) >= fB);
             } else {
                 fMinDiff = FSR3UPSCALER_FP16_MAX;
             }
@@ -142,22 +157,28 @@ fn ComputeMinimumDifference(iPxPos: vec2<i32>, fSet0In: SampleSet, fSet1In: Samp
     return fMinDiff * f32(fMinDiff < (FSR3UPSCALER_FP16_MAX - 1.0));
 }
 
+fn GetCurrentLumaSample(iBasePos: vec2<i32>, iOffset: vec2<i32>) -> f32 {
+    let fLuma = LoadCurrentLuma(ClampLoad(iBasePos, iOffset, RenderSize())) * Exposure();
+    return max(PowNonNegative(fLuma, fShadingChangeSamplePow), FSR3UPSCALER_EPSILON);
+}
+
 fn GetCurrentLumaBilinearSamples(fUv: vec2<f32>) -> SampleSet {
     let fUvJittered = fUv + Jitter() / vec2<f32>(RenderSize());
     let iBasePos = vec2<i32>(floor(fUvJittered * vec2<f32>(RenderSize())));
 
-    var iSampleOffsets = array<vec2<i32>, 5>(vec2<i32>(0, 0), vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, -1), vec2<i32>(0, 1));
-
     var fSet: SampleSet;
-
-    for (var iSampleIndex = 0; iSampleIndex < SHADING_CHANGE_SET_SIZE; iSampleIndex++) {
-        let iSamplePos = ClampLoad(iBasePos, iSampleOffsets[iSampleIndex], RenderSize());
-        fSet.fSamples[iSampleIndex] = LoadCurrentLuma(iSamplePos) * Exposure();
-        fSet.fSamples[iSampleIndex] = PowNonNegative(fSet.fSamples[iSampleIndex], fShadingChangeSamplePow);
-        fSet.fSamples[iSampleIndex] = max(fSet.fSamples[iSampleIndex], FSR3UPSCALER_EPSILON);
-    }
-
+    fSet.s0 = GetCurrentLumaSample(iBasePos, vec2<i32>(0, 0));
+    fSet.s1 = GetCurrentLumaSample(iBasePos, vec2<i32>(-1, 0));
+    fSet.s2 = GetCurrentLumaSample(iBasePos, vec2<i32>(1, 0));
+    fSet.s3 = GetCurrentLumaSample(iBasePos, vec2<i32>(0, -1));
+    fSet.s4 = GetCurrentLumaSample(iBasePos, vec2<i32>(0, 1));
     return fSet;
+}
+
+fn GetPreviousLumaSample(iBasePos: vec2<i32>, iOffset: vec2<i32>) -> f32 {
+    let iSamplePos = ClampLoad(iBasePos, iOffset, PreviousFrameRenderSize());
+    let fLuma = LoadPreviousLuma(iSamplePos) * DeltaPreExposure() * Exposure();
+    return max(PowNonNegative(fLuma, fShadingChangeSamplePow), FSR3UPSCALER_EPSILON);
 }
 
 struct PreviousLumaBilinearSamplesData {
@@ -167,8 +188,6 @@ struct PreviousLumaBilinearSamplesData {
 
 fn GetPreviousLumaBilinearSamples(fUv: vec2<f32>, fMotionVector: vec2<f32>) -> PreviousLumaBilinearSamplesData {
     var data: PreviousLumaBilinearSamplesData;
-
-    var iSampleOffsets = array<vec2<i32>, 5>(vec2<i32>(0, 0), vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, -1), vec2<i32>(0, 1));
 
     // HasPreviousFrame: see common.wgsl.
     data.bIsExistingSample = false;
@@ -182,13 +201,11 @@ fn GetPreviousLumaBilinearSamples(fUv: vec2<f32>, fMotionVector: vec2<f32>) -> P
 
             let iBasePos = vec2<i32>(floor(fReprojectedUv * vec2<f32>(PreviousFrameRenderSize())));
 
-            for (var iSampleIndex = 0; iSampleIndex < SHADING_CHANGE_SET_SIZE; iSampleIndex++) {
-
-                let iSamplePos = ClampLoad(iBasePos, iSampleOffsets[iSampleIndex], PreviousFrameRenderSize());
-                data.fSet.fSamples[iSampleIndex] = LoadPreviousLuma(iSamplePos) * DeltaPreExposure() * Exposure();
-                data.fSet.fSamples[iSampleIndex] = PowNonNegative(data.fSet.fSamples[iSampleIndex], fShadingChangeSamplePow);
-                data.fSet.fSamples[iSampleIndex] = max(data.fSet.fSamples[iSampleIndex], FSR3UPSCALER_EPSILON);
-            }
+            data.fSet.s0 = GetPreviousLumaSample(iBasePos, vec2<i32>(0, 0));
+            data.fSet.s1 = GetPreviousLumaSample(iBasePos, vec2<i32>(-1, 0));
+            data.fSet.s2 = GetPreviousLumaSample(iBasePos, vec2<i32>(1, 0));
+            data.fSet.s3 = GetPreviousLumaSample(iBasePos, vec2<i32>(0, -1));
+            data.fSet.s4 = GetPreviousLumaSample(iBasePos, vec2<i32>(0, 1));
         }
     }
 

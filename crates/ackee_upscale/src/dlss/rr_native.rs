@@ -417,7 +417,7 @@ impl RrInner {
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee dlss rr decode"),
-            timestamp_writes: None,
+            timestamp_writes: crate::stamp().compute(),
         });
         pass.set_pipeline(&decode.pipeline);
         pass.set_bind_group(0, &bind_group, &[]);

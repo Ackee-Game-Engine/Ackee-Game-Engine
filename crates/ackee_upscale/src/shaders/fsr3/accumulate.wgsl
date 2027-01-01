@@ -175,6 +175,13 @@ fn FetchHistoryRow(iPxSample: vec2<i32>, y: i32, iTextureSize: vec2<i32>, fWeigh
     return Lanczos2Row(fColor0, fColor1, fColor2, fColor3, fWeightX);
 }
 
+// The same row with its two middle texels fetched already.
+fn FetchHistoryRowAround(iPxSample: vec2<i32>, y: i32, iTextureSize: vec2<i32>, fWeightX: vec4<f32>, fColor1: vec4<f32>, fColor2: vec4<f32>) -> vec4<f32> {
+    let fColor0 = WrapHistory(ClampCoord(iPxSample, vec2<i32>(-1, y), iTextureSize));
+    let fColor3 = WrapHistory(ClampCoord(iPxSample, vec2<i32>(2, y), iTextureSize));
+    return Lanczos2Row(fColor0, fColor1, fColor2, fColor3, fWeightX);
+}
+
 // DeclareCustomTextureSample(HistorySample, Lanczos2, FetchHistorySamples)
 fn HistorySample(fUvSample: vec2<f32>, iTextureSize: vec2<i32>) -> vec4<f32> {
     var fPxSample = (fUvSample * vec2<f32>(iTextureSize)) - vec2<f32>(0.5, 0.5);
@@ -185,20 +192,20 @@ fn HistorySample(fUvSample: vec2<f32>, iTextureSize: vec2<i32>) -> vec4<f32> {
     /* */
     let iPxSample = vec2<i32>(floor(fPxSample));
 
-    let fWeightX = Lanczos2Weights(fPxFrac.x);
-    let fColorX0 = FetchHistoryRow(iPxSample, -1, iTextureSize, fWeightX);
-    let fColorX1 = FetchHistoryRow(iPxSample, 0, iTextureSize, fWeightX);
-    let fColorX2 = FetchHistoryRow(iPxSample, 1, iTextureSize, fWeightX);
-    let fColorX3 = FetchHistoryRow(iPxSample, 2, iTextureSize, fWeightX);
-    var fColorXY = Lanczos2Row(fColorX0, fColorX1, fColorX2, fColorX3, Lanczos2Weights(fPxFrac.y));
-
-    // Deringing
-
-    // TODO: only use 4 by checking jitter
+    // The four texels around the sample, which the deringing below reads as well: fetched once.
     let fColor11 = WrapHistory(ClampCoord(iPxSample, vec2<i32>(0, 0), iTextureSize));
     let fColor21 = WrapHistory(ClampCoord(iPxSample, vec2<i32>(1, 0), iTextureSize));
     let fColor12 = WrapHistory(ClampCoord(iPxSample, vec2<i32>(0, 1), iTextureSize));
     let fColor22 = WrapHistory(ClampCoord(iPxSample, vec2<i32>(1, 1), iTextureSize));
+
+    let fWeightX = Lanczos2Weights(fPxFrac.x);
+    let fColorX0 = FetchHistoryRow(iPxSample, -1, iTextureSize, fWeightX);
+    let fColorX1 = FetchHistoryRowAround(iPxSample, 0, iTextureSize, fWeightX, fColor11, fColor21);
+    let fColorX2 = FetchHistoryRowAround(iPxSample, 1, iTextureSize, fWeightX, fColor12, fColor22);
+    let fColorX3 = FetchHistoryRow(iPxSample, 2, iTextureSize, fWeightX);
+    var fColorXY = Lanczos2Row(fColorX0, fColorX1, fColorX2, fColorX3, Lanczos2Weights(fPxFrac.y));
+
+    // Deringing
 
     let fDeringingMin = min(min(min(fColor11, fColor21), fColor12), fColor22);
     let fDeringingMax = max(max(max(fColor11, fColor21), fColor12), fColor22);

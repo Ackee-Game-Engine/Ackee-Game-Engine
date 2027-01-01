@@ -641,7 +641,7 @@ impl RayReflections {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee ray-traced reflections"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&self.trace);
             pass.set_bind_group(0, frame_group, &[]);
@@ -666,7 +666,7 @@ impl RayReflections {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee reflection denoiser"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&self.temporal);
             pass.set_bind_group(0, &temporal_group, &[]);

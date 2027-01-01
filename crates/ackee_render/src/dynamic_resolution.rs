@@ -22,6 +22,9 @@
 //! An upscaler that submits early (DLSS) leaves the pair spanning two submissions on one queue,
 //! which is still the frame's GPU time.
 //!
+//! With `TIMESTAMP_QUERY` alone, as on Apple's GPUs, the frame's render and compute passes carry
+//! the timestamps (`gpu_timing.rs`) and its time is how long any of them was running.
+//!
 //! Without timestamps the renderer falls back to the CPU's frame interval: the time from one
 //! frame's draw to the next. That is the GPU's time only when the GPU is what the frame waits
 //! for, and with vsync the interval never drops below the display's refresh, so a budget at or
@@ -560,6 +563,9 @@ pub(crate) struct DynamicResolutionState {
     pub controller: Option<ResolutionController>,
     /// Made the first time it runs, where the device can.
     pub timer: Option<FrameTimer>,
+    /// Whether the GPU's time comes from the passes' own timestamps instead
+    /// ([`crate::gpu_timing`]): Apple's GPUs.
+    pub by_pass: bool,
     pub timer_tried: bool,
     /// A stand-in for the GPU's times, for tests and tools.
     pub source: Option<FrameTimeSource>,
@@ -586,7 +592,7 @@ impl DynamicResolutionState {
         self.controller.as_ref()?;
         Some(if self.source.is_some() {
             FrameTiming::Injected
-        } else if self.timer.is_some() {
+        } else if self.timer.is_some() || self.by_pass {
             FrameTiming::GpuTimestamps
         } else {
             FrameTiming::CpuInterval

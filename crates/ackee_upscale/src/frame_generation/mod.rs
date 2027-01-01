@@ -371,7 +371,7 @@ fn dispatch(
     }
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some(label),
-        timestamp_writes: None,
+        timestamp_writes: crate::stamp().compute(),
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, bind_group, &[]);
@@ -1013,7 +1013,7 @@ impl FrameGenerator for Fsr3FrameGeneration {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: crate::stamp().render(),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

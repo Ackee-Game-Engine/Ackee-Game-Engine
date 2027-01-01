@@ -619,7 +619,7 @@ impl ProbeVolumes {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee probe rays"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             match ray_scene.zip(self.pipelines.traced_rays.as_ref()) {
                 Some((scene, traced)) => {
@@ -639,7 +639,7 @@ impl ProbeVolumes {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee probe blend"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&self.pipelines.irradiance);
             pass.set_bind_group(0, &self.irradiance.group, &[]);
@@ -651,7 +651,7 @@ impl ProbeVolumes {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee probe classify"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&self.pipelines.classify);
             // The state lives in the irradiance atlas, so the classify pass writes it there.
@@ -674,7 +674,7 @@ impl ProbeVolumes {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });

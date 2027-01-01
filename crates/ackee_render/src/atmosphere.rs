@@ -24,6 +24,8 @@
 //! switched off by a zero in the uniform rather than by a branch in the graph, and a frame with
 //! neither is the frame this module drew before they existed.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use ackee_core::math::{Mat4, Vec3};
 use bytemuck::{Pod, Zeroable};
 
@@ -71,8 +73,13 @@ impl Default for AtmosphereSettings {
     }
 }
 
+/// The sky's tables are out of date: the transmittance, the multiple scattering and the sky.
+const SKY_STALE: u8 = 1;
+/// The haze's slices are out of date.
+const HAZE_STALE: u8 = 2;
+
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 struct Params {
     inverse_view_proj: [[f32; 4]; 4],
     rayleigh: [f32; 4],
@@ -106,6 +113,33 @@ struct Params {
     night_rows: [[f32; 4]; 3],
     /// xyz: the direction the moon is lit from, w: how much of it is lit.
     moon_phase: [f32; 4],
+}
+
+impl Params {
+    /// What the sky's tables are made from, with the rest cleared: the air, the sun, the moon,
+    /// and under a cloud deck the deck and where the camera is below it. Not where the camera
+    /// looks, so a scene whose sun stands still makes them once.
+    fn of_the_sky(&self) -> Self {
+        let mut sky = self.of_the_haze();
+        sky.inverse_view_proj = [[0.0; 4]; 4];
+        if self.cloud_slab[3] <= 0.0 {
+            sky.camera = [0.0; 4];
+        }
+        sky
+    }
+
+    /// What the haze's slices are made from: the above and the view.
+    fn of_the_haze(&self) -> Self {
+        Self {
+            fog: [0.0; 4],
+            cloud_view: [0.0; 4],
+            image: [0.0; 4],
+            night: [0.0; 4],
+            night_rows: [[0.0; 4]; 3],
+            moon_phase: [0.0; 4],
+            ..*self
+        }
+    }
 }
 
 /// The night sky a frame draws over the computed sky (Phase 50e). All of it is off by
@@ -208,6 +242,12 @@ pub(crate) struct AtmosphereGpu {
     pub night_sky_present: bool,
     /// Whether the scene has asked for a procedural sky.
     pub enabled: bool,
+    /// The last frame's parameters.
+    last: Option<Params>,
+    /// Which tables a frame has asked for and none has drawn since: [`SKY_STALE`],
+    /// [`HAZE_STALE`]. Cleared as they are recorded, so a frame that was prepared and not drawn
+    /// leaves them to the next.
+    stale: AtomicU8,
 }
 
 struct Pipelines {
@@ -449,6 +489,8 @@ impl AtmosphereGpu {
             night_sky,
             night_sky_present: false,
             enabled: false,
+            last: None,
+            stale: AtomicU8::new(SKY_STALE | HAZE_STALE),
         }
     }
 
@@ -494,6 +536,7 @@ impl AtmosphereGpu {
     ) {
         let layouts = Layouts::new(device);
         self.pipelines = Pipelines::new(device, shaders, &layouts, cache);
+        *self.stale.get_mut() = SKY_STALE | HAZE_STALE;
     }
 
     /// The sky as a lat-long image, or 1x1 black where the scene has no atmosphere.
@@ -517,7 +560,7 @@ impl AtmosphereGpu {
     }
 
     /// Writes this frame's parameters, including one copy per aerial slice.
-    pub fn prepare(&self, queue: &wgpu::Queue, frame: &AtmosphereFrame) {
+    pub fn prepare(&mut self, queue: &wgpu::Queue, frame: &AtmosphereFrame) {
         let air = &frame.settings.air;
         let moon = frame.moon.unwrap_or((Vec3::NEG_Y, [0.0; 3]));
         let clouds = frame.clouds.as_ref();
@@ -617,14 +660,33 @@ impl AtmosphereGpu {
                 }),
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        let last = self.last.replace(params);
+        let changed = |part: fn(&Params) -> Params| last.as_ref().map(part) != Some(part(&params));
+        if changed(Params::of_the_sky) {
+            *self.stale.get_mut() |= SKY_STALE;
+        }
+        if !changed(Params::of_the_haze) {
+            return;
+        }
+        *self.stale.get_mut() |= HAZE_STALE;
         for (slice, buffer) in self.slice_params.iter().enumerate() {
             params.camera[3] = slice as f32;
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
         }
     }
 
-    /// Builds every table, in the order each depends on the one before.
+    /// Builds the tables that are out of date, in the order each depends on the one before.
     pub fn record(&self, encoder: &mut wgpu::CommandEncoder) {
+        let stale = self.stale.swap(0, Ordering::Relaxed);
+        if stale & SKY_STALE != 0 {
+            self.record_sky(encoder);
+        }
+        if stale & HAZE_STALE != 0 {
+            self.record_haze(encoder);
+        }
+    }
+
+    fn record_sky(&self, encoder: &mut wgpu::CommandEncoder) {
         pass(
             encoder,
             "ackee atmosphere transmittance",
@@ -661,6 +723,9 @@ impl AtmosphereGpu {
                 group,
             );
         }
+    }
+
+    fn record_haze(&self, encoder: &mut wgpu::CommandEncoder) {
         for (slice, group) in self.slice_groups.iter().enumerate() {
             pass(
                 encoder,
@@ -731,7 +796,7 @@ fn pass(
             },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: crate::gpu_timing::stamp().render(),
         occlusion_query_set: None,
         multiview_mask: None,
     });

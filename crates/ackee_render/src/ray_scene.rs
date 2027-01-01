@@ -1597,7 +1597,7 @@ impl RayScene {
         if !self.dispatches.is_empty() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee ray scene geometry"),
-                timestamp_writes: None,
+                timestamp_writes: crate::gpu_timing::stamp().compute(),
             });
             pass.set_pipeline(&self.compute.terrain);
             for dispatch in &self.dispatches {

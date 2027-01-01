@@ -305,6 +305,11 @@ editor listens for Blender (**Live link**), and, on its Keyboard page, every sho
 toolbar's and the view's settings are saved there when the editor closes, so it opens the way
 it was left.
 
+Left alone for three seconds, the editor draws ten frames a second instead of every one, and two
+while its window is covered, which spares a laptop's battery. Any input wakes it at once, and it
+draws every frame while the game plays or something in its own interface moves. Water and wind in the
+scene view move less smoothly in the meantime; **Draw every frame when idle** turns this off.
+
 **File > Open Recent** lists the last ten scenes. While the open scene has unsaved edits it is
 autosaved every five minutes (or as often as the preferences say; 0 turns it off) to
 `<project>/.ackee/autosave/`. If the editor closes without saving them, the next time the

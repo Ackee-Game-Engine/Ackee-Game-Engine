@@ -853,7 +853,7 @@ impl SkinningPass {
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee skinning"),
-            timestamp_writes: None,
+            timestamp_writes: crate::gpu_timing::stamp().compute(),
         });
         pass.set_pipeline(&self.pipeline);
         for dispatch in &self.dispatches {

@@ -248,6 +248,9 @@ pub struct RenderStats {
     /// Whether the forward pass tested against the pre-pass's depth rather than drawing its own
     /// (`Renderer::set_depth_reuse`).
     pub depth_reused: bool,
+    /// Whether the ground and the foliage were lit by the shaders without what the frame had none
+    /// of: toon bands, clouds, tunnels, light and reflection probes, and reflections.
+    pub plain_light: bool,
     /// Whether task and mesh shaders drew them, rather than a compute cull writing indirect
     /// arguments. The two draw the same frame; this says which one did.
     pub mesh_shader_draws: bool,

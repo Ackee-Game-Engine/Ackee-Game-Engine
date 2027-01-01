@@ -7,6 +7,7 @@ use ackee_core::Time;
 use ackee_ecs::World;
 use ackee_platform::{Input, WindowConfig};
 use ackee_render::Renderer;
+use ackee_render::shader::ShaderSources;
 
 use crate::error::EngineError;
 use crate::schedule::{IntoSystemSpec, Schedule, Stage};
@@ -53,6 +54,18 @@ impl std::fmt::Debug for App {
 impl Default for App {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Draws a headless run with the shader directory it was given by name (`ACKEE_SHADER_DIR`), so
+/// that a changed shader can be measured and photographed as it would be played. Nothing is
+/// watched, and a checkout's own shaders are never picked up unasked.
+fn given_shaders(renderer: &mut Renderer) {
+    let Some(dir) = ackee_core::cvar::text_given("r.shader_dir") else {
+        return;
+    };
+    if let Err(error) = renderer.set_shader_sources(ShaderSources::Directory(dir.into())) {
+        ackee_core::log::error!(%error, "cannot load shaders from disk");
     }
 }
 
@@ -207,6 +220,7 @@ impl App {
         mut times: Option<&mut Vec<Duration>>,
     ) -> Result<ImageData, EngineError> {
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        given_shaders(&mut renderer);
         crate::runner::apply_render_pipeline(&mut renderer, &self.window);
         // Stored and read back by name, and ignored: an offscreen renderer never generates,
         // never lets a timer choose its render scale, and never waits for a display or a limit.
@@ -274,6 +288,7 @@ impl App {
     ) -> Result<(), EngineError> {
         let samples = samples.max(1);
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        given_shaders(&mut renderer);
         crate::runner::apply_render_pipeline(&mut renderer, &self.window);
         // Stored and read back by name, and ignored: a capture never sees a generated frame,
         // and is drawn at the fixed scale whatever dynamic resolution says.
@@ -369,6 +384,7 @@ impl App {
             false => 60.0,
         };
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        given_shaders(&mut renderer);
         crate::runner::apply_render_pipeline(&mut renderer, &self.window);
         renderer.set_frame_generation(self.window.frame_generation);
         crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);

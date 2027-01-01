@@ -348,6 +348,8 @@ pub(crate) struct FoliagePipelines {
     /// (`Renderer::set_depth_reuse`), `[opaque, masked]`: both faces, as the pre-pass drew them,
     /// and no depth write.
     forward_reuse: [wgpu::RenderPipeline; 2],
+    /// The two fields above for a frame whose light is plain (`PLAIN_LIGHT`), on the Full tier.
+    plain: Option<([wgpu::RenderPipeline; 4], [wgpu::RenderPipeline; 2])>,
     shadow: [wgpu::RenderPipeline; 2],
     motion: [wgpu::RenderPipeline; 2],
 }
@@ -355,6 +357,8 @@ pub(crate) struct FoliagePipelines {
 /// The shaders and layouts foliage pipelines are built from.
 pub(crate) struct FoliagePipelineInputs<'a> {
     pub forward_shader: &'a str,
+    /// The same built with `PLAIN_LIGHT`, on the Full tier.
+    pub plain_shader: Option<&'a str>,
     pub shadow_shader: &'a str,
     pub motion_shader: &'a str,
     pub cull_shader: &'a str,
@@ -510,6 +514,8 @@ impl FoliageGpu {
             })
         };
         let forward_shader = module("ackee foliage shader", inputs.forward_shader);
+        let plain_shader =
+            (inputs.plain_shader).map(|source| module("ackee foliage shader, plain light", source));
         let shadow_shader = module("ackee foliage shadow shader", inputs.shadow_shader);
         let motion_shader = module("ackee foliage motion shader", inputs.motion_shader);
         let layout = |label, first: &wgpu::BindGroupLayout| {
@@ -539,12 +545,16 @@ impl FoliageGpu {
             })
         };
         let forward_layout = layout("ackee foliage layout", inputs.frame_layout);
-        let forward = |masked: bool, double_sided: bool, reuse: bool| {
+        let forward = |plain: bool, masked: bool, double_sided: bool, reuse: bool| {
+            let forward_shader = match &plain_shader {
+                Some(shader) if plain => shader,
+                _ => &forward_shader,
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee foliage pipeline"),
                 layout: Some(&forward_layout),
                 vertex: wgpu::VertexState {
-                    module: &forward_shader,
+                    module: forward_shader,
                     entry_point: Some("vs_foliage"),
                     compilation_options: Default::default(),
                     buffers: &buffers,
@@ -563,7 +573,7 @@ impl FoliageGpu {
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &forward_shader,
+                    module: forward_shader,
                     entry_point: Some(match (masked, reuse && inputs.early_feedback) {
                         (true, false) => "fs_masked",
                         (true, true) => "fs_masked_early",
@@ -642,24 +652,33 @@ impl FoliageGpu {
         // Built on the worker pool and collected in this order (Phase 33b).
         #[derive(Clone, Copy)]
         enum Job {
-            Forward(bool, bool, bool),
+            Forward(bool, bool, bool, bool),
             Shadow(bool),
             Motion(bool),
         }
-        let jobs = [
-            Job::Forward(false, false, false),
-            Job::Forward(false, true, false),
-            Job::Forward(true, false, false),
-            Job::Forward(true, true, false),
-            Job::Forward(false, true, true),
-            Job::Forward(true, true, true),
+        let mut jobs = vec![
+            Job::Forward(false, false, false, false),
+            Job::Forward(false, false, true, false),
+            Job::Forward(false, true, false, false),
+            Job::Forward(false, true, true, false),
+            Job::Forward(false, false, true, true),
+            Job::Forward(false, true, true, true),
             Job::Shadow(false),
             Job::Shadow(true),
             Job::Motion(false),
             Job::Motion(true),
         ];
+        if plain_shader.is_some() {
+            let plain = |job| match job {
+                Job::Forward(_, masked, double, reuse) => Job::Forward(true, masked, double, reuse),
+                other => other,
+            };
+            jobs.extend(jobs.clone().into_iter().take(6).map(plain));
+        }
         let mut built = crate::renderer::build_in_order(&jobs, |job| match job {
-            Job::Forward(masked, double_sided, reuse) => forward(masked, double_sided, reuse),
+            Job::Forward(plain, masked, double_sided, reuse) => {
+                forward(plain, masked, double_sided, reuse)
+            }
             Job::Shadow(masked) => shadow(masked),
             Job::Motion(masked) => motion(masked),
         })
@@ -670,6 +689,8 @@ impl FoliageGpu {
             forward_reuse: [next(), next()],
             shadow: [next(), next()],
             motion: [next(), next()],
+            plain: (plain_shader.is_some())
+                .then(|| ([next(), next(), next(), next()], [next(), next()])),
         };
         let cull = self.cull_layout.as_ref().map(|cull_layout| {
             let cull_shader = module("ackee foliage cull shader", inputs.cull_shader);
@@ -1089,7 +1110,7 @@ impl FoliageGpu {
                             let mut pass =
                                 encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                                     label: Some("ackee foliage culling"),
-                                    timestamp_writes: None,
+                                    timestamp_writes: crate::gpu_timing::stamp().compute(),
                                 });
                             pass.set_pipeline(compute);
                             pass.set_bind_group(0, group, &[]);
@@ -1343,7 +1364,7 @@ impl FoliageGpu {
             Option<&crate::geometry::GeometryArena>,
         ),
         materials: &PoolSnapshot<Material>,
-        reuse: bool,
+        (reuse, plain): (bool, bool),
         impostors: (
             &crate::impostor::ImpostorGpu,
             &PoolSnapshot<crate::impostor::GpuImpostor>,
@@ -1351,6 +1372,10 @@ impl FoliageGpu {
     ) {
         let Some(pipelines) = &self.pipelines else {
             return;
+        };
+        let (forward, over_depth) = match &pipelines.plain {
+            Some((forward, over_depth)) if plain => (forward, over_depth),
+            _ => (&pipelines.forward, &pipelines.forward_reuse),
         };
         for &(set, layer, impostor, count) in &frame.impostors {
             let (Some(layers), Some(gpu)) = (buffers.sets.get(&set), impostors.1.get(impostor))
@@ -1387,10 +1412,8 @@ impl FoliageGpu {
                 materials,
                 &|masked, double_sided| {
                     Some(match reuse {
-                        true => &pipelines.forward_reuse[usize::from(masked)],
-                        false => {
-                            &pipelines.forward[usize::from(masked) * 2 + usize::from(double_sided)]
-                        }
+                        true => &over_depth[usize::from(masked)],
+                        false => &forward[usize::from(masked) * 2 + usize::from(double_sided)],
                     })
                 },
                 Instances::Visible(draw.count),

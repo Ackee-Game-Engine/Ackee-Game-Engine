@@ -437,6 +437,7 @@ pub fn shader_names() -> Vec<String> {
 /// [`checked_feature_sets`] (and so `ackee shaders check`) compiles each shader at.
 pub const FEATURE_SETS: &[&[&str]] = &[
     &["TIER_FULL"],
+    &["TIER_FULL", "PLAIN_LIGHT"],
     &["TIER_FULL", "MESH_SHADERS"],
     &["TIER_FULL", "DEPTH_PACKED"],
     &["TIER_FULL", "RAY_QUERY"],

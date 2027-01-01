@@ -449,6 +449,56 @@ fn a_shelter_keeps_the_sky_off_the_ground_inside_it() {
     );
 }
 
+/// A frame with no toon bands, clouds, tunnels, probes or reflections is lit by shaders built
+/// without them, to the same picture. A shelter far off the map is what makes the other kind of
+/// frame here: nothing on the ground is inside it, and the shaders have to look.
+#[test]
+fn plain_light_draws_the_same_ground() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let layers = ["grass", "rock", "sand"].map(TerrainLayer::new).to_vec();
+    let mut asset = TerrainAsset::from_heights((1, 1), layers, hills);
+    // One layer, two and three, side by side.
+    for row in 0..257 {
+        for column in 0..257 {
+            let weights = match column / 64 {
+                0 => [255, 0, 0, 0, 0, 0, 0, 0],
+                1 => [0, 120, 135, 0, 0, 0, 0, 0],
+                2 => [85, 85, 85, 0, 0, 0, 0, 0],
+                _ => [0, 0, 255, 0, 0, 0, 0, 0],
+            };
+            asset.tile_mut(0, 0).set_splat(column, row, weights);
+        }
+    }
+    let camera = Transform::from_xyz(0.0, 60.0, 50.0).looking_at(Vec3::ZERO, Vec3::Y);
+    let mut world = world_with(camera);
+    place(&mut renderer, &mut world, &asset, 128.0, 20.0, Vec3::ZERO);
+    let mut shot = |shelters: Vec<Shelter>, plain: bool| {
+        renderer.set_shelters(shelters);
+        renderer.render_world(&world).unwrap();
+        assert_eq!(renderer.stats().plain_light, plain);
+        renderer.read_pixels().unwrap()
+    };
+    let plain = shot(Vec::new(), true);
+    save(&plain, "terrain_plain_light.png");
+    let far = Vec3::new(5000.0, 0.0, 5000.0);
+    let full = shot(
+        vec![Shelter {
+            a: far,
+            b: far + Vec3::X * 20.0,
+            radius: 5.0,
+            sky_a: 0.0,
+            sky_b: 0.0,
+        }],
+        false,
+    );
+    let apart = (plain.rgba8.iter().zip(&full.rgba8))
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    assert!(apart <= Some(1), "a channel is {apart:?} apart");
+}
+
 /// The underground view leaves out as much of the ground as it is asked to, on both the forward
 /// pass alone and with the pre-pass, and puts it back.
 #[test]

@@ -1066,4 +1066,16 @@ ackee_abi_core::abi_table! {
     system_event(index: u32, out: OptOut<AckeeSystemEvent>) -> bool = false;
         parallel => crate::api_events::system_event;
     system_delta() -> f32 = 0.0; parallel => crate::api_events::system_delta;
+    terrain_cut_holes(center: AckeeVec3, radius: f32) -> bool = false;
+        host => crate::api_terraform::terrain_cut_holes;
+    terrain_fill_holes(center: AckeeVec3, radius: f32) -> bool = false;
+        host => crate::api_terraform::terrain_fill_holes;
+    terrain_is_hole_at(x: f32, z: f32) -> bool = false;
+        host => crate::api_terrain::terrain_is_hole_at;
+    terrain_tunnel_create(points: StrictSlice<AckeeVec3, u32>, radius: f32, materials: StrictSlice<u32, u32>, flags: u32) -> AckeeEntity = AckeeEntity::default();
+        host => crate::api_tunnels::terrain_tunnel_create;
+    terrain_tunnel_remove(tunnel: AckeeEntity) -> bool = false;
+        host => crate::api_tunnels::terrain_tunnel_remove;
+    terrain_set_xray(amount: f32) -> bool = false;
+        host => crate::api_terraform::terrain_set_xray;
 }

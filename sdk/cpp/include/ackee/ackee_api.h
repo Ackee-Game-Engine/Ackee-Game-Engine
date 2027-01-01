@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 59
+#define ACKEE_API_VERSION_MINOR 60
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -577,6 +577,13 @@
 // The first minor version where a module offers functions that rules declared in a scene's rules
 // file call by name (ABI 1.59, ADR 0159): [`AckeeModuleExt::functions`].
 #define ACKEE_RULE_FUNCTIONS_MINOR 59
+
+// The first minor version with holes in terrain, tunnels and the underground view (ABI 1.60,
+// ADR 0160): [`AckeeApi::terrain_cut_holes`] to [`AckeeApi::terrain_set_xray`].
+#define ACKEE_TUNNELS_MINOR 60
+
+// [`AckeeApi::terrain_tunnel_create`]'s flags: the tunnel has no collider.
+#define ACKEE_TUNNEL_NO_COLLIDER 1
 
 // The most bytes [`AckeeApi::event_send`] carries.
 #define ACKEE_EVENT_MAX_DATA 4096
@@ -1764,6 +1771,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.58 laid it out, which is where the 1.59 entry begins.
 #define ACKEE_API_1_58_SIZE 4896
+
+// The size of [`AckeeApi`] as ABI 1.59 laid it out, which is where the 1.60 entries begin.
+#define ACKEE_API_1_59_SIZE 4904
 
 typedef int32_t AckeeStatus;
 
@@ -5880,6 +5890,41 @@ typedef struct {
     // seconds: the fixed step in the fixed update, and the frame's time in any other stage and
     // outside them.
     float (*system_delta)(void *host);
+    // Takes the ground away in a circle (ABI 1.60): the cells whose centre is within `radius`
+    // of `center` are not drawn or collided with, `terrain_height_at` finds nothing there, and
+    // their trees and grass go. True when a cell changed; false for a value that is not
+    // finite, a radius that is not positive and a circle off every terrain.
+    bool (*terrain_cut_holes)(void *host, AckeeVec3 center, float radius);
+    // Gives the ground back in a circle, at the height it had (ABI 1.60). Trees and grass do not
+    // come back. True when a cell changed.
+    bool (*terrain_fill_holes)(void *host, AckeeVec3 center, float radius);
+    // Whether a point is over a hole with no ground of any terrain there (ABI 1.60): what tells
+    // a hole from a point off the terrain, where `terrain_height_at` is false too.
+    bool (*terrain_is_hole_at)(void *host, float x, float z);
+    // Builds a tunnel (ABI 1.60) and answers its entity, zeroed when there is none. `points`
+    // are the middle of its floor; it is `2 * radius` wide and `1.5 * radius` tall. Wherever
+    // the path runs into a hillside the ground is cut open and the cut framed; the inside gets
+    // a collider (not with `ACKEE_TUNNEL_NO_COLLIDER`), and neither sky light, rain nor snow. A
+    // path through several hills makes one tunnel of several tubes. `materials`: the lining's,
+    // the floor's and the outside's, from `material_create` or `material_load`; concrete where
+    // there is none. The entity has the query term `"Tunnel"`. None for fewer than 2 points or
+    // more than 4,096, a stretch steeper than one in one, a value that is not finite, and a
+    // path no hill covers.
+    AckeeEntity (*terrain_tunnel_create)(void *host,
+                                         const AckeeVec3 *points,
+                                         uint32_t point_count,
+                                         float radius,
+                                         const uint32_t *materials,
+                                         uint32_t material_count,
+                                         uint32_t flags);
+    // Removes a tunnel and fills the openings it cut (ABI 1.60), but not a hole that was there
+    // before it or that another tunnel still needs. Despawning the entity does the same at the
+    // end of the frame. False for an entity that is no tunnel.
+    bool (*terrain_tunnel_remove)(void *host, AckeeEntity tunnel);
+    // How much of every terrain the camera sees through (ABI 1.60), 0 (none, as it starts) to 1
+    // (all): an underground view of tunnels and pipes. Grass and trees are hidden from one half
+    // on. Only drawing changes. False for a value that is not finite.
+    bool (*terrain_set_xray)(void *host, float amount);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -6349,6 +6394,20 @@ typedef struct {
     // 0 or 1: the first active camera draws the frame.
     uint32_t active;
 } AckeeCameraData;
+
+// A tunnel as a query column holds it (ABI 1.60): the query term `"Tunnel"`, on the entity
+// `terrain_tunnel_create` answers. Writing `radius` builds it again at that radius, where there
+// is a hill to hold it; the other fields are the engine's to write.
+typedef struct {
+    // Half its width, in metres.
+    float radius;
+    // Its height in the middle, in metres.
+    float height;
+    // Metres of tube, along its floor.
+    float length;
+    // Where it meets open air: two for a hill passed through.
+    uint32_t openings;
+} AckeeTunnelData;
 
 // The data of the engine's `physics.CollisionBegin`, `physics.CollisionEnd`,
 // `physics.TriggerEnter`, `physics.TriggerExit` and `physics.JointBroken` events (ABI 1.58),

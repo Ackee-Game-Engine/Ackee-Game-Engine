@@ -101,6 +101,15 @@ struct Frame {
     // frame), y: how far from the plane it still does, in metres, z: the roughness past which
     // it does not
     planar_params: vec4<f32>,
+    // Places under the ground (shelters.rs), which the sky neither lights nor rains on. x: how
+    // many of `shelters` there are, y: how much of the terrain the camera sees through
+    shelter_info: vec4<f32>,
+    // The box round them all.
+    shelter_min: vec4<f32>,
+    shelter_max: vec4<f32>,
+    // Two vectors each. First xyz: a point of the tube's floor, w: its radius; then xyz: the
+    // tube's other end, w: how much of the sky each end sees, as `sky_a * 256 + sky_b` of 255ths
+    shelters: array<vec4<f32>, 64>,
 };
 
 // A point, spot or area light.
@@ -308,6 +317,49 @@ struct ReflectionProbeBoxes {
 // What a transparent caster left of the light, per cascade: white where nothing tinted it.
 @if(TIER_FULL)
 @group(0) @binding(23) var shadow_tint_maps: texture_2d_array<f32>;
+
+// How much of the sky a point sees past the ground over it: 1 in the open, falling to 0 inside
+// a tunnel away from its openings. The tube is the one `ackee_terrain::tunnel` builds: walls
+// half a radius high under a round arch, on a floor between the two points.
+fn sky_shelter(position: vec3<f32>) -> f32 {
+    let count = u32(frame.shelter_info.x);
+    if count == 0u || any(position < frame.shelter_min.xyz) || any(position > frame.shelter_max.xyz) {
+        return 1.0;
+    }
+    var sky = 1.0;
+    // How far past the end of its stretch the one counted is: on the outside of a bend a point
+    // is past the end of both.
+    var past = 1e9;
+    for (var i = 0u; i < count; i++) {
+        let a = frame.shelters[2u * i];
+        let b = frame.shelters[2u * i + 1u];
+        let along = b.xyz - a.xyz;
+        let to = position - a.xyz;
+        let reach = max(length(along.xz), 1e-3);
+        let t_free = dot(to.xz, along.xz) / (reach * reach);
+        let t = clamp(t_free, 0.0, 1.0);
+        let off = to - along * t;
+        // Half the shell's thickness over the lining, so the lining is inside, and the outside
+        // is not, where the stretch cuts a bend's corner.
+        let radius = a.w + 0.5 * clamp(a.w * 0.08, 0.2, 0.6);
+        let across = dot(off.xz, off.xz);
+        if across > radius * radius || off.y < -0.15 || off.y > a.w * 0.5 + sqrt(radius * radius - across) {
+            continue;
+        }
+        let sky_a = floor(b.w / 256.0);
+        let sky_b = b.w - sky_a * 256.0;
+        let here = mix(sky_a, sky_b, t) / 255.0;
+        let over = abs(t_free - t) * reach;
+        if over < past - 0.01 {
+            past = over;
+            sky = here;
+        } else if over < past + 0.01 {
+            sky = min(sky, here);
+        }
+    }
+    // Seen through the ground, the inside is lit as if the ground were not there.
+    return mix(sky, 1.0, frame.shelter_info.y);
+}
 
 fn screen_occlusion(frag_coord: vec4<f32>) -> f32 {
     return textureSampleLevel(ambient_occlusion_texture, environment_sampler, frag_coord.xy * frame.screen.xy, 0.0).r;

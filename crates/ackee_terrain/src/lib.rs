@@ -29,6 +29,7 @@ pub mod material;
 pub mod stack;
 pub mod streaming;
 pub mod tile;
+pub mod tunnel;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -376,6 +377,16 @@ impl<'a, S: TileSource + ?Sized> TerrainQuery<'a, S> {
             tile,
             [h(c, r), h(c, r + 1), h(c + 1, r), h(c + 1, r + 1)],
         ))
+    }
+
+    /// Whether a point (in the terrain's space) is over a hole in it. False off the terrain and
+    /// where the tile is not loaded.
+    pub fn is_hole_at_local(&self, x: f64, z: f64) -> bool {
+        self.layout.locate_f64(x, z).is_some_and(|location| {
+            self.source
+                .tile(location.tile.0, location.tile.1)
+                .is_some_and(|tile| tile.is_hole(location.cell.0, location.cell.1))
+        })
     }
 
     /// The ground height under a point.

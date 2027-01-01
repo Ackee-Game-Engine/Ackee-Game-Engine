@@ -73,7 +73,6 @@ a versioned struct. Nodes for sculpting and painting may follow; the exclusions 
 
 ## Not yet
 
-- Holes from gameplay (tunnels).
 - Water that follows dug ground.
 - Navigation rebuilt around changed tiles.
 - Edits kept in save slots by the engine.

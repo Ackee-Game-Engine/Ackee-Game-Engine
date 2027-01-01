@@ -392,6 +392,12 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ),
     ("system_event_count", SYSTEM_EVENTS),
     ("system_event", SYSTEM_EVENTS),
+    ("terrain_cut_holes", TERRAFORMING),
+    ("terrain_fill_holes", TERRAFORMING),
+    ("terrain_is_hole_at", TERRAFORMING),
+    ("terrain_tunnel_create", TERRAFORMING),
+    ("terrain_tunnel_remove", TERRAFORMING),
+    ("terrain_set_xray", TERRAFORMING),
     (
         "system_delta",
         "a graph's Tick events carry their own time step",
@@ -410,11 +416,11 @@ const RULE_LISTING: &str = "listing the schedule's rules is for tools, debug scr
      that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and \
      `native.rule_state`";
 
-/// Why the ABI 1.55 terraforming calls have no node.
+/// Why the ABI 1.55 terraforming calls and the 1.60 holes and tunnels have no node.
 const TERRAFORMING: &str = "terraforming is a city builder's or a landscaping tool's work, \
      written in Rust and C++: a path to level is an array of points a graph has no list for, \
-     and a sculpt is a versioned settings struct; nodes for sculpting and painting are a \
-     follow-up";
+     and a sculpt is a versioned settings struct; nodes for sculpting, painting, holes \
+     and tunnels are a follow-up";
 
 /// Why the ABI 1.54 runtime mesh calls have no node.
 const RUNTIME_MESHES: &str = "a runtime mesh is vertex and index arrays built in a loop, which \

@@ -14,8 +14,8 @@ use ackee_ecs::World;
 use ackee_render::decals::DecalDesc;
 use ackee_render::{
     AmbientOcclusion, AntiAliasing, Camera, Decal, DirectionalLight, GpuTerrain, PostSettings,
-    RenderError, Renderer, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
-    TerrainTextureMisfit, Tier,
+    RenderError, Renderer, Shelter, TerrainDesc, TerrainLayerLook, TerrainLayerTextures,
+    TerrainRenderer, TerrainTextureMisfit, Tier,
 };
 use ackee_scene::Transform;
 use ackee_terrain::{TerrainAsset, TerrainLayer, TextureKind};
@@ -362,6 +362,123 @@ fn ridges_shadow_the_ground_behind_them() {
         left.max(right) > left.min(right) + 60,
         "left {left}, right {right}"
     );
+}
+
+/// The mean brightness of a rectangle of the picture.
+fn mean(image: &ImageData, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> f32 {
+    let count = (xs.len() * ys.len() * 3) as f32;
+    let mut sum = 0;
+    for y in ys {
+        for x in xs.clone() {
+            let p = image.pixel(x, y);
+            sum += u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+        }
+    }
+    sum as f32 / count
+}
+
+/// Inside a shelter neither the sky nor the sun lights the ground (ABI 1.60), its ends see as
+/// much sky as they say, and the ground beside it is as it was.
+#[test]
+fn a_shelter_keeps_the_sky_off_the_ground_inside_it() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| 0);
+    let camera = Transform::from_xyz(0.0, 40.0, 0.1).looking_at(Vec3::ZERO, Vec3::Y);
+    let mut world = world_with(camera);
+    place(&mut renderer, &mut world, &asset, 128.0, 20.0, Vec3::ZERO);
+    // Bloom would spread the lit ground's light over the dark.
+    let mut settings = renderer.post_settings();
+    settings.bloom_intensity = 0.0;
+    renderer.set_post_settings(settings);
+    let mut shot = |shelters: Vec<Shelter>, name: &str| {
+        renderer.set_shelters(shelters);
+        renderer.render_world(&world).unwrap();
+        let image = renderer.read_pixels().unwrap();
+        save(&image, name);
+        image
+    };
+    let open = shot(Vec::new(), "terrain_shelter_none.png");
+    let tube = Shelter {
+        a: Vec3::new(-20.0, 0.0, 0.0),
+        b: Vec3::new(20.0, 0.0, 0.0),
+        radius: 5.0,
+        sky_a: 0.0,
+        sky_b: 0.0,
+    };
+    let dark = shot(vec![tube], "terrain_shelter_dark.png");
+    let (w, h) = (WIDTH / 2, HEIGHT / 2);
+    let (middle, beside) = ((w - 30..w + 30, h - 8..h + 8), (w - 30..w + 30, 5..25));
+    let lit = mean(&open, middle.0.clone(), middle.1.clone());
+    assert!(lit > 60.0, "{lit}");
+    let under = mean(&dark, middle.0, middle.1);
+    assert!(under < 3.0, "the sky still lights it: {under} of {lit}");
+    let (before, after) = (
+        mean(&open, beside.0.clone(), beside.1.clone()),
+        mean(&dark, beside.0, beside.1),
+    );
+    assert!((before - after).abs() < 1.0, "{before} {after}");
+
+    // Two stretches end to end, one light and one dark: the dark one stops where it ends.
+    let half = |a: f32, b: f32, sky: f32| Shelter {
+        a: Vec3::new(a, 0.0, 0.0),
+        b: Vec3::new(b, 0.0, 0.0),
+        sky_a: sky,
+        sky_b: sky,
+        ..tube
+    };
+    let split = shot(
+        vec![half(-20.0, 0.0, 0.0), half(0.0, 20.0, 1.0)],
+        "terrain_shelter_split.png",
+    );
+    let sides = [w - 12..w - 3, w + 4..w + 13].map(|xs| mean(&split, xs, h - 5..h + 5));
+    let (light, shade) = (sides[0].max(sides[1]), sides[0].min(sides[1]));
+    assert!(light > lit * 0.8 && shade < 3.0, "{light} {shade} of {lit}");
+
+    // Daylight from one end.
+    let fading = shot(
+        vec![Shelter { sky_a: 1.0, ..tube }],
+        "terrain_shelter_fading.png",
+    );
+    let ends = [w - 76..w - 68, w + 68..w + 76].map(|xs| mean(&fading, xs, h - 5..h + 5));
+    let (bright, dim) = (ends[0].max(ends[1]), ends[0].min(ends[1]));
+    assert!(
+        bright > lit * 0.7 && dim < lit * 0.5,
+        "{bright} {dim} of {lit}"
+    );
+}
+
+/// The underground view leaves out as much of the ground as it is asked to, on both the forward
+/// pass alone and with the pre-pass, and puts it back.
+#[test]
+fn the_ground_is_seen_through_as_far_as_asked() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| 0);
+    let camera = Transform::from_xyz(0.0, 40.0, 0.1).looking_at(Vec3::ZERO, Vec3::Y);
+    let mut world = world_with(camera);
+    place(&mut renderer, &mut world, &asset, 128.0, 20.0, Vec3::ZERO);
+    for pre_pass in [false, true] {
+        let mut settings = renderer.post_settings();
+        settings.anti_aliasing = AntiAliasing::None;
+        settings.ambient_occlusion = pre_pass.then(AmbientOcclusion::default);
+        renderer.set_post_settings(settings);
+        for (xray, expected) in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (0.0, 0.0)] {
+            renderer.set_terrain_xray(xray);
+            renderer.render_world(&world).unwrap();
+            let image = renderer.read_pixels().unwrap();
+            save(&image, &format!("terrain_xray_{pre_pass}_{xray}.png"));
+            let pixels = image.rgba8.as_chunks::<4>().0;
+            let through = pixels.iter().filter(|p| is_red(**p)).count() as f32;
+            let share = through / pixels.len() as f32;
+            assert!(
+                (share - expected).abs() < 0.03,
+                "{share} seen through at {xray}, pre-pass {pre_pass}"
+            );
+        }
+    }
 }
 
 /// With ambient occlusion and TAA on, terrain goes through the depth and motion pre-pass.

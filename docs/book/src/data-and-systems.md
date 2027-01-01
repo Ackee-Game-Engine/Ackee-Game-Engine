@@ -186,6 +186,7 @@ these can be query terms too, read or written, with the same name in both SDKs:
 | `SpotLight` | the point light's, plus `inner_angle`, `outer_angle`, `volumetric` | the same |
 | `DirectionalLight` | `color`, `intensity`, `ambient`, `temperature`, `angular_diameter`, `shadows` | the same |
 | `Camera` | `fov_y_radians`, `near`, `far` (C++: `near_plane`, `far_plane`), `active` | the same |
+| `Tunnel` (ABI 1.60) | `radius`, `height`, `length`, `openings` | `radius` |
 
 Each is the engine's copy of the runtime values of a component whose own layout isn't frozen:
 rigid bodies get a `Velocity`, lights and cameras their data component, and both go when their
@@ -194,6 +195,9 @@ non-finite velocity is ignored). Only the fields a system changed are written ba
 a light change a behaviour makes in the same frame stays. Commands cannot insert them. The rules
 that copy them are `engine data.pull`, `engine data.apply`, `engine data.velocity in` and
 `engine data.velocity out`, and each can be switched off like any other rule.
+
+A `Tunnel` is on the entity `terrain_tunnel_create` answers. Writing its `radius` builds the tunnel
+again; the rule is `terrain.tunnels` ([Holes and tunnels](gameplay-api.md#holes-and-tunnels)).
 
 ```rust
 #[system(stage = update, parallel)]

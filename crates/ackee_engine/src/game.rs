@@ -278,6 +278,9 @@ pub mod labels {
     pub const PROCEDURAL: &str = "procedural";
     /// Update: uploads the runtime meshes gameplay made or changed and dresses their entities.
     pub const RUNTIME_MESHES: &str = "runtime meshes";
+    /// Update: keeps tunnels as their entities say: fills a despawned one's openings, builds
+    /// one again at a new radius, and says where their insides are for the lighting.
+    pub const TERRAIN_TUNNELS: &str = "terrain.tunnels";
     /// Update: gives the GPU, physics and foliage the terrain tiles gameplay changed.
     pub const TERRAIN_EDITS: &str = "terrain edits";
     /// Update: skeletal animation, sprite animation and particles.
@@ -1053,6 +1056,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .label(ENGINE_REQUESTS)
                 .after(PRELOADS)
                 .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
+            // Tunnels (ABI 1.60): after the requests that despawn, and before what draws their
+            // meshes and the ground they cut.
+            system(|world: &mut World| ackee_script_host::update_tunnels(world))
+                .label(TERRAIN_TUNNELS)
+                .after(ENGINE_REQUESTS)
+                .before(RUNTIME_MESHES)
+                .before(TERRAIN_EDITS),
         )
         .add_system(
             Stage::Update,

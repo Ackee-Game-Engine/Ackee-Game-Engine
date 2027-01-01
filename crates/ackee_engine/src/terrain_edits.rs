@@ -11,7 +11,8 @@
 use ackee_ecs::{Entity, World};
 use ackee_physics::Physics;
 use ackee_render::{Renderer, TerrainRenderer};
-use ackee_terrain::edit::TerrainEdits;
+use ackee_script_host::Tunnels;
+use ackee_terrain::edit::{TerrainEdits, TerrainXray};
 
 use crate::terrain_streaming::TerrainStream;
 
@@ -56,6 +57,32 @@ pub fn apply_terrain_edits(world: &mut World) {
     }
     for (entity, tiles) in by_terrain {
         crate::terrain_foliage::regrow_tiles(world, entity, &tiles);
+    }
+}
+
+/// Gives the renderer the insides of the world's tunnels, which the sky does not light, and how
+/// far the camera sees through the ground (ABI 1.60, ADR 0160). Every frame, whatever the world:
+/// one without either, such as the editor's after Play, puts both back.
+pub fn feed_underground(world: &mut World) {
+    let xray = world.resource::<TerrainXray>().copied().unwrap_or_default();
+    let shelters: Vec<ackee_render::Shelter> =
+        world
+            .resource::<Tunnels>()
+            .map_or_else(Vec::new, |tunnels| {
+                tunnels
+                    .shelters(world)
+                    .map(|s| ackee_render::Shelter {
+                        a: s.a,
+                        b: s.b,
+                        radius: s.radius,
+                        sky_a: s.sky_a,
+                        sky_b: s.sky_b,
+                    })
+                    .collect()
+            });
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        renderer.set_terrain_xray(xray.0);
+        renderer.set_shelters(shelters);
     }
 }
 

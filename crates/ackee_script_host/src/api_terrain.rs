@@ -65,6 +65,22 @@ pub fn terrain_sample(world: &World, x: f32, z: f32) -> Option<TerrainSample> {
     best
 }
 
+/// Whether (`x`, `z`) is over a hole in some terrain, and no terrain has ground there.
+pub(crate) fn terrain_is_hole_at(_: &mut HostState, world: &mut World, x: f32, z: f32) -> bool {
+    let hole =
+        world
+            .query_ref::<(Entity, &Terrain, &TerrainStream)>()
+            .any(|(entity, terrain, stream)| {
+                let Some(transform) = world_transform(world, entity) else {
+                    return false;
+                };
+                let (lx, lz) = ackee_terrain::local_xz(x, z, transform.translation);
+                TerrainQuery::new(terrain.layout(stream.0.manifest()), &stream.0)
+                    .is_hole_at_local(lx, lz)
+            });
+    hole && terrain_sample(world, x, z).is_none()
+}
+
 pub(crate) fn terrain_height_at(
     _: &mut HostState,
     world: &mut World,

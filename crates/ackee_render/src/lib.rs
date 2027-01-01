@@ -82,6 +82,7 @@ mod screen_space;
 pub mod shader;
 pub mod shadows;
 mod shared_pool;
+pub mod shelters;
 mod skinning;
 pub mod sky_events;
 pub mod splash;
@@ -208,6 +209,7 @@ pub use renderer::{
 pub use renderer::{GRAPH_GLOBALS, GRAPH_PARAMETERS, GraphId, GraphMaterial, GraphShader};
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::{Scalability, TextureGroupLimits};
+pub use shelters::{MAX_SHELTERS, Shelter};
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use splash::{StartupSplash, set_startup_splash};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};

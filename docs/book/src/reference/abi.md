@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.59**). A module records the version it was built
+The API version is `major.minor` (currently **1.60**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -45,8 +45,8 @@ asserts at compile time that 1.22's entries begin where 1.21's table ended
 1.50's ended (`ACKEE_API_1_50_SIZE`), 1.52's where 1.51's ended (`ACKEE_API_1_51_SIZE`), 1.53's where 1.52's ended
 (`ACKEE_API_1_52_SIZE`), 1.54's where 1.53's ended (`ACKEE_API_1_53_SIZE`), 1.55's where 1.54's
 ended (`ACKEE_API_1_54_SIZE`), 1.56's where 1.55's ended (`ACKEE_API_1_55_SIZE`), 1.57's where
-1.56's ended (`ACKEE_API_1_56_SIZE`), 1.58's where 1.57's ended (`ACKEE_API_1_57_SIZE`), and 1.59's where
-1.58's ended (`ACKEE_API_1_58_SIZE`).
+1.56's ended (`ACKEE_API_1_56_SIZE`), 1.58's where 1.57's ended (`ACKEE_API_1_57_SIZE`), 1.59's where
+1.58's ended (`ACKEE_API_1_58_SIZE`), and 1.60's where 1.59's ended (`ACKEE_API_1_59_SIZE`).
 
 Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
 that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
@@ -133,6 +133,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.57 | Engine components as query data (`ACKEE_ENGINE_DATA_MINOR`, [ADR 0157](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0157-engine-components-as-data.md)), four calls after `rule_set_enabled`. `Velocity` (`AckeeVelocityData`), `PointLight`, `SpotLight`, `DirectionalLight` and `Camera` (`Ackee*Data`) become query terms, read and written; the engine copies them out of their sources and writes changes back. `engine_component_count` and `engine_component_name` list every term a query can name; `component_schema` gives one's size, version, field count and `ACKEE_COMPONENT_WRITABLE`/`_INSERTABLE` flags; `component_field` gives a field's `ACKEE_PROPERTY_*` type and offset and copies its name. A module's own data component wins over an engine term of the same name, and `engine.Name` always means the engine's. The first call is at `ACKEE_API_1_56_SIZE` (4,840 bytes). The SDKs add the five types, `has_engine_data`, `engine_components` and the schema helpers. The schema calls are not for graphs. See [Data and systems](../data-and-systems.md#engine-components). |
 | 1.58 | Triggers (`ACKEE_TRIGGERS_MINOR`, [ADR 0158](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0158-triggers.md)), three calls after `component_field`. `AckeeSystemInfo` grows from 96 to 120 bytes with `trigger` (an `ACKEE_TRIGGER_*` constant) and `trigger_subject`; a shorter entry reads as `ACKEE_TRIGGER_EVERY_RUN`. `event_send` raises an event with up to `ACKEE_EVENT_MAX_DATA` bytes on an entity or the whole world; `system_event_count` and `system_event` (`AckeeSystemEvent`) give a running system what fired it. `AckeePhysicsEventData`, `AckeeContactForceEventData` and `AckeeNetEventData` lay out what the engine's events carry. The first call is at `ACKEE_API_1_57_SIZE` (4,872 bytes). The SDKs add the trigger options, `Events`, `SystemEvent` and `send_event`. The calls are not for graphs, which raise events with `native.trigger_event`. See [Data and systems](../data-and-systems.md#triggers). |
 | 1.59 | Rules declared in data (`ACKEE_RULE_FUNCTIONS_MINOR`, [ADR 0159](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0159-rules-in-data.md)), one call after `system_event`. `AckeeModuleExt` grows from 112 to 128 bytes with `function_count`, `function_size` and `functions`: the module's own `AckeeFunctionInfo`s, which a scene's rules file calls as `module.name`. `invoke` gets a null object and a context whose entity is the one the rule is for, and `system_event` gives the event behind the call. A module built against the shorter struct offers none. `system_delta` gives the time step of the running system or rule; it is at `ACKEE_API_1_58_SIZE` (4,896 bytes). The SDKs add `#[rule_function]` and `module!`'s `functions:` in Rust, `ACKEE_RULE_FUNCTION` in C++, and `events()` and `delta_seconds()` in a function called for a rule. The call is not for graphs, whose functions a rule can call. See [Data and systems](../data-and-systems.md#rules-in-a-file). |
+| 1.60 | Holes, tunnels and the underground view (`ACKEE_TUNNELS_MINOR`, [ADR 0160](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0160-tunnels.md)), six calls after `system_delta`, at `ACKEE_API_1_59_SIZE` (4,904 bytes). `terrain_cut_holes` and `terrain_fill_holes` take a circle; `terrain_is_hole_at` tells a hole from a point off the terrain. `terrain_tunnel_create` takes the path of a floor, a radius, up to three materials and flags (`ACKEE_TUNNEL_NO_COLLIDER`) and answers an entity, zeroed when no hill is on the path; `terrain_tunnel_remove` takes it back. `terrain_set_xray` fades the ground. The query term `"Tunnel"` is an `AckeeTunnelData` (16 bytes). The calls are not for graphs. See [Gameplay API](../gameplay-api.md#holes-and-tunnels). |
 
 ### Engine events are polled, not delivered
 

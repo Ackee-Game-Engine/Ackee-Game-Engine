@@ -18,7 +18,7 @@
 // DOWNLEVEL_SURFACE_STEP texels (4 m), takes one octave, and ripples its puddles from the wind
 // alone.
 
-import package::common::frame::{environment_sampler, frame};
+import package::common::frame::{environment_sampler, frame, sky_shelter};
 
 // Layer 0: wetness, snow, track, puddle mask. Layer 1: the baked sky exposure in R.
 @group(0) @binding(31) var surface_state: texture_2d_array<f32>;
@@ -365,15 +365,22 @@ fn weather_surface(
     if s.inside <= 0.0 {
         return out;
     }
+    // The state is a map, one value to a cell: under the ground it is the hilltop's.
+    let open = smoothstep(0.1, 0.6, sky_shelter(world));
+    if open <= 0.0 {
+        return out;
+    }
+    s.wetness *= open;
+    s.snow *= open;
     let noise = surface_noise(world);
     // Phase 53f. A face at the top of the static world over its cell is under the open sky
     // whatever the ground beneath it can see, so it takes the snow open sky gathered there:
     // a roof over a dry barn floor is white. And a rut in the mud holds water and is darker.
     let detail = surface_detail_at(world.xz);
     if detail.w > -1.0e29 && world.y >= detail.w - SURFACE_TOP_TOLERANCE {
-        s.snow = max(s.snow, detail.r);
+        s.snow = max(s.snow, detail.r * open);
     }
-    let mud = detail.g * clamp(geometry_normal.y * 2.0 - 1.0, 0.0, 1.0);
+    let mud = open * detail.g * clamp(geometry_normal.y * 2.0 - 1.0, 0.0, 1.0);
     if mud > 0.0 {
         let rut = surface_shape(mud, noise);
         s.wetness = max(s.wetness, rut * 0.9);

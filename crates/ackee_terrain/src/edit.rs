@@ -321,6 +321,58 @@ pub fn paint(stream: &mut TerrainStreamer, paint: &Paint) -> Changed {
     grid.finish()
 }
 
+/// Cuts holes in the cells whose centre is within `radius` metres of `center`, clearing their
+/// trees and grass, or with `hole` false fills the holes there. What changed: empty when every
+/// cell already was so, and off the ground. A radius under a cell reaches the cell under the
+/// centre.
+pub fn set_holes(
+    stream: &mut TerrainStreamer,
+    center: (f64, f64),
+    radius: f32,
+    hole: bool,
+) -> Changed {
+    let mut grid = Grid::new(stream);
+    let radius = radius.max(grid.cell * 0.71);
+    let Some(rect) = grid.rect_around(center, radius) else {
+        return Vec::new();
+    };
+    let middle = grid.to_grid(center);
+    let cell = grid.cell;
+    let cells: Vec<(u32, u32)> = rect
+        .vertices()
+        .filter(|&(gx, gz)| grid_distance(gx as f32 + 0.5, gz as f32 + 0.5, middle, cell) < radius)
+        .collect();
+    grid.set_cells(&cells, hole);
+    grid.finish()
+}
+
+/// Takes the trees and grass off each of `cells` (columns and rows over the whole terrain).
+pub fn clear_cells(stream: &mut TerrainStreamer, cells: &[(u32, u32)]) -> Changed {
+    let mut grid = Grid::new(stream);
+    for &cell in cells {
+        grid.clear_cell(cell);
+    }
+    grid.finish()
+}
+
+/// Makes each of `cells` (columns and rows over the whole terrain) a hole, clearing its trees
+/// and grass, or fills it. What changed, and which of the cells were not already so.
+pub fn set_hole_cells(
+    stream: &mut TerrainStreamer,
+    cells: &[(u32, u32)],
+    hole: bool,
+) -> (Changed, Vec<(u32, u32)>) {
+    let mut grid = Grid::new(stream);
+    let mut flipped = grid.set_cells(cells, hole);
+    flipped.sort_unstable_by_key(|&(gx, gz)| (gz, gx));
+    (grid.finish(), flipped)
+}
+
+/// How much of the terrain the camera sees through, 0 (none) to 1 (all of it): the underground
+/// view (a world resource, ABI 1.60).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TerrainXray(pub f32);
+
 /// Splat weights with `amount` (0 to 1) more of `layer`, the others scaled down to make room,
 /// summing to 255 as the editor's brush leaves them.
 fn painted(weights: [u8; MAX_LAYERS], layer: usize, amount: f32) -> [u8; MAX_LAYERS] {
@@ -429,11 +481,11 @@ impl GridRect {
 
 /// The terrain's vertex grid over the streamer's tiles, taking each tile out the first time an
 /// edit reads it and giving every one back when it ends.
-struct Grid<'s> {
+pub(crate) struct Grid<'s> {
     stream: &'s mut TerrainStreamer,
     layout: TerrainLayout,
     /// Metres between vertices.
-    cell: f32,
+    pub(crate) cell: f32,
     samples_per_meter: f32,
     /// Vertices along X and Z.
     vertices: (u32, u32),
@@ -443,7 +495,7 @@ struct Grid<'s> {
 }
 
 impl<'s> Grid<'s> {
-    fn new(stream: &'s mut TerrainStreamer) -> Self {
+    pub(crate) fn new(stream: &'s mut TerrainStreamer) -> Self {
         let layout = *stream.layout();
         Self {
             stream,
@@ -459,8 +511,14 @@ impl<'s> Grid<'s> {
         }
     }
 
+    /// A grid point in the terrain's space: [`Grid::to_grid`] the other way.
+    pub(crate) fn grid_point(&self, x: f32, z: f32) -> (f32, f32) {
+        let [width, depth] = self.layout.extent();
+        (x * self.cell - width / 2.0, z * self.cell - depth / 2.0)
+    }
+
     /// A point in the terrain's space in grid coordinates (vertices from the −X−Z corner).
-    fn to_grid(&self, (x, z): (f64, f64)) -> (f32, f32) {
+    pub(crate) fn to_grid(&self, (x, z): (f64, f64)) -> (f32, f32) {
         let [width, depth] = self.layout.extent().map(f64::from);
         let cell = f64::from(self.cell);
         (
@@ -534,6 +592,106 @@ impl<'s> Grid<'s> {
 
     fn splat(&mut self, gx: u32, gz: u32) -> Option<[u8; MAX_LAYERS]> {
         self.vertex(gx, gz, |tile, c, r| tile.splat(c, r))
+    }
+
+    /// The ground's height in metres at a point in grid coordinates, whether or not its cell is
+    /// a hole, split into triangles as the height queries split it. `None` off the terrain.
+    pub(crate) fn ground(&mut self, x: f32, z: f32) -> Option<f32> {
+        let (c, r) = self.cell_at(x, z)?;
+        let (u, v) = (x - c as f32, z - r as f32);
+        let [h00, h01, h10, h11] = self.cell_corners(c, r)?;
+        Some(if u + v <= 1.0 {
+            h00 + u * (h01 - h00) + v * (h10 - h00)
+        } else {
+            h11 + (1.0 - u) * (h10 - h11) + (1.0 - v) * (h01 - h11)
+        })
+    }
+
+    /// The cell under a point in grid coordinates.
+    pub(crate) fn cell_at(&self, x: f32, z: f32) -> Option<(u32, u32)> {
+        let (w, d) = (self.vertices.0 - 1, self.vertices.1 - 1);
+        (x >= 0.0 && z >= 0.0 && x <= w as f32 && z <= d as f32)
+            .then(|| ((x as u32).min(w - 1), (z as u32).min(d - 1)))
+    }
+
+    /// A cell's corner heights in metres: `[−X−Z, +X−Z, −X+Z, +X+Z]`.
+    pub(crate) fn cell_corners(&mut self, c: u32, r: u32) -> Option<[f32; 4]> {
+        let scale = self.samples_per_meter.recip();
+        let mut h = |c, r| self.height(c, r).map(|h| f32::from(h) * scale);
+        Some([h(c, r)?, h(c + 1, r)?, h(c, r + 1)?, h(c + 1, r + 1)?])
+    }
+
+    /// Makes `cells` holes, clearing what grows there, or fills them. Cells off the terrain are
+    /// passed over. Which were not already so.
+    fn set_cells(&mut self, cells: &[(u32, u32)], hole: bool) -> Vec<(u32, u32)> {
+        let (w, d) = (self.vertices.0 - 1, self.vertices.1 - 1);
+        let mut by_tile: HashMap<(u32, u32), Vec<(u32, u32)>> = HashMap::new();
+        for &(gx, gz) in cells {
+            if gx < w && gz < d {
+                by_tile
+                    .entry((gx / CELL_RESOLUTION, gz / CELL_RESOLUTION))
+                    .or_default()
+                    .push((gx % CELL_RESOLUTION, gz % CELL_RESOLUTION));
+            }
+        }
+        let mut flipped = Vec::new();
+        for (at, cells) in by_tile {
+            let Some(tile) = self.tile(at) else {
+                continue;
+            };
+            let mut touched = Vec::new();
+            for (c, r) in cells {
+                let mut changed = tile.is_hole(c, r) != hole;
+                if changed {
+                    flipped.push((at.0 * CELL_RESOLUTION + c, at.1 * CELL_RESOLUTION + r));
+                }
+                tile.set_hole(c, r, hole);
+                if hole && tile.density(c, r) != 0 {
+                    tile.set_density(c, r, 0);
+                    changed = true;
+                }
+                if changed {
+                    touched.push((c, r));
+                }
+            }
+            if hole && !touched.is_empty() && !tile.trees().is_empty() {
+                let cut: std::collections::HashSet<(u32, u32)> = touched.iter().copied().collect();
+                let kept: Vec<TreeInstance> = tile
+                    .trees()
+                    .iter()
+                    .copied()
+                    .filter(|tree| !cut.contains(&(tree.column as u32, tree.row as u32)))
+                    .collect();
+                if kept.len() != tile.trees().len() {
+                    tile.set_trees(kept);
+                }
+            }
+            for (c, r) in touched {
+                // The cell's four vertices: the rectangle the GPU takes is of vertices.
+                self.mark(at, c, r, 2, 2);
+            }
+        }
+        flipped
+    }
+
+    /// Takes the trees and grass off a cell, if it is on the terrain and loaded.
+    fn clear_cell(&mut self, (gx, gz): (u32, u32)) {
+        let at = (gx / CELL_RESOLUTION, gz / CELL_RESOLUTION);
+        let (c, r) = (gx % CELL_RESOLUTION, gz % CELL_RESOLUTION);
+        let Some(tile) = self.tile(at) else {
+            return;
+        };
+        let on_it = |tree: &TreeInstance| (tree.column as u32, tree.row as u32) == (c, r);
+        let trees = tile.trees().iter().any(on_it);
+        if trees {
+            let kept: Vec<TreeInstance> =
+                tile.trees().iter().copied().filter(|t| !on_it(t)).collect();
+            tile.set_trees(kept);
+        }
+        if trees || tile.density(c, r) != 0 {
+            tile.set_density(c, r, 0);
+            self.mark(at, c, r, 2, 2);
+        }
     }
 
     fn neighbours(&self, gx: u32, gz: u32) -> impl Iterator<Item = (u32, u32)> + use<> {
@@ -645,7 +803,7 @@ impl<'s> Grid<'s> {
     }
 
     /// Gives every tile taken back to the streamer and answers what changed, in tile order.
-    fn finish(self) -> Changed {
+    pub(crate) fn finish(self) -> Changed {
         for (tile, data) in self.tiles {
             if let Some(data) = data {
                 self.stream.put_edited(tile.0, tile.1, data);
@@ -694,6 +852,33 @@ mod tests {
         let layout = grid.layout;
         grid.finish();
         layout.height(h)
+    }
+
+    #[test]
+    fn holes_are_cut_across_a_tile_edge_and_filled_again() {
+        let mut stream = flat_terrain();
+        // The terrain's centre is where its four tiles meet.
+        let changed = set_holes(&mut stream, (0.0, 0.0), 5.0, true);
+        assert_eq!(changed.len(), 4, "all four tiles");
+        let cut = |stream: &mut TerrainStreamer| {
+            let mut n = 0;
+            for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let tile = stream.take_for_edit(x, z).expect("edited");
+                n += tile.hole_bits().iter().map(|b| b.count_ones()).sum::<u32>();
+                stream.put_edited(x, z, tile);
+            }
+            n
+        };
+        let holes = cut(&mut stream);
+        // A circle 10 m across of 2 m cells.
+        assert!((16..=24).contains(&holes), "{holes}");
+        assert!(
+            set_holes(&mut stream, (0.0, 0.0), 5.0, true).is_empty(),
+            "already cut"
+        );
+        assert_eq!(set_holes(&mut stream, (0.0, 0.0), 8.0, false).len(), 4);
+        assert_eq!(cut(&mut stream), 0);
+        assert!(set_holes(&mut stream, (9000.0, 0.0), 5.0, true).is_empty());
     }
 
     #[test]

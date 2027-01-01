@@ -15,6 +15,13 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Tunnels (ABI 1.60): `terrain_tunnel_create` takes a path and a radius and makes a lined, solid
+  tunnel wherever the path runs into a hill, with its openings cut and framed. It is an entity
+  systems can query as `Tunnel`; despawning it closes the hill again. The sky does not light the
+  inside, nor wet it. `terrain_cut_holes` and `terrain_fill_holes` cut the ground for a game's own
+  shafts and entrances, and `terrain_set_xray` shows what is under it. See
+  `samples/tunnels_rust` ([Gameplay API](docs/book/src/gameplay-api.md#holes-and-tunnels)).
+
 - Rules declared in data (ABI 1.59): a scene's `rules_file` says which function runs when, for
   which entities and with what parameters, and a change to it needs no build. Modules offer
   functions with `#[rule_function]` and `ACKEE_RULE_FUNCTION`; a component's functions, visual

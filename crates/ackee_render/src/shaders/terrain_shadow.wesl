@@ -1,7 +1,7 @@
 // Terrain into a shadow map: CDLOD geometry (common/terrain.wgsl) from the light, with holes
 // cut out.
 
-import package::common::terrain::{TerrainVertex, terrain_hole, terrain_point};
+import package::common::terrain::{TerrainVertex, terrain_hole, terrain_point, terrain_seen_through};
 
 struct Light {
     view_proj: mat4x4<f32>,
@@ -27,7 +27,8 @@ fn vs_terrain_shadow(v: TerrainVertex) -> ShadowOut {
 
 @fragment
 fn fs_terrain_shadow(in: ShadowOut) {
-    if terrain_hole(in.slot, in.cell) {
+    // Ground seen through lets the light through as well, or what is under it would be black.
+    if terrain_hole(in.slot, in.cell) || terrain_seen_through(in.clip_position.xy) {
         discard;
     }
 }

@@ -189,6 +189,21 @@ struct Camera {
 static_assert(sizeof(Camera) == sizeof(AckeeCameraData));
 static_assert(offsetof(Camera, active) == offsetof(AckeeCameraData, active));
 
+/// A tunnel (`AckeeTunnelData`, ABI 1.60), on the entity `terrain_tunnel_create` answers. Write
+/// `radius` to build it again at that radius.
+struct Tunnel {
+    /// Half its width, in metres.
+    float radius = 0.0f;
+    /// Its height in the middle, in metres.
+    float height = 0.0f;
+    /// Metres of tube, along its floor.
+    float length = 0.0f;
+    /// Where it meets open air.
+    std::uint32_t openings = 0;
+};
+static_assert(sizeof(Tunnel) == sizeof(AckeeTunnelData));
+static_assert(offsetof(Tunnel, openings) == offsetof(AckeeTunnelData, openings));
+
 #define ACKEE_DETAIL_ENGINE_TERM(Type, Name)                                                       \
     template <>                                                                                    \
     struct TermTraits<Type> {                                                                      \
@@ -201,6 +216,7 @@ ACKEE_DETAIL_ENGINE_TERM(PointLight, "engine.PointLight")
 ACKEE_DETAIL_ENGINE_TERM(SpotLight, "engine.SpotLight")
 ACKEE_DETAIL_ENGINE_TERM(DirectionalLight, "engine.DirectionalLight")
 ACKEE_DETAIL_ENGINE_TERM(Camera, "engine.Camera")
+ACKEE_DETAIL_ENGINE_TERM(Tunnel, "engine.Tunnel")
 #undef ACKEE_DETAIL_ENGINE_TERM
 
 namespace detail {

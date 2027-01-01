@@ -114,6 +114,21 @@ engine_data! {
     }
 }
 
+engine_data! {
+    /// A tunnel (`AckeeTunnelData`, ABI 1.60), on the entity [`Context::terrain_tunnel_create`]
+    /// answers. Write `radius` to build it again at that radius.
+    Tunnel = "engine.Tunnel" as AckeeTunnelData {
+        /// Half its width, in metres.
+        radius: f32,
+        /// Its height in the middle, in metres.
+        height: f32,
+        /// Metres of tube, along its floor.
+        length: f32,
+        /// Where it meets open air.
+        openings: u32,
+    }
+}
+
 /// One field of an engine component's schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentField {

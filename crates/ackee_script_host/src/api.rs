@@ -84,6 +84,12 @@ pub(crate) struct HostState {
 }
 
 impl HostState {
+    /// Whether `entity` is to be despawned at the end of the run.
+    #[cfg(test)]
+    pub(crate) fn is_despawning(&self, entity: Entity) -> bool {
+        self.despawns.contains(&entity)
+    }
+
     pub(crate) fn new(host: &ScriptHost) -> Self {
         Self {
             world: std::ptr::null_mut(),

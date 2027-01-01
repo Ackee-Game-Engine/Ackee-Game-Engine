@@ -18,7 +18,7 @@ import package::common::lighting::{
 import package::common::terrain::{
     TERRAIN_SAMPLES, TerrainVertex, terrain, terrain_albedo, terrain_hole, terrain_layer_albedo,
     terrain_layer_roughness, terrain_layer_sampler, terrain_normal, terrain_normals, terrain_orm,
-    terrain_point, terrain_sampler, terrain_splat
+    terrain_point, terrain_sampler, terrain_seen_through, terrain_splat
 };
 import package::common::frame::{
     cluster_light, cluster_of, cluster_range, frame, local_light, screen_occlusion
@@ -234,7 +234,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     // Derivatives before anything that can discard.
     let dx = dpdx(position);
     let dy = dpdy(position);
-    if terrain_hole(in.slot, in.cell) {
+    if terrain_hole(in.slot, in.cell) || terrain_seen_through(in.clip_position.xy) {
         discard;
     }
     let geometry_normal = terrain_normal(in.slot, in.cell);

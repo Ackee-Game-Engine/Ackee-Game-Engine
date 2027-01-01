@@ -28,6 +28,19 @@ fn clearing(flags: u32) -> Clearing {
     }
 }
 
+/// Notes what an edit of terrain `entity` changed, for the engine to catch up with.
+pub(crate) fn note(world: &mut World, entity: Entity, changed: &Changed) {
+    if changed.is_empty() {
+        return;
+    }
+    if world.resource::<TerrainEdits>().is_none() {
+        world.insert_resource(TerrainEdits::default());
+    }
+    if let Some(edits) = world.resource_mut::<TerrainEdits>() {
+        edits.note(entity, changed);
+    }
+}
+
 /// Runs `edit` on every streamed terrain, given the terrain's entity position, and notes what
 /// it changed. Whether anything did.
 fn edit_terrains(
@@ -51,12 +64,7 @@ fn edit_terrains(
             continue;
         }
         any = true;
-        if world.resource::<TerrainEdits>().is_none() {
-            world.insert_resource(TerrainEdits::default());
-        }
-        if let Some(edits) = world.resource_mut::<TerrainEdits>() {
-            edits.note(entity, &changed);
-        }
+        note(world, entity, &changed);
     }
     any
 }
@@ -181,6 +189,42 @@ pub(crate) fn terrain_paint(
             },
         )
     })
+}
+
+fn holes(world: &mut World, center: AckeeVec3, radius: f32, hole: bool) -> bool {
+    if [center.x, center.z, radius].iter().any(|n| !n.is_finite()) || radius <= 0.0 {
+        return false;
+    }
+    edit_terrains(world, |stream, origin| {
+        let center = ackee_terrain::local_xz(center.x, center.z, origin);
+        edit::set_holes(stream, center, radius, hole)
+    })
+}
+
+pub(crate) fn terrain_cut_holes(
+    _: &mut HostState,
+    world: &mut World,
+    center: AckeeVec3,
+    radius: f32,
+) -> bool {
+    holes(world, center, radius, true)
+}
+
+pub(crate) fn terrain_fill_holes(
+    _: &mut HostState,
+    world: &mut World,
+    center: AckeeVec3,
+    radius: f32,
+) -> bool {
+    holes(world, center, radius, false)
+}
+
+pub(crate) fn terrain_set_xray(_: &mut HostState, world: &mut World, amount: f32) -> bool {
+    if !amount.is_finite() {
+        return false;
+    }
+    world.insert_resource(edit::TerrainXray(amount.clamp(0.0, 1.0)));
+    true
 }
 
 #[cfg(test)]
@@ -320,6 +364,30 @@ mod tests {
         assert!(!terrain_flatten_path(
             &mut state, &mut world, &points, -1.0, 6.0, 0
         ));
+    }
+
+    #[test]
+    fn a_hole_is_told_from_the_edge_of_the_map() {
+        let (mut world, _) = world_with_terrain();
+        let host = crate::ScriptHost::new();
+        let mut state = HostState::new(&host);
+        let at = AckeeVec3 {
+            x: 40.0,
+            y: 0.0,
+            z: 40.0,
+        };
+        let is_hole = crate::api_terrain::terrain_is_hole_at;
+        assert!(!is_hole(&mut state, &mut world, 40.0, 40.0));
+        assert!(terrain_cut_holes(&mut state, &mut world, at, 6.0));
+        assert!(terrain_sample(&world, 40.0, 40.0).is_none());
+        assert!(is_hole(&mut state, &mut world, 40.0, 40.0));
+        assert!(terrain_sample(&world, 9000.0, 0.0).is_none());
+        assert!(!is_hole(&mut state, &mut world, 9000.0, 0.0));
+        assert!(!world.resource::<TerrainEdits>().unwrap().is_empty());
+        assert!(terrain_fill_holes(&mut state, &mut world, at, 6.0));
+        assert!((height(&world, 40.0, 40.0) - 10.0).abs() < 0.01);
+        assert!(!terrain_cut_holes(&mut state, &mut world, at, 0.0));
+        assert!(!terrain_cut_holes(&mut state, &mut world, at, f32::NAN));
     }
 
     #[test]

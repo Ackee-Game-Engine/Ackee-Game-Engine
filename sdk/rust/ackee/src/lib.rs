@@ -122,6 +122,7 @@ mod text_extras;
 mod time;
 mod transform;
 mod triggers;
+mod tunnels;
 mod two_d;
 mod ui;
 mod ui_designer;
@@ -158,7 +159,8 @@ pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use engine_data::{
-    Camera, ComponentField, ComponentSchema, DirectionalLight, PointLight, SpotLight, Velocity,
+    Camera, ComponentField, ComponentSchema, DirectionalLight, PointLight, SpotLight, Tunnel,
+    Velocity,
 };
 pub use far_field::GridCell;
 pub use functions::{OwnedValue, RuleFunction};
@@ -239,7 +241,7 @@ pub mod prelude {
         Added, Changed, Commands, CrowdAgentData, Data, GlobalTransform, Marked, Mut, Parent,
         Query, Res, ResMut, Resource, SystemCtx, With, Without, rule_function, system,
     };
-    pub use crate::{Camera, DirectionalLight, PointLight, SpotLight, Velocity};
+    pub use crate::{Camera, DirectionalLight, PointLight, SpotLight, Tunnel, Velocity};
     pub use crate::{ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent};
     pub use crate::{MaterialRef, MeshData, MeshFlags, MeshHandle, RuntimeMaterial, Submesh};
     pub use crate::{Sculpt, SculptTool, TerrainClear};

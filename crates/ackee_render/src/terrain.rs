@@ -365,6 +365,8 @@ pub(crate) struct TerrainGpu {
     pub factory: TerrainFactory,
     /// Where the surface state's window sits, copied into every terrain's uniform.
     surface_window: [f32; 4],
+    /// How much of every terrain is seen through, 0 to 1.
+    xray: f32,
     pipelines: Option<TerrainPipelines>,
     grid_vertices: wgpu::Buffer,
     grid_indices: wgpu::Buffer,
@@ -551,6 +553,7 @@ impl TerrainGpu {
                 layer_sampler,
             },
             surface_window: [0.0; 4],
+            xray: 0.0,
             pipelines: None,
             grid_vertices,
             grid_indices,
@@ -564,6 +567,10 @@ impl TerrainGpu {
     /// Where the surface-state window sits, for the uniforms the next frame writes.
     pub fn set_surface_window(&mut self, window: [f32; 4]) {
         self.surface_window = window;
+    }
+
+    pub fn set_xray(&mut self, amount: f32) {
+        self.xray = amount;
     }
 
     pub fn set_pipelines(&mut self, pipelines: TerrainPipelines) {
@@ -973,7 +980,7 @@ impl TerrainGpu {
                     terrain.desc.height_blend.clamp(1e-3, 1.0),
                     terrain.desc.macro_variation.clamp(0.0, 1.0),
                     ranges.ranges[0],
-                    0.0,
+                    self.xray,
                 ],
                 surface: self.surface_window,
                 layers,

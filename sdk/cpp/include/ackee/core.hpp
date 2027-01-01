@@ -7304,6 +7304,59 @@ protected:
                                    AckeeVec3{center.x, center.y, center.z}, radius, hardness, amount);
     }
 
+    // ----- ABI 1.60: holes, tunnels and the underground view (ADR 0160) ----------------------
+    //
+    // The Rust SDK's calls, answer for answer; nothing on a host older than 1.60.
+
+    [[nodiscard]] bool has_tunnels() const { return api().abi_minor >= ACKEE_TUNNELS_MINOR; }
+    /// Takes the ground away in a circle: not drawn, not collided with, no height there, its trees
+    /// and grass gone. True when a cell changed.
+    bool terrain_cut_holes(Vec3 center, float radius) {
+        return has_tunnels() &&
+               api().terrain_cut_holes(context().host, AckeeVec3{center.x, center.y, center.z}, radius);
+    }
+    /// Gives the ground back in a circle, at the height it had. True when a cell changed.
+    bool terrain_fill_holes(Vec3 center, float radius) {
+        return has_tunnels() &&
+               api().terrain_fill_holes(context().host, AckeeVec3{center.x, center.y, center.z}, radius);
+    }
+    /// Whether a point is over a hole, with no ground of any terrain there.
+    [[nodiscard]] bool terrain_is_hole_at(float x, float z) const {
+        return has_tunnels() && api().terrain_is_hole_at(context().host, x, z);
+    }
+    /// Builds a tunnel along `points`, the middle of its floor, `2 * radius` wide and
+    /// `1.5 * radius` tall, wherever the path runs into a hillside. `materials`: the lining's, the
+    /// floor's and the outside's, concrete where there are fewer. None for a path no hill covers,
+    /// one with fewer than 2 points or more than 4,096, and a stretch steeper than one in one.
+    std::optional<Entity> terrain_tunnel_create(std::span<const Vec3> points, float radius,
+                                                std::span<const MaterialRef> materials = {},
+                                                bool collider = true) {
+        if (!has_tunnels()) {
+            return std::nullopt;
+        }
+        std::vector<AckeeVec3> raw;
+        raw.reserve(points.size());
+        for (const Vec3& p : points) {
+            raw.push_back(AckeeVec3{p.x, p.y, p.z});
+        }
+        const std::vector<std::uint32_t> ids = material_ids(materials);
+        const Entity entity{api().terrain_tunnel_create(
+            context().host, raw.data(), count(raw), radius, ids.data(), count(ids),
+            collider ? 0u : static_cast<std::uint32_t>(ACKEE_TUNNEL_NO_COLLIDER))};
+        if (entity == Entity{}) {
+            return std::nullopt;
+        }
+        return entity;
+    }
+    /// Removes a tunnel and fills the openings it cut; despawning its entity does the same.
+    bool terrain_tunnel_remove(Entity tunnel) {
+        return has_tunnels() && api().terrain_tunnel_remove(context().host, tunnel.raw());
+    }
+    /// How much of the terrain the camera sees through, 0 (none) to 1 (all of it).
+    bool terrain_set_xray(float amount) {
+        return has_tunnels() && api().terrain_set_xray(context().host, amount);
+    }
+
     [[nodiscard]] bool has_rules() const { return api().abi_minor >= ACKEE_RULES_MINOR; }
     /// What the rule `name` (`"physics"`, `"water"`, `"my_game.steer"`) is doing.
     [[nodiscard]] RuleState rule_state(std::string_view name) const {

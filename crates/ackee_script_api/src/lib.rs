@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 59;
+pub const ACKEE_API_VERSION_MINOR: u32 = 60;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -494,6 +494,11 @@ pub const ACKEE_TRIGGER_ON_REMOVED: u32 = 4;
 /// The first minor version where a module offers functions that rules declared in a scene's rules
 /// file call by name (ABI 1.59, ADR 0159): [`AckeeModuleExt::functions`].
 pub const ACKEE_RULE_FUNCTIONS_MINOR: u32 = 59;
+/// The first minor version with holes in terrain, tunnels and the underground view (ABI 1.60,
+/// ADR 0160): [`AckeeApi::terrain_cut_holes`] to [`AckeeApi::terrain_set_xray`].
+pub const ACKEE_TUNNELS_MINOR: u32 = 60;
+/// [`AckeeApi::terrain_tunnel_create`]'s flags: the tunnel has no collider.
+pub const ACKEE_TUNNEL_NO_COLLIDER: u32 = 1;
 /// The most bytes [`AckeeApi::event_send`] carries.
 pub const ACKEE_EVENT_MAX_DATA: u32 = 4096;
 /// [`AckeeComponentSchema::flags`]: systems may write it.
@@ -6262,6 +6267,50 @@ pub struct AckeeApi {
     /// seconds: the fixed step in the fixed update, and the frame's time in any other stage and
     /// outside them.
     pub system_delta: unsafe extern "C" fn(host: *mut c_void) -> f32,
+
+    // ----- ABI 1.60: holes, tunnels and the underground view (ADR 0160). ----------------------
+    // `ACKEE_TUNNELS_MINOR`. Like the terraforming calls, each changes every terrain it reaches
+    // (a tunnel, the first with a hill on its path), at once for the height queries and at the
+    // end of the frame for drawing and colliders, and nothing of it is saved.
+    /// Takes the ground away in a circle (ABI 1.60): the cells whose centre is within `radius`
+    /// of `center` are not drawn or collided with, `terrain_height_at` finds nothing there, and
+    /// their trees and grass go. True when a cell changed; false for a value that is not
+    /// finite, a radius that is not positive and a circle off every terrain.
+    pub terrain_cut_holes:
+        unsafe extern "C" fn(host: *mut c_void, center: AckeeVec3, radius: f32) -> bool,
+    /// Gives the ground back in a circle, at the height it had (ABI 1.60). Trees and grass do not
+    /// come back. True when a cell changed.
+    pub terrain_fill_holes:
+        unsafe extern "C" fn(host: *mut c_void, center: AckeeVec3, radius: f32) -> bool,
+    /// Whether a point is over a hole with no ground of any terrain there (ABI 1.60): what tells
+    /// a hole from a point off the terrain, where `terrain_height_at` is false too.
+    pub terrain_is_hole_at: unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32) -> bool,
+    /// Builds a tunnel (ABI 1.60) and answers its entity, zeroed when there is none. `points`
+    /// are the middle of its floor; it is `2 * radius` wide and `1.5 * radius` tall. Wherever
+    /// the path runs into a hillside the ground is cut open and the cut framed; the inside gets
+    /// a collider (not with `ACKEE_TUNNEL_NO_COLLIDER`), and neither sky light, rain nor snow. A
+    /// path through several hills makes one tunnel of several tubes. `materials`: the lining's,
+    /// the floor's and the outside's, from `material_create` or `material_load`; concrete where
+    /// there is none. The entity has the query term `"Tunnel"`. None for fewer than 2 points or
+    /// more than 4,096, a stretch steeper than one in one, a value that is not finite, and a
+    /// path no hill covers.
+    pub terrain_tunnel_create: unsafe extern "C" fn(
+        host: *mut c_void,
+        points: *const AckeeVec3,
+        point_count: u32,
+        radius: f32,
+        materials: *const u32,
+        material_count: u32,
+        flags: u32,
+    ) -> AckeeEntity,
+    /// Removes a tunnel and fills the openings it cut (ABI 1.60), but not a hole that was there
+    /// before it or that another tunnel still needs. Despawning the entity does the same at the
+    /// end of the frame. False for an entity that is no tunnel.
+    pub terrain_tunnel_remove: unsafe extern "C" fn(host: *mut c_void, tunnel: AckeeEntity) -> bool,
+    /// How much of every terrain the camera sees through (ABI 1.60), 0 (none, as it starts) to 1
+    /// (all): an underground view of tunnels and pipes. Grass and trees are hidden from one half
+    /// on. Only drawing changes. False for a value that is not finite.
+    pub terrain_set_xray: unsafe extern "C" fn(host: *mut c_void, amount: f32) -> bool,
 }
 
 /// One thing that fired a triggered system ([`AckeeApi::system_event`], ABI 1.58).
@@ -6344,6 +6393,22 @@ pub struct AckeeVelocityData {
     pub linear: AckeeVec3,
     /// Radians per second about each world axis.
     pub angular: AckeeVec3,
+}
+
+/// A tunnel as a query column holds it (ABI 1.60): the query term `"Tunnel"`, on the entity
+/// `terrain_tunnel_create` answers. Writing `radius` builds it again at that radius, where there
+/// is a hill to hold it; the other fields are the engine's to write.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTunnelData {
+    /// Half its width, in metres.
+    pub radius: f32,
+    /// Its height in the middle, in metres.
+    pub height: f32,
+    /// Metres of tube, along its floor.
+    pub length: f32,
+    /// Where it meets open air: two for a hill passed through.
+    pub openings: u32,
 }
 
 /// A point light as a query column holds it (ABI 1.57): the query term `"PointLight"`.
@@ -7761,7 +7826,12 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, event_send) == ACKEE_API_1_57_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, system_event) == ACKEE_API_1_57_SIZE + 2 * 8);
     assert!(std::mem::offset_of!(AckeeApi, system_delta) == ACKEE_API_1_58_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_58_SIZE + 8);
+    assert!(ACKEE_API_1_59_SIZE == ACKEE_API_1_58_SIZE + 8);
+    // ABI 1.60 (ADR 0160): six calls, from `terrain_cut_holes` to `terrain_set_xray`.
+    assert!(std::mem::offset_of!(AckeeApi, terrain_cut_holes) == ACKEE_API_1_59_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, terrain_set_xray) == ACKEE_API_1_59_SIZE + 5 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_59_SIZE + 6 * 8);
+    assert!(size_of::<AckeeTunnelData>() == 16);
     assert!(size_of::<AckeeSystemEvent>() == 24);
     assert!(size_of::<AckeePhysicsEventData>() == 8);
     assert!(size_of::<AckeeContactForceEventData>() == 24);
@@ -8030,6 +8100,10 @@ pub const ACKEE_API_1_57_SIZE: usize = 4872;
 /// The size of [`AckeeApi`] as ABI 1.58 laid it out, which is where the 1.59 entry begins.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_58_SIZE: usize = 4896;
+
+/// The size of [`AckeeApi`] as ABI 1.59 laid it out, which is where the 1.60 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_59_SIZE: usize = 4904;
 
 #[cfg(test)]
 mod tests {

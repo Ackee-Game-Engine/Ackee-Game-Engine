@@ -78,6 +78,8 @@ mod api_sky;
 mod api_terraform;
 mod api_terrain;
 mod api_terrain_gen;
+mod api_tunnels;
+pub use api_tunnels::{TunnelData, Tunnels, update_tunnels};
 mod api_text;
 mod api_time;
 mod api_two_d;

@@ -146,6 +146,35 @@ ctx.terrain_flatten_path(&profile, road_width + 2.0, 14.0, TerrainClear::ALL);
 
 Changes last while the game runs, through a tile streaming out and back in. They are written neither to the terrain's files nor to a save slot. A game that saves keeps what it did (its roads, its plots, the landscaping steps it took) and does it again after loading. The same edits on the same terrain give the same ground, so a replay or a lockstep game agrees too. Each frame's edits rebuild the colliders of the tiles they touched and regrow those tiles' grass and trees. The sample's whole road (900 metres, 38 wide with its shoulders, on a terrain of 1-metre cells), with its painted verges and plot, took about 40 ms of one frame in a debug build; its mound, sculpted every frame for a second, added about 2 to 3 ms a frame. Navigation baked ahead of time (`ackee nav bake`) does not follow the new ground: bake it again after shaping a level, or keep agents off ground the game changes. In a networked game, every machine must make the same edits: the server's gameplay, or each client's, as with runtime meshes.
 
+### Holes and tunnels
+
+Since ABI 1.60 ([ADR 0160](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0160-tunnels.md)) a game can go under its terrain. Give `terrain_tunnel_create` the path of a road or a railway and a radius:
+
+```rust
+let tunnel = ctx.terrain_tunnel_create(&path, 5.0, &[lining, road, outside]);
+```
+
+```cpp
+const auto tunnel = terrain_tunnel_create(path, 5.0f);
+```
+
+`path` is the middle of the floor. The tunnel is twice the radius wide and one and a half times it tall. Wherever the path runs into a hillside the ground is cut open and the cut framed, and the tube between has a lining, a floor and a collider. Ground over the tube isn't touched, so it can be built on. A path through several hills makes one tunnel of several tubes, and one that ends inside a hill has one opening. Materials are the lining's, the floor's and the outside's; where there are fewer the tunnel is concrete. The answer is nothing when no hill on the path is high enough to hold the tube, and for a stretch steeper than one in one.
+
+The tunnel is an entity. `terrain_tunnel_remove` or a despawn takes it away and closes the ground, except for holes that were there before it or that another tunnel needs. Systems find tunnels with the query term [`Tunnel`](data-and-systems.md#engine-components), and writing its `radius` builds it again. The rule `terrain.tunnels` does both, at the end of the frame, and can be switched off.
+
+Inside, the sky's light falls off with the distance from an opening, and the ground stays dry and free of snow. Hang lights in it, as the sample does. The 32 stretches of tunnel nearest the camera count; a gentle bend takes 10 to 20.
+
+Where a hill rises gently the tube breaks the surface over a long way, and that stretch shows as a long shell. Level a cutting to where the hill is steep first, with `terrain_flatten_path`. Terraforming over a tunnel's openings afterwards doesn't reshape them: remove the tunnel and build it again.
+
+| Call | What it does |
+| --- | --- |
+| `terrain_cut_holes(center, radius)` | Takes the ground away in a circle: not drawn, not collided with, no height there, trees and grass gone |
+| `terrain_fill_holes(center, radius)` | Gives it back at the height it had, without the trees and grass |
+| `terrain_is_hole_at(x, z)` | Whether a point is over a hole, where `terrain_height_at` has nothing but the map goes on |
+| `terrain_set_xray(amount)` | Shows what is under the ground: 0 is a solid ground, 1 none. Trees and grass hide from one half on |
+
+Holes and tunnels aren't saved, as the changes above aren't. `samples/tunnels_rust` takes a road through the island's highest hill, with X for the underground view and R to remove the tunnel and build it again.
+
 ## Game state
 
 | Rust | C++ | |

@@ -919,6 +919,12 @@ struct FrameUniform {
     /// ...and x how much of the reflection a surface in the plane takes (0: no mirror this
     /// frame), y how far from the plane it still does, z the roughness past which it does not.
     planar_params: [f32; 4],
+    /// Places under the ground ([`crate::shelters`]): x how many, y how much of the terrain is
+    /// seen through; the box round them; and two vectors each.
+    shelter_info: [f32; 4],
+    shelter_min: [f32; 4],
+    shelter_max: [f32; 4],
+    shelters: [[f32; 4]; crate::shelters::MAX_SHELTERS * 2],
 }
 
 /// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
@@ -1901,6 +1907,10 @@ pub(crate) struct FrameSettings {
     image_sky_weight: f32,
     wind: WindFrame,
     previous_wind_seconds: f32,
+    /// How much of every terrain is seen through, 0 to 1.
+    terrain_xray: f32,
+    /// Places under the ground the sky does not light ([`crate::shelters`]).
+    shelters: Vec<crate::Shelter>,
     /// How each foliage set sways ([`Renderer::set_foliage_wind`]).
     foliage_sway: crate::foliage::FoliageSways,
     /// The material parameters' values; their slots stay with their names.
@@ -4501,6 +4511,10 @@ pub(crate) struct RenderFrame {
     /// The wind time of the frame before it, which is what the pre-pass sways at to turn a
     /// swaying surface's movement into a motion vector.
     previous_wind_seconds: f32,
+    /// How much of every terrain is seen through, 0 to 1.
+    terrain_xray: f32,
+    /// Places under the ground the sky does not light ([`crate::shelters`]).
+    shelters: Vec<crate::Shelter>,
     /// The spot and point shadow layers' matrices, for the forward shader.
     local_shadow_matrices: wgpu::Buffer,
     /// Image-based lighting and the skybox.
@@ -5844,6 +5858,8 @@ impl Renderer {
             image_sky_weight: 0.0,
             wind: WindFrame::default(),
             previous_wind_seconds: 0.0,
+            terrain_xray: 0.0,
+            shelters: Vec::new(),
             foliage_sway: Default::default(),
             parameters: crate::parameters::UNSET_PARAMETERS,
             material_time: 0.0,
@@ -6053,6 +6069,8 @@ impl Renderer {
                 shadow_view_stride,
                 wind: WindFrame::default(),
                 previous_wind_seconds: 0.0,
+                terrain_xray: 0.0,
+                shelters: Vec::new(),
                 local_shadow_matrices,
                 environment,
                 light_probes,
@@ -8427,6 +8445,21 @@ impl Renderer {
             .foliage_sets
             .get_mut(foliage)
             .is_some_and(|set| crate::foliage::remove_patch(set, key))
+    }
+
+    /// How much of every terrain the camera sees through, from 0 (none of it, as it starts) to 1
+    /// (all of it): an underground view. Foliage is not drawn from one half on.
+    pub fn set_terrain_xray(&mut self, amount: f32) {
+        self.assets.settings.terrain_xray = match amount.is_finite() {
+            true => amount.clamp(0.0, 1.0),
+            false => 0.0,
+        };
+    }
+
+    /// The insides of tunnels this frame: the sky does not light them, and its rain and snow do
+    /// not wet them. The [`MAX_SHELTERS`](crate::MAX_SHELTERS) nearest the camera count.
+    pub fn set_shelters(&mut self, shelters: Vec<crate::Shelter>) {
+        self.assets.settings.shelters = shelters;
     }
 
     /// Sets the time a foliage set sways at, in seconds, once per frame.
@@ -13845,6 +13878,8 @@ impl RenderFrame {
             image_sky_weight,
             wind,
             previous_wind_seconds,
+            terrain_xray,
+            shelters,
             foliage_sway,
             parameters,
             material_time,
@@ -13914,6 +13949,8 @@ impl RenderFrame {
         self.night_sky = night_sky;
         self.wind = wind;
         self.previous_wind_seconds = previous_wind_seconds;
+        self.terrain_xray = terrain_xray;
+        self.shelters = shelters;
         self.foliage_sway = foliage_sway;
         self.parameters.set_values(&parameters);
         self.parameters.set_time(material_time);
@@ -13945,6 +13982,7 @@ impl RenderFrame {
         // window has to reach them through the terrain uniform as well, or the shadow of a
         // footprint would be cast by ground that had not been pressed down.
         self.terrain.set_surface_window(self.surface_state.window());
+        self.terrain.set_xray(self.terrain_xray);
         // Kept until a frame that traces rebuilds the table, as before.
         self.material_table_dirty |= material_table_stale;
         self.capture_jitter = capture_jitter;
@@ -16443,6 +16481,7 @@ impl RenderFrame {
             self.rebuild_frame_bind_group();
         }
         let toon_params = crate::toon::ToonSettings::frame_params(self.toon.as_ref());
+        let shelters = crate::shelters::pack(&self.shelters, camera_position);
         let frame = FrameUniform {
             camera_forward: camera.forward.extend(0.0).to_array(),
             cluster_params,
@@ -16573,6 +16612,10 @@ impl RenderFrame {
             },
             planar_plane,
             planar_params,
+            shelter_info: [shelters.count, self.terrain_xray, 0.0, 0.0],
+            shelter_min: shelters.min,
+            shelter_max: shelters.max,
+            shelters: shelters.packed,
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -18373,7 +18416,11 @@ impl RenderFrame {
             &self.queue,
             &self.drawn.foliage_sets,
             &mut self.foliage_layers,
-            &content.foliage,
+            // Trees with no ground under them are in the way of an underground view.
+            match self.terrain_xray >= 0.5 {
+                true => &[],
+                false => &content.foliage,
+            },
             &self.foliage_sway,
             &self.drawn.meshes,
             (camera.position, &view_proj),

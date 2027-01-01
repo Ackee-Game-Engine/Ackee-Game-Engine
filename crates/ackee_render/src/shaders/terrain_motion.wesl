@@ -1,7 +1,7 @@
 // Terrain in the depth and motion pre-pass (motion.wgsl): terrain doesn't move, so its motion
 // is the camera's.
 
-import package::common::terrain::{TerrainVertex, terrain_hole, terrain_normal, terrain_point};
+import package::common::terrain::{TerrainVertex, terrain_hole, terrain_normal, terrain_point, terrain_seen_through};
 import package::common::depth::pack_depth;
 import package::common::octahedral::octahedral_encode;
 
@@ -46,7 +46,7 @@ struct MotionTargets {
 
 @fragment
 fn fs_terrain_motion(in: MotionOut) -> MotionTargets {
-    if terrain_hole(in.slot, in.cell) {
+    if terrain_hole(in.slot, in.cell) || terrain_seen_through(in.clip_position.xy) {
         discard;
     }
     var out: MotionTargets;

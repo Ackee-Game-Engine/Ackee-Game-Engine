@@ -4,6 +4,7 @@
 // the ambient light functions built on them.
 
 import package::common::frame::{
+    sky_shelter,
     DECALS_PER_CLUSTER, DECAL_BASE, DECAL_LISTS, LIGHT_RECT, LIGHT_SPOT, LocalLight,
     MAX_REFLECTION_PROBES, brdf_lut, cluster_indices, cluster_light, cluster_of, cluster_range,
     cluster_ranges, contact_shadow_mask, environment_sampler, environment_specular, frame,
@@ -712,6 +713,13 @@ fn cloud_shadow(world_position: vec3<f32>) -> f32 {
     return cloud_sun_transmittance(field, world_position, normalize(-frame.light_direction.xyz));
 }
 
+// What the ground over a tunnel leaves of the sun: nothing deep inside, where the cascades have
+// ended or their texels are wider than the tunnel, and all of it near an opening, where the
+// cascades know which way it shines in.
+fn sun_shelter(world_position: vec3<f32>) -> f32 {
+    return smoothstep(0.0, 0.4, sky_shelter(world_position));
+}
+
 // The main light's shadow at `depth` along the view: whatever the cascades left of it, times
 // whatever the clouds left of it.
 //
@@ -720,7 +728,8 @@ fn cloud_shadow(world_position: vec3<f32>) -> f32 {
 // the lit particles call this directly, and a valley whose ground was in open sun while the
 // hut on it was under a cloud would be worse than no cloud shadow at all.
 fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, depth: f32) -> f32 {
-    return cascade_factor(world_position, normal, n_dot_l, depth) * cloud_shadow(world_position);
+    return cascade_factor(world_position, normal, n_dot_l, depth) * cloud_shadow(world_position)
+        * sun_shelter(world_position);
 }
 
 // How many texels of its cascade a surface is looked up away from itself, along its normal.
@@ -1748,7 +1757,10 @@ fn ambient_sky(n: vec3<f32>) -> vec3<f32> {
 // point, not what a mirror would show. Where they don't reach -- and on the Downlevel tier,
 // which has none -- this hands `ambient` straight back, so a scene without them renders
 // exactly as it did.
-fn dynamic_ambient(ambient: vec3<f32>, frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn dynamic_ambient(open_ambient: vec3<f32>, frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    // Inside a tunnel the sky is not there to light anything, nor to be reflected.
+    let sheltered = sky_shelter(position);
+    let ambient = open_ambient * sheltered;
     @if(TIER_FULL)
     let probes = ddgi_irradiance(position, n, v);
     @if(TIER_FULL)
@@ -1768,7 +1780,7 @@ fn dynamic_ambient(ambient: vec3<f32>, frag_coord: vec4<f32>, position: vec3<f32
     @if(TIER_FULL)
     let occluded = clamp(luminance(probes.rgb) / max(luminance(sky), 1e-4), 0.0, 1.0);
     @if(TIER_FULL)
-    return mix(ambient, diffuse + ambient_specular(frag_coord, position, n, v, roughness, f0) * occluded, probes.a);
+    return mix(ambient, diffuse + ambient_specular(frag_coord, position, n, v, roughness, f0) * occluded * sheltered, probes.a);
     @if(!TIER_FULL)
     return ambient;
 }

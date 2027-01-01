@@ -1,0 +1,6 @@
+// A lamp under a tunnel's crown (samples/tunnels_rust). Bright, to be seen at the exposure the
+// island has in daylight.
+(
+    name: Some("Tunnel lamp"),
+    point_light: Some((color: (1.0, 0.78, 0.48), intensity: 60000.0, range: 18.0)),
+)

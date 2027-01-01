@@ -17,7 +17,7 @@ struct Terrain {
     // xyz: the camera the level of detail is chosen from
     camera: vec4<f32>,
     // x: height blend depth, y: macro variation, z: distance where triplanar mapping ends on
-    // the Downlevel tier
+    // the Downlevel tier, w: how much of the ground is seen through (0: none)
     material: vec4<f32>,
     // The surface-state window, the same four numbers the frame uniform carries (x and y its
     // (-X, -Z) corner, z metres a texel, w texels across, 0 for none). The terrain has its own
@@ -132,6 +132,19 @@ fn terrain_deep_snow(world_xz: vec2<f32>, across: f32) -> f32 {
     let s01 = textureLoad(terrain_surface_state, c + vec2<i32>(0, 1), 3, 0).r;
     let s11 = textureLoad(terrain_surface_state, c + vec2<i32>(1, 1), 3, 0).r;
     return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y) * TERRAIN_DEEP_PACK_MAX;
+}
+
+// Whether the underground view leaves this pixel of the ground out: an ordered dither, so the
+// pre-pass and the forward pass leave out the same ones, and temporal anti-aliasing blends them.
+fn terrain_seen_through(pixel: vec2<f32>) -> bool {
+    let amount = terrain.material.w;
+    if amount <= 0.0 {
+        return false;
+    }
+    let p = vec2<u32>(pixel) & vec2<u32>(3u);
+    let q = p.x ^ p.y;
+    let rank = ((q & 1u) << 3u) | ((p.y & 1u) << 2u) | (q & 2u) | ((p.y & 2u) >> 1u);
+    return amount > (f32(rank) + 0.5) / 16.0;
 }
 
 struct TerrainVertex {

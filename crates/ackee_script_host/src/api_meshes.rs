@@ -121,7 +121,7 @@ pub struct RuntimeMeshes {
 }
 
 impl RuntimeMeshes {
-    fn add_mesh(&mut self, data: RuntimeMeshData) -> u32 {
+    pub(crate) fn add_mesh(&mut self, data: RuntimeMeshData) -> u32 {
         self.next_mesh = self.next_mesh.checked_add(1).unwrap_or(1);
         while self.next_mesh == 0 || self.meshes.contains_key(&self.next_mesh) {
             self.next_mesh = self.next_mesh.wrapping_add(1);
@@ -132,7 +132,7 @@ impl RuntimeMeshes {
         self.next_mesh
     }
 
-    fn add_material(&mut self, source: RuntimeMaterialSource) -> u32 {
+    pub(crate) fn add_material(&mut self, source: RuntimeMaterialSource) -> u32 {
         self.next_material = self.next_material.checked_add(1).unwrap_or(1);
         while self.next_material == 0 || self.materials.contains_key(&self.next_material) {
             self.next_material = self.next_material.wrapping_add(1);
@@ -142,10 +142,31 @@ impl RuntimeMeshes {
         self.materials_generation += 1;
         self.next_material
     }
+
+    pub(crate) fn free_mesh(&mut self, mesh: u32) -> bool {
+        let Some(entry) = self.meshes.remove(&mesh) else {
+            return false;
+        };
+        self.freed_meshes
+            .extend(entry.gpu.into_iter().map(|(handle, _)| handle));
+        true
+    }
+
+    pub(crate) fn free_material(&mut self, material: u32) -> bool {
+        let Some(entry) = self.materials.remove(&material) else {
+            return false;
+        };
+        if let RuntimeMaterialSource::File(path) = &entry.source {
+            self.material_files.remove(path);
+        }
+        self.freed_materials.extend(entry.gpu);
+        self.materials_generation += 1;
+        true
+    }
 }
 
 impl RuntimeMesh {
-    fn set(&mut self, data: RuntimeMeshData) {
+    pub(crate) fn set(&mut self, data: RuntimeMeshData) {
         self.generation += 1;
         self.bounds = data.bounds();
         self.pending = Some(data);
@@ -167,7 +188,7 @@ pub struct RuntimeMeshOf {
 impl Component for RuntimeMeshOf {}
 
 /// The world's runtime meshes, made on first use.
-fn meshes(world: &mut World) -> &mut RuntimeMeshes {
+pub(crate) fn meshes(world: &mut World) -> &mut RuntimeMeshes {
     if world.resource::<RuntimeMeshes>().is_none() {
         world.insert_resource(RuntimeMeshes::default());
     }
@@ -289,13 +310,7 @@ pub(crate) fn mesh_update(
 }
 
 pub(crate) fn mesh_destroy(_: &mut HostState, world: &mut World, mesh: u32) -> bool {
-    let all = meshes(world);
-    let Some(entry) = all.meshes.remove(&mesh) else {
-        return false;
-    };
-    all.freed_meshes
-        .extend(entry.gpu.into_iter().map(|(handle, _)| handle));
-    true
+    meshes(world).free_mesh(mesh)
 }
 
 pub(crate) fn material_create(
@@ -342,20 +357,17 @@ pub(crate) fn material_load(_: &mut HostState, world: &mut World, path: &str) ->
 }
 
 pub(crate) fn material_destroy(_: &mut HostState, world: &mut World, material: u32) -> bool {
-    let all = meshes(world);
-    let Some(entry) = all.materials.remove(&material) else {
-        return false;
-    };
-    if let RuntimeMaterialSource::File(path) = &entry.source {
-        all.material_files.remove(path);
-    }
-    all.freed_materials.extend(entry.gpu);
-    all.materials_generation += 1;
-    true
+    meshes(world).free_material(material)
 }
 
 /// Dresses `entity` in `mesh`, or takes the runtime mesh it wears off for mesh 0.
-fn wear(world: &mut World, entity: Entity, mesh: u32, materials: &[u32], flags: u32) -> bool {
+pub(crate) fn wear(
+    world: &mut World,
+    entity: Entity,
+    mesh: u32,
+    materials: &[u32],
+    flags: u32,
+) -> bool {
     if !world.is_alive(entity) {
         return false;
     }

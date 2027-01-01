@@ -24,7 +24,7 @@ use ackee_ecs::{Component, Entity, World};
 use ackee_physics::{Physics, RigidBody};
 use ackee_render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_script_api::*;
-use ackee_script_host::{EngineField as F, EngineTerm};
+use ackee_script_host::{EngineField as F, EngineTerm, TunnelData};
 use std::mem::offset_of;
 
 use crate::schedule::{Schedule, Stage, system};
@@ -449,7 +449,7 @@ macro_rules! term {
 }
 
 /// The query terms this module adds, with their schemas.
-pub fn engine_terms() -> [EngineTerm; 5] {
+pub fn engine_terms() -> [EngineTerm; 6] {
     const V3: u32 = ACKEE_PROPERTY_VEC3;
     const F32: u32 = ACKEE_PROPERTY_F32;
     const U32: u32 = ACKEE_PROPERTY_U32;
@@ -521,6 +521,17 @@ pub fn engine_terms() -> [EngineTerm; 5] {
                 F::new("near", F32, offset_of!(CameraData, near)),
                 F::new("far", F32, offset_of!(CameraData, far)),
                 F::new("active", U32, offset_of!(CameraData, active)),
+            ]
+        ),
+        // Made and kept by the script host's tunnels (ABI 1.60, ADR 0160).
+        term!(
+            "Tunnel",
+            TunnelData,
+            &[
+                F::new("radius", F32, offset_of!(TunnelData, radius)),
+                F::new("height", F32, offset_of!(TunnelData, height)),
+                F::new("length", F32, offset_of!(TunnelData, length)),
+                F::new("openings", U32, offset_of!(TunnelData, openings)),
             ]
         ),
     ]

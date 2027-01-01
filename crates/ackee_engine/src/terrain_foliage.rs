@@ -576,6 +576,7 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
     // The wind round the camera as a 3D texture, on the Full tier (Phase 53d).
     crate::wind_volume::feed_wind_volume(world);
     feed_precipitation(world);
+    crate::terrain_edits::feed_underground(world);
     let mut view_positions: Vec<Vec3> = views.to_vec();
     view_positions.extend(
         streaming_sources(world)

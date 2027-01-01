@@ -33,6 +33,8 @@ pub(crate) enum ModuleCommand {
     Insert(AckeeEntity, QueuedValue),
     Remove(AckeeEntity, ComponentId),
     Despawn(AckeeEntity),
+    /// An event with its data, on an entity or (the zeroed one) on the whole world.
+    Event(AckeeEntity, String, Vec<u8>),
 }
 
 /// One queue: what one system run, one piece of one, or one batch of callbacks queued.
@@ -119,6 +121,15 @@ impl ModuleCommands {
                         && world.is_alive(entity)
                     {
                         despawn(world, entity);
+                    }
+                }
+                ModuleCommand::Event(entity, name, data) => {
+                    if entity == AckeeEntity::default() {
+                        world.send_event(None, &name, &data);
+                    } else if let Some(entity) = resolve(entity, &spawned)
+                        && world.is_alive(entity)
+                    {
+                        world.send_event(Some(entity), &name, &data);
                     }
                 }
             }

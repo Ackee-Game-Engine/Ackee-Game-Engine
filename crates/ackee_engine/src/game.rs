@@ -815,6 +815,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                         (physics_events(physics, before), impacts)
                     });
                     crate::impact_sounds::play(world, &impacts);
+                    crate::engine_events::send_physics(world, &events);
                     if !events.is_empty()
                         && let Some(host) = world.resource_mut::<ScriptHost>()
                     {

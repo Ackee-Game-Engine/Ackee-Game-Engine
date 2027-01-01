@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 57
+#define ACKEE_API_VERSION_MINOR 58
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -549,6 +549,33 @@
 // terms (ABI 1.57, ADR 0157): `Velocity`, `PointLight`, `SpotLight`, `DirectionalLight` and
 // `Camera`, with [`AckeeApi::engine_component_count`] and the calls after it.
 #define ACKEE_ENGINE_DATA_MINOR 57
+
+// The first minor version where a system can run on a trigger instead of every time its stage
+// does (ABI 1.58, ADR 0158): [`AckeeSystemInfo::trigger`], with [`AckeeApi::event_send`] and the
+// calls after it.
+#define ACKEE_TRIGGERS_MINOR 58
+
+// [`AckeeSystemInfo::trigger`]: the system runs every time its stage does.
+#define ACKEE_TRIGGER_EVERY_RUN 0
+
+// [`AckeeSystemInfo::trigger`]: it runs when the event its subject names was raised since it
+// last ran.
+#define ACKEE_TRIGGER_ON_EVENT 1
+
+// [`AckeeSystemInfo::trigger`]: it runs when its subject, a component, changed on some entity (or
+// was added to one) since it last ran.
+#define ACKEE_TRIGGER_ON_CHANGED 2
+
+// [`AckeeSystemInfo::trigger`]: it runs when its subject was added to some entity since it last
+// ran.
+#define ACKEE_TRIGGER_ON_ADDED 3
+
+// [`AckeeSystemInfo::trigger`]: it runs when its subject was removed from some entity, or an
+// entity with it was despawned, since it last ran.
+#define ACKEE_TRIGGER_ON_REMOVED 4
+
+// The most bytes [`AckeeApi::event_send`] carries.
+#define ACKEE_EVENT_MAX_DATA 4096
 
 // [`AckeeComponentSchema::flags`]: systems may write it.
 #define ACKEE_COMPONENT_WRITABLE (1 << 0)
@@ -1725,6 +1752,9 @@
 // The size of [`AckeeApi`] as ABI 1.56 laid it out, which is where the 1.57 entries begin.
 #define ACKEE_API_1_56_SIZE 4840
 
+// The size of [`AckeeApi`] as ABI 1.57 laid it out, which is where the 1.58 entries begin.
+#define ACKEE_API_1_57_SIZE 4872
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -2684,6 +2714,18 @@ typedef struct {
     // Byte offset from the start of the value.
     uint32_t offset;
 } AckeeComponentField;
+
+// One thing that fired a triggered system ([`AckeeApi::system_event`], ABI 1.58).
+typedef struct {
+    // The entity it happened to, which may be gone by now (always, for a despawn); zeroed for
+    // an event of the whole world.
+    AckeeEntity entity;
+    // The data the event was sent with: `data_size` bytes, not aligned, valid until the system's
+    // `run` returns. Null for none.
+    const void *data;
+    uint32_t data_size;
+    uint32_t _reserved;
+} AckeeSystemEvent;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5804,6 +5846,26 @@ typedef struct {
                               AckeeComponentField *out,
                               char *field_name,
                               size_t capacity);
+    // Raises the event `event` with `data_size` bytes of `data` (plain data, copied; none for
+    // 0), on `entity` or, for the zeroed entity, on the whole world. Systems triggered by it run
+    // when their stage next does, and observers of it on the entity at the end of the stage.
+    //
+    // From a behaviour or a main-thread system the event is raised at once; any other system
+    // queues it with its commands (so it must declare `ACKEE_SYSTEM_COMMANDS`), and a parallel
+    // tick with its own. False for an empty name, a dead entity, more than
+    // [`ACKEE_EVENT_MAX_DATA`] bytes, or a system that may not queue.
+    bool (*event_send)(void *host,
+                       AckeeEntity entity,
+                       const char *event,
+                       size_t event_len,
+                       const uint8_t *data,
+                       uint32_t data_size);
+    // How many things fired the running system: the events raised, or the entities its subject
+    // was added to, changed on or removed from, since it last ran. 0 for a system without a
+    // trigger and outside a system.
+    uint32_t (*system_event_count)(void *host);
+    // The `index`th thing that fired the running system, oldest first; false past the end.
+    bool (*system_event)(void *host, uint32_t index, AckeeSystemEvent *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -6099,6 +6161,13 @@ typedef struct {
     // place in the order. An unknown name, another stage's system, a module's system and a
     // system another module already replaces are refused at load.
     AckeeStr replaces;
+    // What makes it run: an `ACKEE_TRIGGER_*` constant (ADR 0158). A module built before 1.58
+    // declares a shorter entry, which reads as `ACKEE_TRIGGER_EVERY_RUN`.
+    uint32_t trigger;
+    uint32_t _trigger_reserved;
+    // The trigger's subject: an event's name, or a component named as a query's term is (for
+    // added and removed, a behaviour's name too). Empty for `ACKEE_TRIGGER_EVERY_RUN`.
+    AckeeStr trigger_subject;
 } AckeeSystemInfo;
 
 // Module data added after 1.2. Append-only: the host reads only the fields that fit in
@@ -6257,6 +6326,32 @@ typedef struct {
     // 0 or 1: the first active camera draws the frame.
     uint32_t active;
 } AckeeCameraData;
+
+// The data of the engine's `physics.CollisionBegin`, `physics.CollisionEnd`,
+// `physics.TriggerEnter`, `physics.TriggerExit` and `physics.JointBroken` events (ABI 1.58),
+// raised on each of the two entities.
+typedef struct {
+    // The other entity; zeroed for a joint to the world.
+    AckeeEntity other;
+} AckeePhysicsEventData;
+
+// The data of the engine's `physics.ContactForce` event (ABI 1.58), raised on each of the two
+// entities.
+typedef struct {
+    AckeeEntity other;
+    // The sum of the contact forces' magnitudes, in newtons.
+    float magnitude;
+    // The force that pushes this entity.
+    AckeeVec3 force;
+} AckeeContactForceEventData;
+
+// The data of the engine's `net.` events (ABI 1.58), which are raised on the whole world.
+typedef struct {
+    // The client; for `net.ClientRejoined`, the id it has now.
+    uint32_t client;
+    // For `net.ClientRejoined`, the id it had before; 0 otherwise.
+    uint32_t previous;
+} AckeeNetEventData;
 
 #define ACKEE_OK 0
 

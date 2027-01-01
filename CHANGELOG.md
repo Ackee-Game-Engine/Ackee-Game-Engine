@@ -15,6 +15,13 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Triggers (ABI 1.58): a system can run when something happened instead of every time its
+  stage does: `on_event = "name"`, `on_added`, `on_changed` or `on_removed` with a component.
+  `event_send` raises an event with plain data, and an `Events` parameter reads what fired the
+  system. Collisions, sensors, contact forces, broken joints, clients coming and going, and
+  replicated fields marked to notify are events. `samples/triggers_rust` lights a lamp when a
+  ball lands ([Data and systems](docs/book/src/data-and-systems.md#triggers)).
+
 - Engine components as query data (ABI 1.57): systems query and write `Velocity`, `PointLight`,
   `SpotLight`, `DirectionalLight` and `Camera` beside their own data, and the engine carries
   the writes to the physics and the renderer. Each engine component a query can name

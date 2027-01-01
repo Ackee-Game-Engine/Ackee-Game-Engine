@@ -141,6 +141,66 @@ void regroup(ackee::Query<ackee::Write<ackee::CrowdAgentData>> agents) {
 }
 ACKEE_SYSTEM(regroup, ackee::fixed_update);
 
+// The trigger systems (ABI 1.58), as `data_rust`'s.
+struct Pulse {
+    std::uint32_t beats = 0;
+};
+ACKEE_DATA(Pulse, beats);
+
+struct Ping {
+    std::uint32_t amount = 0;
+};
+
+struct Heard {
+    std::uint32_t pings = 0;
+    std::uint32_t ping_runs = 0;
+    std::uint32_t amount = 0;
+    std::uint32_t unnamed = 0;
+    std::uint32_t echoes = 0;
+    std::uint32_t fresh = 0;
+    std::uint32_t beats = 0;
+    std::uint32_t beat_runs = 0;
+    std::uint32_t gone = 0;
+};
+ACKEE_RESOURCE(Heard, pings, ping_runs, amount, unnamed, echoes, fresh, beats, beat_runs, gone);
+
+void on_ping(ackee::Events events, ackee::ResMut<Heard> heard, ackee::Commands& commands) {
+    heard->ping_runs += 1;
+    for (const ackee::SystemEvent event : events) {
+        const std::uint32_t amount = event.data<Ping>().value_or(Ping{}).amount;
+        heard->pings += 1;
+        heard->amount += amount;
+        heard->unnamed += event.entity() == ackee::Entity{} ? 1u : 0u;
+        commands.send_event(event.entity(), "echo", Ping{amount * 2u});
+    }
+}
+ACKEE_SYSTEM(on_ping, ackee::update, ackee::on_event("ping"));
+
+void on_echo(ackee::Events events, ackee::ResMut<Heard> heard) {
+    for (const ackee::SystemEvent event : events) {
+        heard->echoes += event.data<Ping>().value_or(Ping{}).amount;
+    }
+}
+ACKEE_SYSTEM(on_echo, ackee::post_update, ackee::on_event("echo"));
+
+void on_fresh(ackee::Events events, ackee::ResMut<Heard> heard) {
+    heard->fresh += static_cast<std::uint32_t>(events.size());
+}
+ACKEE_SYSTEM(on_fresh, ackee::update, ackee::on_added<Pulse>());
+
+void on_beat(ackee::ResMut<Heard> heard, ackee::Query<ackee::Read<Pulse>, ackee::Changed<Pulse>> changed) {
+    heard->beat_runs += 1;
+    for (auto [pulse] : changed) {
+        heard->beats += pulse.beats;
+    }
+}
+ACKEE_SYSTEM(on_beat, ackee::update, ackee::on_changed<Pulse>());
+
+void on_gone(ackee::Events events, ackee::ResMut<Heard> heard) {
+    heard->gone += static_cast<std::uint32_t>(events.size());
+}
+ACKEE_SYSTEM(on_gone, ackee::update, ackee::on_removed<Pulse>());
+
 /// A behaviour reaching data by type, as `data_rust`'s `Medic` does.
 class Medic : public ackee::Component {
     ACKEE_COMPONENT(Medic)

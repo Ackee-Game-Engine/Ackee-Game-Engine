@@ -385,12 +385,23 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("engine_component_name", SCHEMAS),
     ("component_schema", SCHEMAS),
     ("component_field", SCHEMAS),
+    (
+        "event_send",
+        "its data is raw bytes, which no pin carries; `native.trigger_event` raises the same event \
+         without data",
+    ),
+    ("system_event_count", SYSTEM_EVENTS),
+    ("system_event", SYSTEM_EVENTS),
 ];
 
-/// Why the ABI 1.56 rule listing has no node.
+/// Why the ABI 1.58 calls a triggered system reads have no node.
+const SYSTEM_EVENTS: &str = "what fired a system is read inside that system's run; a graph hears \
+     of it through its event nodes";
+/// Why the ABI 1.57 schemas have no node.
 const SCHEMAS: &str = "engine component schemas are for SDKs, tools and languages that lay out \
                        query columns; a graph reaches an engine component's values by its \
                        property nodes";
+/// Why the ABI 1.56 rule listing has no node.
 const RULE_LISTING: &str = "listing the schedule's rules is for tools, debug screens and code \
      that walks them; a graph names the rules it switches, with `native.set_rule_enabled` and \
      `native.rule_state`";

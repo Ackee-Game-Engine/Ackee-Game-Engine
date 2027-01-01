@@ -94,6 +94,7 @@ members = [
     "samples/terraform_rust",
     "samples/rules_rust",
     "samples/engine_data_rust",
+    "samples/triggers_rust",
     "samples/fire_smoke_rust",
     "samples/panning_water_rust",
     "samples/starter_fps_rust",

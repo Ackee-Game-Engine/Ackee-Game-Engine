@@ -1248,3 +1248,6 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `engine_component_name` | engine component schemas are for SDKs, tools and languages that lay out query columns; a graph reaches an engine component's values by its property nodes |
 | `component_schema` | engine component schemas are for SDKs, tools and languages that lay out query columns; a graph reaches an engine component's values by its property nodes |
 | `component_field` | engine component schemas are for SDKs, tools and languages that lay out query columns; a graph reaches an engine component's values by its property nodes |
+| `event_send` | its data is raw bytes, which no pin carries; `native.trigger_event` raises the same event without data |
+| `system_event_count` | what fired a system is read inside that system's run; a graph hears of it through its event nodes |
+| `system_event` | what fired a system is read inside that system's run; a graph hears of it through its event nodes |

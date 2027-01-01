@@ -24,7 +24,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ackee_ecs::{
-    Access, DynamicChunk, DynamicCursor, DynamicQuery, DynamicResourceId, SystemWorld, Ticks, World,
+    Access, ComponentId, DynamicChunk, DynamicCursor, DynamicQuery, DynamicResourceId, EventKind,
+    SystemWorld, Ticks, World,
 };
 use ackee_script_api::*;
 
@@ -53,6 +54,8 @@ pub(crate) struct SystemDef {
     /// Resources by name, and whether written.
     pub(crate) resources: Vec<(String, bool)>,
     pub(crate) run: SystemRunFn,
+    /// What makes it run (ABI 1.58): an `ACKEE_TRIGGER_*` constant and its subject.
+    pub(crate) trigger: (u32, String),
 }
 
 /// # Safety
@@ -111,11 +114,13 @@ pub(crate) unsafe fn read_systems(
         // `replaces` (ABI 1.56) is read as a list of one string, or of none where it is null: a
         // module built before 1.56 declared a shorter entry, which `table` zero-fills.
         let replaces_count = u32::from(!info.replaces.data.is_null());
-        // SAFETY: caller contract; `&info.replaces` is one valid `AckeeStr` when counted.
-        let (after, replaces) = unsafe {
+        // SAFETY: caller contract; `&info.replaces` is one valid `AckeeStr` when counted, and a
+        // shorter entry (before 1.58) zero-fills the trigger's subject to an empty string.
+        let (after, replaces, subject) = unsafe {
             (
                 abi_strs(info.after, info.after_count),
                 abi_strs(&info.replaces, replaces_count),
+                abi_str(info.trigger_subject),
             )
         };
         let after = after.map_err(fail)?;
@@ -123,6 +128,15 @@ pub(crate) unsafe fn read_systems(
             .map_err(|e| fail(format!("what it replaces: {e}")))?
             .into_iter()
             .next();
+        // The trigger (ABI 1.58), which a shorter entry zero-fills to "every run".
+        let trigger = match info.trigger {
+            ACKEE_TRIGGER_EVERY_RUN => (ACKEE_TRIGGER_EVERY_RUN, String::new()),
+            kind @ ACKEE_TRIGGER_ON_EVENT..=ACKEE_TRIGGER_ON_REMOVED => {
+                let subject = subject.map_err(|e| fail(format!("its trigger has {e}")))?;
+                (kind, subject)
+            }
+            kind => return Err(fail(format!("unknown trigger {kind}"))),
+        };
         // SAFETY: caller contract.
         let query_infos =
             unsafe { table(info.queries, info.query_count, info.query_size as usize) }
@@ -179,6 +193,7 @@ pub(crate) unsafe fn read_systems(
             queries,
             resources,
             run,
+            trigger,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -219,6 +234,92 @@ pub(crate) struct ModuleSystem {
     /// Each query's terms as text, and the resources, for the editor.
     pub(crate) query_text: Vec<Vec<String>>,
     pub(crate) resource_text: Vec<String>,
+    /// What makes it run, for the editor: empty for every run.
+    pub(crate) trigger_text: String,
+}
+
+/// What makes a system run (ADR 0158).
+pub(crate) enum Trigger {
+    EveryRun,
+    /// The event by name.
+    Event(String),
+    /// The component left an entity.
+    Removed(ComponentId),
+    /// The component was added or changed: a query of only that filter.
+    Rows(Box<DynamicQuery>),
+}
+
+/// One thing that fired a system: what `system_event` gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Fired {
+    /// Zeroed for an event of the whole world.
+    pub(crate) entity: AckeeEntity,
+    pub(crate) data: Vec<u8>,
+}
+
+/// A trigger and how far its system has looked.
+pub(crate) struct TriggerState {
+    trigger: Trigger,
+    /// The event log's record it last saw.
+    seen: u64,
+    /// The change tick of its last run, from which its trigger and its queries' `Added` and
+    /// `Changed` count: the schedule's own is of the last time the system was asked.
+    ran: u64,
+}
+
+impl TriggerState {
+    /// A trigger that sees events from `cursor` on, and every component there is as new.
+    pub(crate) fn new(trigger: Trigger, cursor: u64) -> Self {
+        Self {
+            trigger,
+            seen: cursor,
+            ran: 0,
+        }
+    }
+
+    /// What fired since the last run, and the ticks to run with; `None` if nothing did.
+    ///
+    /// # Safety
+    /// Nothing may write the trigger's component meanwhile: it is in the system's access.
+    unsafe fn poll(&mut self, world: &World, ticks: Ticks) -> Option<(Vec<Fired>, Ticks)> {
+        let window = Ticks {
+            last_run: self.ran,
+            this_run: ticks.this_run,
+        };
+        let logged = |kind: &EventKind, seen: u64| -> Vec<Fired> {
+            world
+                .events_since(seen)
+                .filter(|r| r.kind == *kind)
+                .map(|r| Fired {
+                    entity: r.entity.map(crate::to_abi_entity).unwrap_or_default(),
+                    data: r.data.clone(),
+                })
+                .collect()
+        };
+        let fired = match &mut self.trigger {
+            Trigger::EveryRun => return Some((Vec::new(), ticks)),
+            Trigger::Event(name) => logged(&EventKind::Event(name.clone()), self.seen),
+            Trigger::Removed(component) => logged(&EventKind::Removed(*component), self.seen),
+            Trigger::Rows(query) => {
+                query.refresh_for(world);
+                // SAFETY: the query only filters, and nothing writes its component (caller).
+                unsafe { world.query_dynamic_unchecked(query, window) }
+                    .entities()
+                    .into_iter()
+                    .map(|e| Fired {
+                        entity: crate::to_abi_entity(e),
+                        data: Vec::new(),
+                    })
+                    .collect()
+            }
+        };
+        self.seen = world.event_cursor();
+        if fired.is_empty() {
+            return None;
+        }
+        self.ran = ticks.this_run;
+        Some((fired, window))
+    }
 }
 
 /// What a system's body holds: its code, its queries and what it ran like.
@@ -228,6 +329,7 @@ pub(crate) struct SystemRuntime {
     pub(crate) flags: u32,
     stage: u32,
     queries: Mutex<Vec<DynamicQuery>>,
+    trigger: Mutex<TriggerState>,
     resources: Vec<(DynamicResourceId, bool)>,
     /// Cleared before the module's code goes (a reload or an unload), so a schedule that still
     /// holds the body for the rest of a stage does not call into an unloaded library.
@@ -250,6 +352,8 @@ pub(crate) struct SystemRun<'w> {
     pub(crate) commands: bool,
     columns: Vec<*mut u8>,
     rows: u64,
+    /// What fired the system (ABI 1.58); empty for one that runs every time.
+    pub(crate) events: &'w [Fired],
     /// A client's re-simulation: only these entities' rows are handed out (one at a time).
     only: Option<*const std::collections::HashSet<ackee_ecs::Entity>>,
 }
@@ -438,19 +542,19 @@ impl Resources {
 impl SystemRuntime {
     pub(crate) fn new(
         label: String,
-        run: SystemRunFn,
-        flags: u32,
-        stage: u32,
+        def: &SystemDef,
         queries: Vec<DynamicQuery>,
+        trigger: TriggerState,
         resources: Vec<(DynamicResourceId, bool)>,
         abi_minor: u32,
     ) -> Self {
         Self {
             label,
-            run,
-            flags,
-            stage,
+            run: def.run,
+            flags: def.flags,
+            stage: def.stage,
             queries: Mutex::new(queries),
+            trigger: Mutex::new(trigger),
             resources,
             alive: AtomicBool::new(true),
             abi_minor,
@@ -517,6 +621,17 @@ impl SystemRuntime {
         };
         let host: *const ScriptHost = host;
         let ticks = view.ticks();
+        // SAFETY: the world is reached only through this system's declared queries and resources
+        // (and the time, which it declared too), its trigger's component, which its access names,
+        // and the event log, which nothing writes beside a running layer.
+        let (world, polled): (&World, _) = unsafe {
+            let world = view.world_unchecked();
+            let mut trigger = self.trigger.lock().unwrap_or_else(|p| p.into_inner());
+            (world, trigger.poll(world, ticks))
+        };
+        let Some((fired, ticks)) = polled else {
+            return;
+        };
         let resources = Resources(
             self.resources
                 .iter()
@@ -526,9 +641,6 @@ impl SystemRuntime {
                 })
                 .collect(),
         );
-        // SAFETY: the world is reached only through this system's declared queries and
-        // resources (and the time, which it declared too), below.
-        let world: &World = unsafe { view.world_unchecked() };
         let delta = self.delta(world);
         let mut queries = self.queries.lock().unwrap_or_else(|p| p.into_inner());
         for query in queries.iter_mut() {
@@ -567,6 +679,7 @@ impl SystemRuntime {
                 commands: self.flags & ACKEE_SYSTEM_COMMANDS != 0,
                 columns: Vec::new(),
                 rows: 0,
+                events: &fired,
                 only: None,
             };
             self.call(
@@ -625,6 +738,16 @@ impl SystemRuntime {
             last_run: world.last_change_tick(),
             this_run: world.change_tick(),
         };
+        // SAFETY: the system runs alone, so nothing writes the trigger's component.
+        let polled = unsafe {
+            self.trigger
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .poll(world, ticks)
+        };
+        let Some((fired, ticks)) = polled else {
+            return;
+        };
         let delta = self.delta(world);
         let resources: Vec<Option<NonNull<u8>>> = self
             .resources
@@ -656,6 +779,7 @@ impl SystemRuntime {
             commands: self.flags & ACKEE_SYSTEM_COMMANDS != 0,
             columns: Vec::new(),
             rows: 0,
+            events: &fired,
             only: only.map(std::ptr::from_ref),
         };
         self.call(&mut state, &mut run, 0, 1, delta);

@@ -392,7 +392,8 @@ registry, on both entities involved, under the component name `physics`:
 
 Engine code subscribes with `ScriptHost::subscribe("CollisionBegin", |event| ...)`, and reads
 `Physics::events()`, `force_events()` and `broken_joints()` for the frame. Visual scripting
-(Phase 10) builds its collision and trigger nodes on these events.
+(Phase 10) builds its collision and trigger nodes on these events, and a module's system runs on
+one with [`on_event = "physics.CollisionBegin"`](data-and-systems.md#triggers).
 
 ## Seeing the physics
 

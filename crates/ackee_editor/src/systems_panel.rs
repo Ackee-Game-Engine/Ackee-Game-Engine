@@ -243,6 +243,13 @@ fn card(ui: &mut egui::Ui, row: &ModuleSystemRow) {
                     }
                 });
             });
+            if !s.trigger.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!("runs on: {}", s.trigger))
+                        .small()
+                        .color(theme::TEXT_SECONDARY),
+                );
+            }
             for (i, query) in s.queries.iter().enumerate() {
                 ui.label(
                     egui::RichText::new(format!("query {i}: {}", query.join(", ")))

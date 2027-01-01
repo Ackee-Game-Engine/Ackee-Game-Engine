@@ -821,6 +821,16 @@ impl Commands {
         crate::context::api_table().filter(|api| api.abi_minor >= ACKEE_DATA_SYSTEMS_MINOR)
     }
 
+    /// Runs `f` with the engine's API as a callback has it, over this queue's host.
+    pub(crate) fn with_context<R>(&self, f: impl FnOnce(&mut Context<'_>) -> R) -> Option<R> {
+        let raw = AckeeContext {
+            api: self.api()?,
+            host: self.host,
+            entity: AckeeEntity::default(),
+        };
+        Some(f(&mut Context { raw: &raw }))
+    }
+
     /// Queues spawning an entity with `bundle`'s components. The returned entity is a
     /// placeholder until the queue is applied: this queue's later commands, and entity fields
     /// of the values it queues, may name it.
@@ -980,6 +990,8 @@ pub struct SystemDecl {
     pub after: Vec<&'static str>,
     /// The engine system it runs in place of (ABI 1.56).
     pub replaces: Option<&'static str>,
+    /// What makes it run (ABI 1.58): an `ACKEE_TRIGGER_*` constant and its subject.
+    pub trigger: (u32, &'static str),
     pub queries: Vec<Vec<TermDecl>>,
     pub resources: Vec<(&'static str, bool)>,
     pub run: Option<unsafe extern "C" fn(*const AckeeSystemContext) -> AckeeStatus>,
@@ -994,6 +1006,7 @@ impl SystemDecl {
             before: Vec::new(),
             after: Vec::new(),
             replaces: None,
+            trigger: (ACKEE_TRIGGER_EVERY_RUN, ""),
             queries: Vec::new(),
             resources: Vec::new(),
             run: None,
@@ -1012,6 +1025,11 @@ impl SystemDecl {
 
     pub fn replaces(mut self, label: &'static str) -> Self {
         self.replaces = Some(label);
+        self
+    }
+
+    pub fn trigger(mut self, kind: u32, subject: &'static str) -> Self {
+        self.trigger = (kind, subject);
         self
     }
 
@@ -1265,6 +1283,9 @@ impl DataTables {
                     },
                     str_of,
                 ),
+                trigger: system.trigger.0,
+                _trigger_reserved: 0,
+                trigger_subject: str_of(system.trigger.1),
             });
             out.strings.push(before);
             out.strings.push(after);

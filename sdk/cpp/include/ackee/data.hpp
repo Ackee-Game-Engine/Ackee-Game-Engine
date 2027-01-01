@@ -28,6 +28,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -622,7 +623,23 @@ public:
         return api != nullptr && api->command_despawn(host_, entity.raw());
     }
 
+    /// Queues raising the event `event` with `data` (plain data, copied) on `entity`, which may be
+    /// one this queue spawned, or on the whole world for the null entity (ABI 1.58).
+    template <class T>
+    bool send_event(Entity entity, std::string_view event, const T& data) {
+        static_assert(std::is_trivially_copyable_v<T>, "an event carries plain data");
+        return send(entity, event, reinterpret_cast<const std::uint8_t*>(&data), sizeof(T));
+    }
+    bool send_event(Entity entity, std::string_view event) { return send(entity, event, nullptr, 0); }
+
 private:
+    bool send(Entity entity, std::string_view event, const std::uint8_t* data, std::size_t size) {
+        const AckeeApi* api = this->api();
+        return api != nullptr && api->abi_minor >= ACKEE_TRIGGERS_MINOR &&
+               api->event_send(host_, entity.raw(), event.data(), event.size(), data,
+                               static_cast<std::uint32_t>(size));
+    }
+
     [[nodiscard]] static const AckeeApi* api() noexcept {
         const AckeeApi* api = detail::api_storage();
         return api != nullptr && api->abi_minor >= ACKEE_DATA_SYSTEMS_MINOR ? api : nullptr;
@@ -676,6 +693,96 @@ private:
     AckeeSystemContext raw_;
 };
 
+// ----- Events ---------------------------------------------------------------------------------
+
+/// What a `physics.` event carries (ABI 1.58): the other entity of the two it was raised on; null
+/// for a broken joint to the world.
+struct PhysicsEvent {
+    Entity other;
+};
+/// What `physics.ContactForce` carries: the sum of the contact forces' magnitudes in newtons, and
+/// the force that pushes this entity.
+struct ContactForceEvent {
+    Entity other;
+    float magnitude = 0.0F;
+    Vec3 force;
+};
+/// What a `net.` event carries: the client, and for `net.ClientRejoined` the id it had before.
+struct NetEvent {
+    std::uint32_t client = 0;
+    std::uint32_t previous = 0;
+};
+static_assert(sizeof(PhysicsEvent) == sizeof(AckeePhysicsEventData));
+static_assert(sizeof(ContactForceEvent) == sizeof(AckeeContactForceEventData));
+static_assert(sizeof(NetEvent) == sizeof(AckeeNetEventData));
+
+/// One thing that fired a system.
+class SystemEvent {
+public:
+    explicit SystemEvent(const AckeeSystemEvent& raw) noexcept : raw_(raw) {}
+    /// The entity it happened to, which may be gone by now; null for an event of the whole world.
+    [[nodiscard]] Entity entity() const noexcept { return Entity{raw_.entity}; }
+    /// What it was sent with, as the type the sender used; empty if it carries nothing, or a value
+    /// of another size.
+    template <class T>
+    [[nodiscard]] std::optional<T> data() const {
+        static_assert(std::is_trivially_copyable_v<T>, "an event carries plain data");
+        if (raw_.data == nullptr || raw_.data_size != sizeof(T)) {
+            return std::nullopt;
+        }
+        T value{};
+        std::memcpy(&value, raw_.data, sizeof(T));
+        return value;
+    }
+
+private:
+    AckeeSystemEvent raw_;
+};
+
+/// What fired the running system, oldest first: a parameter of a system with a trigger
+/// (`ackee::on_event`, `on_added`, `on_changed`, `on_removed`).
+class Events {
+public:
+    explicit Events(void* host) : host_(host) {
+        const AckeeApi* api = detail::api_storage();
+        if (api != nullptr && api->abi_minor >= ACKEE_TRIGGERS_MINOR) {
+            count_ = api->system_event_count(host);
+        }
+    }
+
+    class iterator {
+    public:
+        using value_type = SystemEvent;
+        using difference_type = std::ptrdiff_t;
+        iterator() = default;
+        iterator(void* host, std::uint32_t index) noexcept : host_(host), index_(index) {}
+        SystemEvent operator*() const {
+            AckeeSystemEvent raw{};
+            detail::api_storage()->system_event(host_, index_, &raw);
+            return SystemEvent{raw};
+        }
+        iterator& operator++() {
+            ++index_;
+            return *this;
+        }
+        void operator++(int) { ++index_; }
+        bool operator==(const iterator& other) const noexcept { return index_ == other.index_; }
+
+    private:
+        void* host_ = nullptr;
+        std::uint32_t index_ = 0;
+    };
+
+    [[nodiscard]] iterator begin() const noexcept { return {host_, 0}; }
+    [[nodiscard]] iterator end() const noexcept { return {host_, count_}; }
+    [[nodiscard]] std::size_t size() const noexcept { return count_; }
+    [[nodiscard]] bool empty() const noexcept { return count_ == 0; }
+
+private:
+    void* host_;
+    std::uint32_t count_ = 0;
+};
+
 // ----- Declarations ---------------------------------------------------------------------------
 
 /// `ACKEE_SYSTEM` options.
@@ -711,6 +818,38 @@ struct SystemReplaces {
 };
 [[nodiscard]] constexpr SystemReplaces replaces(const char* label) noexcept { return {label}; }
 
+/// What makes a system run, in place of every time its stage does (ABI 1.58).
+struct SystemTrigger {
+    std::uint32_t kind;
+    std::string_view subject;
+};
+/// It runs when the event `name` was raised since it last ran.
+[[nodiscard]] constexpr SystemTrigger on_event(std::string_view name) noexcept {
+    return {ACKEE_TRIGGER_ON_EVENT, name};
+}
+/// It runs when the component was added to some entity since it last ran.
+template <Term T>
+[[nodiscard]] constexpr SystemTrigger on_added() noexcept {
+    return {ACKEE_TRIGGER_ON_ADDED, TermTraits<T>::name};
+}
+/// It runs when the component changed on, or was added to, some entity since it last ran.
+template <Term T>
+[[nodiscard]] constexpr SystemTrigger on_changed() noexcept {
+    return {ACKEE_TRIGGER_ON_CHANGED, TermTraits<T>::name};
+}
+/// It runs when the component left some entity, or one with it was despawned, since it last ran.
+template <Term T>
+[[nodiscard]] constexpr SystemTrigger on_removed() noexcept {
+    return {ACKEE_TRIGGER_ON_REMOVED, TermTraits<T>::name};
+}
+/// `on_added` and `on_removed` for a component by name, which may be a behaviour's.
+[[nodiscard]] constexpr SystemTrigger on_added(std::string_view component) noexcept {
+    return {ACKEE_TRIGGER_ON_ADDED, component};
+}
+[[nodiscard]] constexpr SystemTrigger on_removed(std::string_view component) noexcept {
+    return {ACKEE_TRIGGER_ON_REMOVED, component};
+}
+
 namespace detail {
 
 /// The name a type is addressed by: its last `::` segment.
@@ -725,10 +864,12 @@ struct SystemOptions {
     std::vector<std::string> before;
     std::vector<std::string> after;
     std::string replaces;
+    SystemTrigger trigger{ACKEE_TRIGGER_EVERY_RUN, {}};
 };
 
 inline void apply_system_option(SystemOptions& o, SystemStage s) { o.stage = s.stage; }
 inline void apply_system_option(SystemOptions& o, SystemReplaces r) { o.replaces = r.label; }
+inline void apply_system_option(SystemOptions& o, SystemTrigger t) { o.trigger = t; }
 inline void apply_system_option(SystemOptions& o, SystemFlag f) { o.flags |= f.flag; }
 inline void apply_system_option(SystemOptions& o, SystemOrder order) {
     (order.before ? o.before : o.after).emplace_back(order.label);
@@ -782,6 +923,12 @@ struct system_param<Commands&> {
     static constexpr int kind = 3;
 };
 
+template <>
+struct system_param<Events> {
+    static constexpr bool known = true;
+    static constexpr int kind = 4;
+};
+
 template <std::size_t I, class... Args>
 constexpr std::uint32_t count_kind_before(int kind) {
     constexpr int kinds[] = {-1, system_param<Args>::kind...};
@@ -827,7 +974,7 @@ template <class... Args, void (*F)(Args...)>
 struct SystemRegistrar<F> {
     static_assert((system_param<Args>::known && ...),
                   "a system's parameters are ackee::SystemCtx&, ackee::Query<...>, ackee::Res<R>, "
-                  "ackee::ResMut<R> and ackee::Commands&");
+                  "ackee::ResMut<R>, ackee::Commands& and, for a system with a trigger, ackee::Events");
     static_assert(collect_queries<std::tuple<>, Args...>::ok,
                   "a system's queries may not write a component that another of its terms reaches");
 
@@ -839,6 +986,8 @@ struct SystemRegistrar<F> {
         entry.before = std::move(options.before);
         entry.after = std::move(options.after);
         entry.replaces = std::move(options.replaces);
+        entry.trigger = options.trigger.kind;
+        entry.trigger_subject = std::string(options.trigger.subject);
         (declare<Args>(entry), ...);
         entry.run = &run;
         system_registry().push_back(std::move(entry));
@@ -871,6 +1020,8 @@ private:
             return typename P::query{ctx.host(), count_kind_before<I, Args...>(1)};
         } else if constexpr (P::kind == 2) {
             return std::remove_cvref_t<A>{ctx.host(), count_kind_before<I, Args...>(2)};
+        } else if constexpr (P::kind == 4) {
+            return Events{ctx.host()};
         } else {
             return (commands);
         }

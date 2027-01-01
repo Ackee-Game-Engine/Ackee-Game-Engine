@@ -7018,6 +7018,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "triggers_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
 name = "triple_buffer"
 version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

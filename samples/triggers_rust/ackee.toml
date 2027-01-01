@@ -1,0 +1,9 @@
+[project]
+name = "triggers_rust"
+language = "rust"
+
+[game]
+scene = "../triggers_assets/level.ron"
+
+[window]
+title = "Ackee Triggers (Rust)"

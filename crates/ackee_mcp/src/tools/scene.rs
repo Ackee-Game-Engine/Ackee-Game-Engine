@@ -2015,6 +2015,7 @@ fn schedule_json(editor: &mut Editor) -> Value {
                 "predicted": s.predicted,
                 "queries": s.queries,
                 "resources": s.resources,
+                "trigger": s.trigger,
                 "after": s.after,
                 "before": s.before,
             })

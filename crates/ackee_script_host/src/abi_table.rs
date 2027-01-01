@@ -1060,4 +1060,9 @@ ackee_abi_core::abi_table! {
         host => crate::api_components::component_schema;
     component_field(name: Str, index: u32, out: OptOut<AckeeComponentField>, field_name: TextOut) -> usize = 0;
         host => crate::api_components::component_field;
+    event_send(entity: AckeeEntity, event: Str, data: StrictSlice<u8, u32>) -> bool = false;
+        parallel => crate::api_events::event_send;
+    system_event_count() -> u32 = 0; parallel => crate::api_events::system_event_count;
+    system_event(index: u32, out: OptOut<AckeeSystemEvent>) -> bool = false;
+        parallel => crate::api_events::system_event;
 }

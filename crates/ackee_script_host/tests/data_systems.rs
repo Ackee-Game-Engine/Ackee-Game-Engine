@@ -197,12 +197,12 @@ fn check_declarations(lang: &Lang) {
     assert_eq!(
         host.data_type_names(),
         [
-            "Charge", "Health", "Lifetime", "Spawner", "Target", "Velocity"
+            "Charge", "Health", "Lifetime", "Pulse", "Spawner", "Target", "Velocity"
         ]
         .map(q),
         "{lang:?}"
     );
-    assert_eq!(host.resource_names(), [q("Tally"), q("Totals")]);
+    assert_eq!(host.resource_names(), [q("Heard"), q("Tally"), q("Totals")]);
     assert!(host.resource_persistent(&q("Totals")) && !host.resource_persistent(&q("Tally")));
     // Data components are component types like any other: scenes and the inspector name them.
     let names = host.type_names();
@@ -223,6 +223,11 @@ fn check_declarations(lang: &Lang) {
             "decay",
             "expire",
             "integrate",
+            "on_beat",
+            "on_echo",
+            "on_fresh",
+            "on_gone",
+            "on_ping",
             "regroup",
             "spawn_children"
         ]
@@ -261,8 +266,15 @@ fn check_declarations(lang: &Lang) {
     );
     assert_eq!(
         world.resource::<ExternalSystems>().unwrap().systems().len(),
-        9
+        14
     );
+    // The triggers (ABI 1.58), and none for a system that runs every time.
+    let trigger = |name: &str| find(name).trigger.clone();
+    assert_eq!(trigger("on_ping"), "event ping");
+    assert_eq!(trigger("on_fresh"), "added Pulse");
+    assert_eq!(trigger("on_beat"), "changed Pulse");
+    assert_eq!(trigger("on_gone"), "removed Pulse");
+    assert_eq!(trigger("decay"), "");
     // The replicated flag on `Health.max` came through (a property option in Rust, an
     // `ACKEE_DATA_FIELD` in C++).
     let max = host
@@ -594,7 +606,7 @@ fn a_reload_migrates_data_by_field_and_drops_what_went() {
     assert!(!labels.iter().any(|l| l == "data_rust.expire"));
     assert_eq!(
         world.resource::<ExternalSystems>().unwrap().systems().len(),
-        8
+        13
     );
     host.unload_all(&mut world);
     assert!(
@@ -834,7 +846,7 @@ fn a_reset_keeps_persistent_resources() {
                 .unwrap();
             host.set_resource_property(world, &totals, "best", PropertyValue::U32(7))
                 .unwrap();
-            assert_eq!(host.reset_resources(world, false), 1, "{}", lang.name);
+            assert_eq!(host.reset_resources(world, false), 2, "{}", lang.name);
             let field = |world: &World, name: &str, field: &str| {
                 host.resource_properties(world, name)
                     .into_iter()
@@ -848,9 +860,103 @@ fn a_reset_keeps_persistent_resources() {
                 PropertyValue::U32(7),
                 "persistent"
             );
-            assert_eq!(host.reset_resources(world, true), 2);
+            assert_eq!(host.reset_resources(world, true), 3);
             assert_eq!(field(world, &totals, "best"), PropertyValue::U32(0));
         });
+    });
+}
+
+/// ABI 1.58: a system with a trigger runs only when it fired, sees each event and change once,
+/// reads what the event carries, and raises events of its own through its commands.
+#[test]
+fn triggered_systems_run_when_something_happened() {
+    both(|lang| {
+        let mut world = world_with_module(lang);
+        let mut runner = Runner::default();
+        let pulse = lang.q("Pulse");
+        let heard = |world: &World| -> Vec<(String, u32)> {
+            host(world)
+                .resource_properties(world, &lang.q("Heard"))
+                .into_iter()
+                .filter_map(|(name, value)| match value {
+                    PropertyValue::U32(n) if n > 0 => Some((name, n)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let named = |pairs: &[(&str, u32)]| -> Vec<(String, u32)> {
+            pairs.iter().map(|&(n, v)| (n.to_owned(), v)).collect()
+        };
+        let frame = |world: &mut World, runner: &mut Runner| update(world, runner, 1.0 / 60.0);
+
+        // Nothing happened: nothing runs.
+        frame(&mut world, &mut runner);
+        assert_eq!(heard(&world), [], "{}", lang.name);
+
+        // Two pings in one frame are one run, in order; the echoes reach the next stage.
+        let e = world.spawn();
+        world.send_event(Some(e), "ping", &5u32.to_ne_bytes());
+        world.send_event(None, "ping", &7u32.to_ne_bytes());
+        frame(&mut world, &mut runner);
+        let after_pings = named(&[
+            ("pings", 2),
+            ("ping_runs", 1),
+            ("amount", 12),
+            ("unnamed", 1),
+            ("echoes", 24),
+        ]);
+        assert_eq!(heard(&world), after_pings, "{}", lang.name);
+        // Each is seen once, and data of another size is not taken for a `Ping`.
+        frame(&mut world, &mut runner);
+        assert_eq!(heard(&world), after_pings, "{}", lang.name);
+        world.send_event(Some(e), "ping", &[1, 2]);
+        frame(&mut world, &mut runner);
+        let counts = [
+            ("pings", 3),
+            ("ping_runs", 2),
+            ("amount", 12),
+            ("unnamed", 1),
+            ("echoes", 24),
+        ];
+        assert_eq!(heard(&world), named(&counts), "{}", lang.name);
+
+        // Added is a change too; a write is a change only.
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.add_script(world, e, &pulse).unwrap();
+            host.set_property(world, e, &pulse, "beats", PropertyValue::U32(3))
+                .unwrap();
+        });
+        frame(&mut world, &mut runner);
+        frame(&mut world, &mut runner);
+        let with = |more: &[(&str, u32)]| named(&[&counts[..], more].concat());
+        assert_eq!(
+            heard(&world),
+            with(&[("fresh", 1), ("beats", 3), ("beat_runs", 1)]),
+            "{}",
+            lang.name
+        );
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.set_property(world, e, &pulse, "beats", PropertyValue::U32(4))
+                .unwrap();
+        });
+        frame(&mut world, &mut runner);
+        assert_eq!(
+            heard(&world),
+            with(&[("fresh", 1), ("beats", 7), ("beat_runs", 2)]),
+            "{}",
+            lang.name
+        );
+
+        // A despawn takes its components with it.
+        world.despawn(e);
+        frame(&mut world, &mut runner);
+        frame(&mut world, &mut runner);
+        assert_eq!(
+            heard(&world),
+            with(&[("fresh", 1), ("beats", 7), ("beat_runs", 2), ("gone", 1)]),
+            "{}",
+            lang.name
+        );
     });
 }
 

@@ -117,6 +117,31 @@ fn step(games: &mut [&mut Simulation], frames: usize) {
     }
 }
 
+/// Steps both games, and what the server's (or the client's) event log recorded meanwhile.
+fn watch_steps(
+    server: &mut Simulation,
+    client: &mut Simulation,
+    frames: usize,
+    watch_client: bool,
+) -> Vec<(Option<Entity>, Vec<u8>)> {
+    let mut seen = Vec::new();
+    for _ in 0..frames {
+        let cursor = |game: &Simulation| game.world().event_cursor();
+        let before = (cursor(server), cursor(client));
+        step(&mut [&mut *server, &mut *client], 1);
+        let (game, from) = match watch_client {
+            true => (&*client, before.1),
+            false => (&*server, before.0),
+        };
+        seen.extend(
+            game.world()
+                .events_since(from)
+                .map(|r| (r.entity, r.data.clone())),
+        );
+    }
+    seen
+}
+
 #[test]
 fn gameplay_code_plays_online_through_the_abi() {
     let dir = assets("abi");
@@ -132,6 +157,8 @@ fn gameplay_code_plays_online_through_the_abi() {
         "standalone before any session"
     );
 
+    // What a system triggered by these would be given (ABI 1.58).
+    server.world_mut().log_events("net.ClientConnected");
     start_server(
         server.world_mut(),
         hub.server().unwrap(),
@@ -139,7 +166,8 @@ fn gameplay_code_plays_online_through_the_abi() {
     )
     .unwrap();
     start_client(client.world_mut(), hub.client()).unwrap();
-    step(&mut [&mut server, &mut client], 30);
+    let joined = watch_steps(&mut server, &mut client, 30, false);
+    assert_eq!(joined, [(None, [1u32, 0].map(u32::to_ne_bytes).concat())]);
     assert!(
         client
             .world()
@@ -236,7 +264,11 @@ fn gameplay_code_plays_online_through_the_abi() {
             )
         })
         .unwrap();
-    step(&mut [&mut server, &mut client], 10);
+    client
+        .world_mut()
+        .log_events(&format!("replicated.{NETTER}.health"));
+    let changed = watch_steps(&mut server, &mut client, 10, true);
+    assert_eq!(changed, [(Some(client_player), Vec::new())]);
     assert_eq!(
         get(&client, client_player, "health"),
         PropertyValue::I32(80)
@@ -289,8 +321,10 @@ fn gameplay_code_plays_online_through_the_abi() {
     );
 
     // The client leaves; the server's gameplay hears it.
+    server.world_mut().log_events("net.ClientDisconnected");
     stop(client.world_mut());
-    step(&mut [&mut server, &mut client], 30);
+    let left = watch_steps(&mut server, &mut client, 30, false);
+    assert_eq!(left, [(None, [1u32, 0].map(u32::to_ne_bytes).concat())]);
     assert_eq!(int(&server, server_player, "disconnected"), 1);
     assert_eq!(
         get(&server, server_player, "last_client"),

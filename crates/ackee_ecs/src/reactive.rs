@@ -183,6 +183,11 @@ impl World {
     /// Fires a named event on an entity, for the observers of [`Trigger::Event`] at the next
     /// flush.
     pub fn trigger_event(&mut self, entity: Entity, event: &str) {
+        self.send_event(Some(entity), event, &[]);
+    }
+
+    /// [`World::trigger_event`] without the log: for [`World::send_event`], which logs its data.
+    pub(crate) fn trigger_observers(&mut self, entity: Entity, event: &str) {
         let trigger = Trigger::Event(event.to_owned());
         if self.reactivity.watches(&trigger) {
             self.reactivity.pending.push((trigger, entity));
@@ -295,6 +300,13 @@ impl World {
         if self.reactivity.notified.contains(&entity) {
             return;
         }
+        if self.event_log.watches_removal(component) && self.has_by_id(entity, component) {
+            self.event_log.push(
+                crate::events::EventKind::Removed(component),
+                Some(entity),
+                &[],
+            );
+        }
         for run in self.reactivity.observers_of(&Trigger::Removed(component)) {
             if self.has_by_id(entity, component) {
                 run(self, entity);
@@ -311,7 +323,7 @@ impl World {
     }
 
     fn run_removed_all(&mut self, entity: Entity) {
-        if self.reactivity.observers.is_empty() {
+        if self.reactivity.observers.is_empty() && !self.event_log.watches_any_removal() {
             return;
         }
         for component in self.components_of(entity) {
@@ -322,6 +334,8 @@ impl World {
     /// Whether anything reacts to structural changes at all, so the hot paths can skip the
     /// bookkeeping.
     pub(crate) fn reactive(&self) -> bool {
-        !self.reactivity.requires.is_empty() || !self.reactivity.observers.is_empty()
+        !self.reactivity.requires.is_empty()
+            || !self.reactivity.observers.is_empty()
+            || self.event_log.watches_any_removal()
     }
 }

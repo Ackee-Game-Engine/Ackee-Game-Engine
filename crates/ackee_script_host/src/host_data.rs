@@ -14,7 +14,7 @@ use ackee_script_api::*;
 use crate::ScriptHost;
 use crate::data::{DataDef, DataType, ResourceType, Value};
 use crate::error::ScriptError;
-use crate::systems::{ModuleSystem, SystemDef, SystemRuntime, access_name};
+use crate::systems::{ModuleSystem, SystemDef, SystemRuntime, Trigger, TriggerState, access_name};
 
 /// An engine component a module may name as a query term or reach through a data handle, with
 /// a C layout its SDKs mirror. The host knows `Transform`, `GlobalTransform` and `Parent`
@@ -140,6 +140,9 @@ pub struct SystemSummary {
     pub queries: Vec<Vec<String>>,
     /// Resources, as `read name` or `write name`.
     pub resources: Vec<String>,
+    /// What makes it run (ABI 1.58), as `event name`, `changed component`, `added component` or
+    /// `removed component`; empty for a system that runs every time its stage does.
+    pub trigger: String,
     pub before: Vec<String>,
     pub after: Vec<String>,
     /// The last run's time, in milliseconds.
@@ -566,6 +569,7 @@ impl ScriptHost {
                 predicted: s.flags & ACKEE_SYSTEM_PREDICTED != 0,
                 queries: s.query_text.clone(),
                 resources: s.resource_text.clone(),
+                trigger: s.trigger_text.clone(),
                 before: s.before.clone(),
                 after: s.after.clone(),
                 last_ms: s
@@ -730,6 +734,86 @@ impl ScriptHost {
         Ok(())
     }
 
+    /// The component a module's query term or trigger names, and whether systems may write it; or
+    /// why there is none, to follow "names `X`, ".
+    fn resolve_term(
+        &self,
+        world: &mut World,
+        module_name: &str,
+        name: &str,
+    ) -> Result<(ComponentId, bool), &'static str> {
+        // A module's own data component wins over an engine component of the same name
+        // (ABI 1.57 added engine terms a module may already use as names); `engine.` always
+        // names the engine's.
+        let own = !name.contains('.')
+            && self
+                .resolve_data(&format!("{module_name}.{name}"), None)
+                .is_some();
+        let engine_term = (!own).then(|| self.engine_term(name)).flatten();
+        if let Some((_, term)) = engine_term {
+            return Ok(((term.register)(world), term.writable));
+        }
+        if !ackee_scene::TRANSFORM_HAS_C_LAYOUT && TRANSFORM_TERMS.contains(&name) {
+            return Err(
+                "which this build of the engine keeps in another layout than the one modules \
+                 read (a deterministic or wasm32 build), so a system cannot be given it",
+            );
+        }
+        self.resolve_data(name, Some(module_name))
+            .map(|index| (self.data_types[index].component_id, true))
+            .ok_or("which is no data component")
+    }
+
+    /// What makes a system run (ABI 1.58), its text for the editor, and the query's access it
+    /// needs. Events and removals are logged from here on.
+    fn resolve_trigger(
+        &self,
+        world: &mut World,
+        module_name: &str,
+        (kind, subject): &(u32, String),
+    ) -> Result<(Trigger, String), String> {
+        let rows = |id, access| {
+            DynamicQuery::new(vec![DynamicTerm::new(id, access)])
+                .map(|query| Trigger::Rows(Box::new(query)))
+                .map_err(|e| e.to_string())
+        };
+        // A behaviour comes and goes as data does, but its fields' writes are not tracked.
+        let component = |world: &mut World| -> Result<ComponentId, String> {
+            self.resolve_term(world, module_name, subject)
+                .map(|(id, _)| id)
+                .or_else(|why| {
+                    let own = self.component_id(&format!("{module_name}.{subject}"));
+                    own.or_else(|| {
+                        let name = self.resolve_type(subject).ok()?;
+                        self.component_id(&name)
+                    })
+                    .ok_or_else(|| format!("its trigger names `{subject}`, {why}"))
+                })
+        };
+        Ok(match *kind {
+            ACKEE_TRIGGER_ON_EVENT => {
+                world.log_events(subject);
+                (Trigger::Event(subject.clone()), format!("event {subject}"))
+            }
+            ACKEE_TRIGGER_ON_CHANGED => {
+                let (id, _) = self
+                    .resolve_term(world, module_name, subject)
+                    .map_err(|why| format!("its trigger names `{subject}`, {why}"))?;
+                (rows(id, TermAccess::Changed)?, format!("changed {subject}"))
+            }
+            ACKEE_TRIGGER_ON_ADDED => {
+                let id = component(world)?;
+                (rows(id, TermAccess::Added)?, format!("added {subject}"))
+            }
+            ACKEE_TRIGGER_ON_REMOVED => {
+                let id = component(world)?;
+                world.log_removals(id);
+                (Trigger::Removed(id), format!("removed {subject}"))
+            }
+            _ => (Trigger::EveryRun, String::new()),
+        })
+    }
+
     fn resolve_system(
         &self,
         world: &mut World,
@@ -751,6 +835,13 @@ impl ScriptHost {
         if def.flags & ACKEE_SYSTEM_PREDICTED != 0 && def.stage != ACKEE_STAGE_FIXED_UPDATE {
             return Err(fail("only a fixed-update system can be predicted".into()));
         }
+        if def.flags & ACKEE_SYSTEM_PREDICTED != 0 && def.trigger.0 != ACKEE_TRIGGER_EVERY_RUN {
+            return Err(fail(
+                "a predicted system runs again for past ticks, whose events and changes are gone, \
+                 so it cannot have a trigger"
+                    .into(),
+            ));
+        }
         let mut access = Access::default();
         let mut queries = Vec::with_capacity(def.queries.len());
         let mut query_text = Vec::new();
@@ -758,32 +849,9 @@ impl ScriptHost {
             let mut dynamic = Vec::with_capacity(terms.len());
             let mut text = Vec::new();
             for (name, term_access) in terms {
-                // A module's own data component wins over an engine component of the same name
-                // (ABI 1.57 added engine terms a module may already use as names); `engine.`
-                // always names the engine's.
-                let own = !name.contains('.')
-                    && self
-                        .resolve_data(&format!("{module_name}.{name}"), None)
-                        .is_some();
-                let engine_term = (!own).then(|| self.engine_term(name)).flatten();
-                let (id, writable) = if let Some((_, term)) = engine_term {
-                    ((term.register)(world), term.writable)
-                } else if !ackee_scene::TRANSFORM_HAS_C_LAYOUT
-                    && TRANSFORM_TERMS.contains(&name.as_str())
-                {
-                    return Err(fail(format!(
-                        "query {q} names `{name}`, which this build of the engine keeps in \
-                         another layout than the one modules read (a deterministic or wasm32 \
-                         build), so a system cannot be given it"
-                    )));
-                } else {
-                    let index = self.resolve_data(name, Some(module_name)).ok_or_else(|| {
-                        fail(format!(
-                            "query {q} names `{name}`, which is no data component"
-                        ))
-                    })?;
-                    (self.data_types[index].component_id, true)
-                };
+                let (id, writable) = self
+                    .resolve_term(world, module_name, name)
+                    .map_err(|why| fail(format!("query {q} names `{name}`, {why}")))?;
                 let term = match *term_access {
                     ACKEE_TERM_READ => TermAccess::Read,
                     ACKEE_TERM_WRITE => TermAccess::Write,
@@ -859,6 +927,12 @@ impl ScriptHost {
         }
         if def.flags & ACKEE_SYSTEM_COMMANDS != 0 {
             access.set_commands();
+        }
+        let (trigger, trigger_text) = self
+            .resolve_trigger(world, module_name, &def.trigger)
+            .map_err(&fail)?;
+        if let Trigger::Rows(query) = &trigger {
+            access.extend(query.access());
         }
         // What every system body reads to run: the host's type records and the time.
         access.resource_read(TypeId::of::<ScriptHost>());
@@ -981,12 +1055,14 @@ impl ScriptHost {
         if parallel {
             names.push("parallel".into());
         }
+        if !trigger_text.is_empty() {
+            names.push(format!("on {trigger_text}"));
+        }
         let runtime = Arc::new(SystemRuntime::new(
             label.clone(),
-            def.run,
-            def.flags,
-            def.stage,
+            def,
             queries,
+            TriggerState::new(trigger, world.event_cursor()),
             resources,
             abi_minor,
         ));
@@ -1004,6 +1080,7 @@ impl ScriptHost {
             runtime,
             query_text,
             resource_text,
+            trigger_text,
         })
     }
 
@@ -1388,6 +1465,7 @@ mod tests {
             queries,
             resources: Vec::new(),
             run: nothing,
+            trigger: (ACKEE_TRIGGER_EVERY_RUN, String::new()),
         }
     }
 
@@ -1413,6 +1491,32 @@ mod tests {
             error.contains("`Boid`, which is no data component"),
             "{error}"
         );
+    }
+
+    /// A trigger on nothing, and one on a system that runs again for past ticks, are refused.
+    #[test]
+    fn a_trigger_that_cannot_work_is_refused() {
+        let terms = || vec![vec![("Transform".to_owned(), ACKEE_TERM_WRITE)]];
+        let mut world = World::new();
+        for kind in [
+            ACKEE_TRIGGER_ON_ADDED,
+            ACKEE_TRIGGER_ON_CHANGED,
+            ACKEE_TRIGGER_ON_REMOVED,
+        ] {
+            let mut def = system(terms(), Vec::new());
+            def.trigger = (kind, "Boid".into());
+            let error = refusal(&mut world, def);
+            assert!(
+                error.contains("its trigger names `Boid`, which is no data component"),
+                "{error}"
+            );
+        }
+        let mut def = system(terms(), Vec::new());
+        def.stage = ACKEE_STAGE_FIXED_UPDATE;
+        def.flags = ACKEE_SYSTEM_PREDICTED;
+        def.trigger = (ACKEE_TRIGGER_ON_EVENT, "ping".into());
+        let error = refusal(&mut world, def);
+        assert!(error.contains("cannot have a trigger"), "{error}");
     }
 
     /// Once the schedule has said what labels it has, an ordering against one it lacks is

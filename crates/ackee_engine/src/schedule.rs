@@ -1073,6 +1073,7 @@ impl Schedule {
     ///
     /// Inserts a default [`FixedTime`] (60 Hz) if the world has none.
     pub fn run(&mut self, world: &mut World) {
+        world.advance_event_frame();
         self.run_stage(Stage::PreUpdate, world);
 
         let delta = world
@@ -1091,6 +1092,7 @@ impl Schedule {
                 .expect("inserted above")
                 .begin_step();
             self.run_stage(Stage::FixedUpdate, world);
+            world.advance_event_fixed_step();
         }
 
         self.run_stage(Stage::Update, world);

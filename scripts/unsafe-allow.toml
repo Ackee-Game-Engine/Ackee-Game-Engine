@@ -75,3 +75,13 @@ reason = "macOS (Phase 11): ⌘Q routed to the window's close through applicatio
 crate = "crates/ackee_abi_core"
 extra = 2
 reason = "runtime meshes (ABI 1.54, ADR 0154) and runtime terraforming (ABI 1.55, ADR 0155): `AckeeMaterialDesc` and `AckeeTerrainSculpt` are versioned structs, so `Versioned` for each, with its safety comment, beside the others in src/args.rs"
+
+[[allow]]
+crate = "crates/ackee_script_host"
+extra = 2
+reason = "triggers (ABI 1.58, ADR 0158, src/systems.rs): a system beside others asks its trigger's component for changes through a walk the borrow checker cannot see is in the system's access: the walk, and the check before a main-thread system's run, each with its safety comment"
+
+[[allow]]
+crate = "sdk/rust/ackee"
+extra = 1
+reason = "triggers (ABI 1.58, ADR 0158, src/triggers.rs): an event's plain data copied out of the host's bytes as the type the sender used, with its safety comment"

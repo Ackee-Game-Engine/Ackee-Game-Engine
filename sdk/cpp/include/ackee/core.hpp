@@ -5430,6 +5430,23 @@ protected:
     bool trigger_event(Entity e, std::string_view event) {
         return has_reactivity() && api().event_trigger(context().host, e.raw(), event.data(), event.size());
     }
+    /// Whether the host has the ABI 1.58 triggers and events with data (ADR 0158).
+    [[nodiscard]] bool has_triggers() const { return api().abi_minor >= ACKEE_TRIGGERS_MINOR; }
+    /// Raises the event `event` with `data` (plain data, copied) on `e`, or on the whole world for
+    /// the null entity: systems with `ackee::on_event(event)` run when their stage next does, and
+    /// observers of it on the entity at the end of the stage. False for an empty name, a dead
+    /// entity, more than `ACKEE_EVENT_MAX_DATA` bytes, and on an older host.
+    template <class T>
+    bool send_event(Entity e, std::string_view event, const T& data) {
+        static_assert(std::is_trivially_copyable_v<T>, "an event carries plain data");
+        return has_triggers() && api().event_send(context().host, e.raw(), event.data(), event.size(),
+                                                  reinterpret_cast<const std::uint8_t*>(&data),
+                                                  static_cast<std::uint32_t>(sizeof(T)));
+    }
+    bool send_event(Entity e, std::string_view event) {
+        return has_triggers() &&
+               api().event_send(context().host, e.raw(), event.data(), event.size(), nullptr, 0);
+    }
 
     // ----- ABI 1.46: full-body IK -------------------------------------------------------------
     //
@@ -9009,6 +9026,9 @@ struct SystemEntry {
     std::vector<std::string> after;
     /// The engine system it runs in place of (ABI 1.56), or empty.
     std::string replaces;
+    /// What makes it run (ABI 1.58): an `ACKEE_TRIGGER_*` constant and its subject.
+    std::uint32_t trigger = ACKEE_TRIGGER_EVERY_RUN;
+    std::string trigger_subject;
     std::vector<std::vector<std::pair<std::string, std::uint32_t>>> queries;
     std::vector<std::pair<std::string, bool>> resources;
     AckeeStatus (*run)(const AckeeSystemContext*) noexcept = nullptr;
@@ -9227,6 +9247,9 @@ struct TestRegistrar {
                 static_cast<std::uint32_t>(sizeof(AckeeResourceAccess)),
                 entry.run,
                 entry.replaces.empty() ? AckeeStr{nullptr, 0} : str(entry.replaces),
+                entry.trigger,
+                0,
+                str(entry.trigger_subject),
             });
         }
         ext.data_count = static_cast<std::uint32_t>(data_infos.size());

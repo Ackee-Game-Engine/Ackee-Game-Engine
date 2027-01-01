@@ -72,6 +72,7 @@ pub use api_instruments::{CommandQueue, ModuleCommand, ModuleConsole, push_comma
 pub use api_online::LobbySearchResults;
 pub use api_storefront::TestState;
 mod api_components;
+mod api_events;
 mod api_rules;
 mod api_sky;
 mod api_terraform;

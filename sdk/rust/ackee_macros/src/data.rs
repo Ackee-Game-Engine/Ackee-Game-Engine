@@ -121,6 +121,7 @@ enum Param {
     },
     Res(Box<Type>, bool),
     Commands,
+    Events,
 }
 
 /// The last path segment of a type, with its generic arguments.
@@ -181,12 +182,13 @@ fn classify(ty: &Type) -> syn::Result<Param> {
             )),
         },
         "Commands" => Ok(Param::Commands),
+        "Events" => Ok(Param::Events),
         _ => Err(syn::Error::new_spanned(ty, PARAM_HELP)),
     }
 }
 
 const PARAM_HELP: &str = "a system's parameters are `&SystemCtx`, `Query<Data, Filter>`, `Res<R>`, \
-     `ResMut<R>` and `Commands`";
+     `ResMut<R>`, `Commands` and, for a system with a trigger, `Events`";
 
 /// The components a query's data writes and reads, by their type's text, for catching two terms
 /// that alias one write.
@@ -219,7 +221,7 @@ fn accesses(ty: &Type, out: &mut Vec<(String, bool, proc_macro2::Span)>) {
 }
 
 /// `#[system(stage = update, before = "label", after = "label", replaces = "label", parallel,
-/// main_thread, predicted)]`.
+/// main_thread, predicted, on_event = "name", on_added = T, on_changed = T, on_removed = T)]`.
 pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<TokenStream2> {
     let name = &item.sig.ident;
     if !item.sig.generics.params.is_empty() {
@@ -246,6 +248,7 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut replaces = None;
+    let mut trigger = None;
     let options =
         syn::parse::Parser::parse2(Punctuated::<Meta, Token![,]>::parse_terminated, attr)?;
     for option in options {
@@ -292,6 +295,15 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
                     _ => replaces = Some(text.value()),
                 }
             }
+            ("on_event" | "on_added" | "on_changed" | "on_removed", Meta::NameValue(nv)) => {
+                if trigger.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &option,
+                        "a system has one trigger at most",
+                    ));
+                }
+                trigger = Some(trigger_of(&key, &nv.value)?);
+            }
             ("parallel", Meta::Path(_)) => flags.push(quote!(::ackee::ffi::ACKEE_SYSTEM_PARALLEL)),
             ("main_thread", Meta::Path(_)) => {
                 flags.push(quote!(::ackee::ffi::ACKEE_SYSTEM_MAIN_THREAD))
@@ -303,7 +315,8 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
                 return Err(syn::Error::new_spanned(
                     &option,
                     "unknown system option (expected stage = .., before = \"..\", after = \"..\", \
-                     replaces = \"..\", parallel, main_thread or predicted)",
+                     replaces = \"..\", on_event = \"..\", on_added = T, on_changed = T, \
+                     on_removed = T, parallel, main_thread or predicted)",
                 ));
             }
         }
@@ -320,7 +333,15 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
         if !matches!(&*typed.pat, Pat::Ident(_)) {
             return Err(syn::Error::new_spanned(&typed.pat, "name each parameter"));
         }
-        params.push(classify(&typed.ty)?);
+        let param = classify(&typed.ty)?;
+        if matches!(param, Param::Events) && trigger.is_none() {
+            return Err(syn::Error::new_spanned(
+                &typed.ty,
+                "`Events` says what fired a system, so the system needs a trigger: on_event, \
+                 on_added, on_changed or on_removed",
+            ));
+        }
+        params.push(param);
     }
 
     // Two terms that alias one write, across all of the system's queries.
@@ -370,6 +391,7 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
     for param in &params {
         match param {
             Param::Ctx => args.push(quote!(ctx)),
+            Param::Events => args.push(quote!(::ackee::Events::new(ctx))),
             Param::Query { data, filter } => {
                 let filter: Type = filter
                     .as_deref()
@@ -400,6 +422,7 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
     let before = before.iter().map(|l| quote!(.before(#l)));
     let after = after.iter().map(|l| quote!(.after(#l)));
     let replaces = replaces.iter().map(|l| quote!(.replaces(#l)));
+    let trigger = trigger.iter();
     let flags = if flags.is_empty() {
         quote!(0)
     } else {
@@ -442,11 +465,43 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
                     #(#before)*
                     #(#after)*
                     #(#replaces)*
+                    #(#trigger)*
                     #(#decl)*
                     .run(Self::#run)
             }
         }
     })
+}
+
+/// The declaration of a trigger: an event's name, or a component's type (or, for added and
+/// removed, a name, which may be a behaviour's).
+fn trigger_of(key: &str, value: &Expr) -> syn::Result<TokenStream2> {
+    let kind = match key {
+        "on_event" => quote!(ACKEE_TRIGGER_ON_EVENT),
+        "on_added" => quote!(ACKEE_TRIGGER_ON_ADDED),
+        "on_changed" => quote!(ACKEE_TRIGGER_ON_CHANGED),
+        _ => quote!(ACKEE_TRIGGER_ON_REMOVED),
+    };
+    let subject = match value {
+        Expr::Lit(ExprLit {
+            lit: Lit::Str(text),
+            ..
+        }) if !text.value().is_empty() => quote!(#text),
+        Expr::Path(path) if key != "on_event" => quote!(<#path as ::ackee::Term>::TERM),
+        _ if key == "on_event" => {
+            return Err(syn::Error::new_spanned(
+                value,
+                "an event is named by a string, as `on_event = \"physics.CollisionBegin\"`",
+            ));
+        }
+        _ => {
+            return Err(syn::Error::new_spanned(
+                value,
+                "expected a data component's type, or a component's name as a string",
+            ));
+        }
+    };
+    Ok(quote!(.trigger(::ackee::ffi::#kind, #subject)))
 }
 
 const STAGE_HELP: &str = "expected a stage: pre_update, fixed_update, update or post_update";

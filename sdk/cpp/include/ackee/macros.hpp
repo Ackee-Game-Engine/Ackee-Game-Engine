@@ -229,7 +229,9 @@ private:
 /// `ackee::Commands&`. Options: a stage (`ackee::pre_update`, `fixed_update`, `update`,
 /// `post_update`), `ackee::parallel_system`, `ackee::main_thread`, `ackee::predicted`,
 /// `ackee::before("label")`, `ackee::after("label")` and `ackee::replaces("label")` (ABI 1.56:
-/// runs in place of that engine rule of the same stage).
+/// runs in place of that engine rule of the same stage), and one trigger (ABI 1.58):
+/// `ackee::on_event("name")`, `ackee::on_added<T>()`, `ackee::on_changed<T>()` or
+/// `ackee::on_removed<T>()`, with `ackee::Events` as a parameter to read what fired it.
 #define ACKEE_SYSTEM(Function, ...)                                                                    \
     [[maybe_unused]] static const ::ackee::detail::SystemRegistrar<&Function> ACKEE_DETAIL_CONCAT(     \
         ackee_system_, __LINE__){#Function, ::ackee::detail::system_options(__VA_ARGS__)}

@@ -187,12 +187,12 @@ these can be query terms too, read or written, with the same name in both SDKs:
 | `DirectionalLight` | `color`, `intensity`, `ambient`, `temperature`, `angular_diameter`, `shadows` | the same |
 | `Camera` | `fov_y_radians`, `near`, `far` (C++: `near_plane`, `far_plane`), `active` | the same |
 
-Each is the engine's copy of the runtime values of a component whose own layout isn't
-frozen: rigid bodies get a `Velocity`, lights and cameras their data component, and both go
-when their source does. A write is checked before it reaches the engine (a negative range
-becomes zero, a non-finite velocity is ignored). Only the fields a system changed are written
-back, so a push or a light change a behaviour makes in the same frame stays. Commands cannot insert them. The rules that
-copy them are `engine data.pull`, `engine data.apply`, `engine data.velocity in` and
+Each is the engine's copy of the runtime values of a component whose own layout isn't frozen:
+rigid bodies get a `Velocity`, lights and cameras their data component, and both go when their
+source does. A write is checked before it reaches the engine (a negative range becomes zero, a
+non-finite velocity is ignored). Only the fields a system changed are written back, so a push or
+a light change a behaviour makes in the same frame stays. Commands cannot insert them. The rules
+that copy them are `engine data.pull`, `engine data.apply`, `engine data.velocity in` and
 `engine data.velocity out`, and each can be switched off like any other rule.
 
 ```rust
@@ -231,6 +231,63 @@ or `scripts fixed` on the fixed step) and before the engine's physics.
 Module systems join the engine's schedule as its own systems do. The schedule places every
 system in a layer by what it reads and writes, and runs systems that cannot see each other's
 data side by side.
+
+### Triggers
+
+Since ABI 1.58 ([ADR 0158](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0158-triggers.md))
+a system can have one trigger. It then runs, at its place in its stage, only when the trigger
+fired since its last run:
+
+| Rust | C++ | Runs when |
+|---|---|---|
+| `on_event = "name"` | `ackee::on_event("name")` | the event was raised |
+| `on_added = T` | `ackee::on_added<T>()` | `T` was added to an entity |
+| `on_changed = T` | `ackee::on_changed<T>()` | `T` was added to an entity or changed on one |
+| `on_removed = T` | `ackee::on_removed<T>()` | `T` left an entity, or one with it was despawned |
+
+`T` is a data component or an engine component a query can name. Added and removed also take a
+behaviour, by its name as a string. Without a trigger a system runs every time its stage does:
+every frame, or every fixed step in `fixed_update`.
+
+```rust
+#[system(stage = fixed_update, after = "physics", on_event = "physics.CollisionBegin")]
+fn landed(events: Events, mut commands: Commands) {
+    for event in events.iter() {
+        if let Some(hit) = event.data::<PhysicsEvent>() {
+            commands.send_event(hit.other, "game.Hit", &Damage { amount: 5.0 });
+        }
+    }
+}
+```
+
+An `Events` parameter gives what fired the system, oldest first: the entity (none for an event of
+the whole world) and the data it carries. The entity may have been despawned since. For added,
+changed and removed the entities are what fired, with no data. The `Added` and `Changed` filters
+of a triggered system's queries also count from its own last run. A system sees everything
+that was there as added the first time it runs, and its own writes do not fire it again. In a
+parallel system every piece sees all the events.
+
+`send_event(entity, name, &data)` raises an event from a behaviour or a main-thread system at
+once; any other system raises it through its `Commands`. The data is a `#[derive(Data)]` type in
+Rust or any trivially copyable type in C++, up to 4096 bytes, and the reader must ask for the
+type the sender used: data of another size reads as none. `trigger_event` raises one
+without data. Both also reach [observers](reactivity.md#observers) on that entity.
+
+The engine raises:
+
+| Event | On | Data |
+|---|---|---|
+| `physics.CollisionBegin`, `physics.CollisionEnd` | each of the two entities | `PhysicsEvent`: `other` |
+| `physics.TriggerEnter`, `physics.TriggerExit` | each of the two entities | `PhysicsEvent` |
+| `physics.ContactForce` | each of the two entities | `ContactForceEvent`: `other`, `magnitude`, `force` |
+| `physics.JointBroken` | the joint's entity | `PhysicsEvent` |
+| `net.ClientConnected`, `net.ClientDisconnected`, `net.ClientAway`, `net.ClientRejoined` | the world | `NetEvent`: `client`, `previous` |
+| `replicated.<component>.<field>` | the entity, on a client | none; for a field with a [`notify`](reflection.md) |
+
+An event waits for every stage to have a turn, however many frames a fast display shows between
+two fixed steps. A system whose rule is off for longer than that misses it. While the game
+is paused the log keeps the newest 65,536. A `predicted` system cannot have a trigger, since the
+ticks it runs again for are past. `samples/triggers_rust` lights a lamp when a ball lands.
 
 ### Rules
 

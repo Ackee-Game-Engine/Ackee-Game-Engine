@@ -121,6 +121,7 @@ mod text;
 mod text_extras;
 mod time;
 mod transform;
+mod triggers;
 mod two_d;
 mod ui;
 mod ui_designer;
@@ -204,6 +205,7 @@ pub use text::Font;
 pub use text_extras::TextStyle;
 pub use time::AssetState;
 pub use transform::Transform;
+pub use triggers::{ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent};
 pub use two_d::{Move2d, Skeleton2dEvent, Skeleton2dEventKind};
 pub use ui::AccessRole;
 pub use ui_designer::LayoutHandle;
@@ -236,6 +238,7 @@ pub mod prelude {
         Query, Res, ResMut, Resource, SystemCtx, With, Without, system,
     };
     pub use crate::{Camera, DirectionalLight, PointLight, SpotLight, Velocity};
+    pub use crate::{ContactForceEvent, EventData, Events, NetEvent, PhysicsEvent, SystemEvent};
     pub use crate::{MaterialRef, MeshData, MeshFlags, MeshHandle, RuntimeMaterial, Submesh};
     pub use crate::{Sculpt, SculptTool, TerrainClear};
 }

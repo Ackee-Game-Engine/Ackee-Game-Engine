@@ -42,6 +42,9 @@ include = [
     "AckeeSpotLightData",
     "AckeeDirectionalLightData",
     "AckeeCameraData",
+    "AckeePhysicsEventData",
+    "AckeeContactForceEventData",
+    "AckeeNetEventData",
 ]
 
 [fn]

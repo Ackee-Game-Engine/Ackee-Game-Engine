@@ -310,20 +310,94 @@ impl Watcher {
 
 impl Behaviour for Watcher {}
 
+/// What the trigger systems watch (ABI 1.58).
+#[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Pulse {
+    pub beats: u32,
+}
+
+/// What a "ping" and an "echo" carry.
+#[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Ping {
+    pub amount: u32,
+}
+
+/// What the trigger systems heard, and how often each ran.
+#[derive(Resource, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Heard {
+    pub pings: u32,
+    pub ping_runs: u32,
+    pub amount: u32,
+    pub unnamed: u32,
+    pub echoes: u32,
+    pub fresh: u32,
+    pub beats: u32,
+    pub beat_runs: u32,
+    pub gone: u32,
+}
+
+/// Runs only when "ping" was raised, and answers each with an "echo" through its commands.
+#[system(stage = update, on_event = "ping")]
+fn on_ping(events: Events, mut heard: ResMut<Heard>, mut commands: Commands) {
+    heard.ping_runs += 1;
+    for event in events.iter() {
+        let amount = event.data::<Ping>().map_or(0, |p| p.amount);
+        heard.pings += 1;
+        heard.amount += amount;
+        heard.unnamed += u32::from(event.entity().is_none());
+        commands.send_event(event.entity(), "echo", &Ping { amount: amount * 2 });
+    }
+}
+
+#[system(stage = post_update, on_event = "echo")]
+fn on_echo(events: Events, mut heard: ResMut<Heard>) {
+    heard.echoes += events
+        .iter()
+        .filter_map(|e| e.data::<Ping>())
+        .map(|p| p.amount)
+        .sum::<u32>();
+}
+
+#[system(stage = update, on_added = Pulse)]
+fn on_fresh(events: Events, mut heard: ResMut<Heard>) {
+    heard.fresh += events.len() as u32;
+}
+
+/// Its `Changed` filter counts from its own last run, as its trigger does.
+#[system(stage = update, on_changed = Pulse)]
+fn on_beat(mut heard: ResMut<Heard>, mut changed: Query<&Pulse, Changed<Pulse>>) {
+    heard.beat_runs += 1;
+    heard.beats += changed.iter().map(|p| p.beats).sum::<u32>();
+}
+
+#[system(stage = update, on_removed = Pulse)]
+fn on_gone(events: Events, mut heard: ResMut<Heard>) {
+    heard.gone += events.len() as u32;
+}
+
 #[cfg(not(data_variant_b))]
 ackee::module!(
     "data_rust",
     [Medic, Walker, Watcher],
-    data: [Velocity, Health, Target, Spawner, Lifetime, Charge],
-    resources: [Tally, Totals],
-    systems: [integrate, decay, count, spawn_children, expire, census, cap, capped, regroup],
+    data: [Velocity, Health, Target, Spawner, Lifetime, Charge, Pulse],
+    resources: [Tally, Totals, Heard],
+    systems: [
+        integrate, decay, count, spawn_children, expire, census, cap, capped, regroup, on_ping,
+        on_echo, on_fresh, on_beat, on_gone,
+    ],
 );
 
 #[cfg(data_variant_b)]
 ackee::module!(
     "data_rust",
     [Medic, Walker, Watcher],
-    data: [Velocity, Health, Target, Spawner, Charge],
-    resources: [Tally, Totals],
-    systems: [integrate, decay, count, spawn_children, census, cap, capped, regroup],
+    data: [Velocity, Health, Target, Spawner, Charge, Pulse],
+    resources: [Tally, Totals, Heard],
+    systems: [
+        integrate, decay, count, spawn_children, census, cap, capped, regroup, on_ping, on_echo,
+        on_fresh, on_beat, on_gone,
+    ],
 );

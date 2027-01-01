@@ -35,6 +35,7 @@ mod component;
 mod dynamic;
 mod entity;
 mod error;
+mod events;
 mod external;
 mod query;
 mod reactive;
@@ -54,6 +55,7 @@ pub use dynamic::{
 };
 pub use entity::Entity;
 pub use error::EcsError;
+pub use events::{EventKind, EventRecord, MAX_EVENT_RECORDS};
 pub use external::{ExternalBody, ExternalSystem, ExternalSystems};
 pub use query::{
     Access, Added, Changed, QueryChunk, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, With,

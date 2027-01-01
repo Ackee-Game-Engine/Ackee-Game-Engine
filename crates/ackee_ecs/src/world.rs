@@ -138,6 +138,7 @@ pub struct World {
     guard: Option<ResourceGuard>,
     /// Required components and observers (Phase 66).
     pub(crate) reactivity: crate::reactive::Reactivity,
+    pub(crate) event_log: crate::events::EventLog,
 }
 
 /// Resources an exclusive system may only touch if it said so (Phase 23).
@@ -214,6 +215,7 @@ impl World {
             commands: CommandQueue::default(),
             guard: None,
             reactivity: Default::default(),
+            event_log: Default::default(),
         };
         let empty = world.archetype_for(&[]);
         debug_assert_eq!(empty, ArchetypeId::EMPTY);

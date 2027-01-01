@@ -69,6 +69,7 @@ use ackee_scene::hierarchy::{GlobalTransform, Parent};
 use ackee_scene::{PrefabSource, Transform};
 use ackee_script_host::{EntityInputSource, ScriptHost};
 
+use crate::engine_events;
 use crate::game::{GameAssets, attach_entity_tree, despawn_entity, finish_entity_refs};
 use crate::rollback::SimulationSnapshot;
 
@@ -1324,6 +1325,7 @@ fn server_receive(world: &mut World) {
             }
         }
     }
+    engine_events::send_connections(world, &events);
     world.insert_resource(events);
     let mut calls = Vec::new();
     'peers: for peer in session.session.clients() {
@@ -1403,6 +1405,12 @@ fn server_receive(world: &mut World) {
         }
     }
     world.insert_resource(session);
+    for peer in &joined {
+        engine_events::send_net(world, engine_events::CLIENT_CONNECTED, peer.0 as u32, 0);
+    }
+    for peer in &left {
+        engine_events::send_net(world, engine_events::CLIENT_DISCONNECTED, peer.0 as u32, 0);
+    }
     // Gameplay hears about arrivals and departures before any of the new client's calls.
     if (!joined.is_empty() || !left.is_empty()) && world.resource::<ScriptHost>().is_some() {
         world.resource_scope::<ScriptHost, _>(|world, host| {
@@ -1983,6 +1991,7 @@ fn client_receive(world: &mut World) {
             SessionEvent::Away { .. } => {}
         }
     }
+    engine_events::send_connections(world, &events);
     world.insert_resource(events);
     if promote {
         migration::promote(world, session);
@@ -2949,6 +2958,16 @@ fn notify_fields(
     registry: &ReplicationRegistry,
     notify: Vec<(Entity, usize, usize)>,
 ) {
+    for &(entity, component, field) in &notify {
+        if let Some(component) = registry.component(component) {
+            engine_events::send_field_changed(
+                world,
+                entity,
+                component.name(),
+                &component.fields()[field].name,
+            );
+        }
+    }
     if notify.is_empty() || world.resource::<ScriptHost>().is_none() {
         return;
     }

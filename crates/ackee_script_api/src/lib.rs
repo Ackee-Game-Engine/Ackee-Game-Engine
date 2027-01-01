@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 57;
+pub const ACKEE_API_VERSION_MINOR: u32 = 58;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -473,6 +473,26 @@ pub const ACKEE_RULES_MINOR: u32 = 56;
 /// terms (ABI 1.57, ADR 0157): `Velocity`, `PointLight`, `SpotLight`, `DirectionalLight` and
 /// `Camera`, with [`AckeeApi::engine_component_count`] and the calls after it.
 pub const ACKEE_ENGINE_DATA_MINOR: u32 = 57;
+/// The first minor version where a system can run on a trigger instead of every time its stage
+/// does (ABI 1.58, ADR 0158): [`AckeeSystemInfo::trigger`], with [`AckeeApi::event_send`] and the
+/// calls after it.
+pub const ACKEE_TRIGGERS_MINOR: u32 = 58;
+/// [`AckeeSystemInfo::trigger`]: the system runs every time its stage does.
+pub const ACKEE_TRIGGER_EVERY_RUN: u32 = 0;
+/// [`AckeeSystemInfo::trigger`]: it runs when the event its subject names was raised since it
+/// last ran.
+pub const ACKEE_TRIGGER_ON_EVENT: u32 = 1;
+/// [`AckeeSystemInfo::trigger`]: it runs when its subject, a component, changed on some entity (or
+/// was added to one) since it last ran.
+pub const ACKEE_TRIGGER_ON_CHANGED: u32 = 2;
+/// [`AckeeSystemInfo::trigger`]: it runs when its subject was added to some entity since it last
+/// ran.
+pub const ACKEE_TRIGGER_ON_ADDED: u32 = 3;
+/// [`AckeeSystemInfo::trigger`]: it runs when its subject was removed from some entity, or an
+/// entity with it was despawned, since it last ran.
+pub const ACKEE_TRIGGER_ON_REMOVED: u32 = 4;
+/// The most bytes [`AckeeApi::event_send`] carries.
+pub const ACKEE_EVENT_MAX_DATA: u32 = 4096;
 /// [`AckeeComponentSchema::flags`]: systems may write it.
 pub const ACKEE_COMPONENT_WRITABLE: u32 = 1 << 0;
 /// [`AckeeComponentSchema::flags`]: commands may insert it.
@@ -6193,6 +6213,79 @@ pub struct AckeeApi {
         field_name: *mut c_char,
         capacity: usize,
     ) -> usize,
+
+    // ABI 1.58 (ADR 0158): triggers. A system whose [`AckeeSystemInfo::trigger`] is not
+    // `ACKEE_TRIGGER_EVERY_RUN` runs only when it fired, and reads what fired it here.
+    // `ACKEE_TRIGGERS_MINOR`.
+    /// Raises the event `event` with `data_size` bytes of `data` (plain data, copied; none for
+    /// 0), on `entity` or, for the zeroed entity, on the whole world. Systems triggered by it run
+    /// when their stage next does, and observers of it on the entity at the end of the stage.
+    ///
+    /// From a behaviour or a main-thread system the event is raised at once; any other system
+    /// queues it with its commands (so it must declare `ACKEE_SYSTEM_COMMANDS`), and a parallel
+    /// tick with its own. False for an empty name, a dead entity, more than
+    /// [`ACKEE_EVENT_MAX_DATA`] bytes, or a system that may not queue.
+    pub event_send: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        event: *const c_char,
+        event_len: usize,
+        data: *const u8,
+        data_size: u32,
+    ) -> bool,
+    /// How many things fired the running system: the events raised, or the entities its subject
+    /// was added to, changed on or removed from, since it last ran. 0 for a system without a
+    /// trigger and outside a system.
+    pub system_event_count: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// The `index`th thing that fired the running system, oldest first; false past the end.
+    pub system_event:
+        unsafe extern "C" fn(host: *mut c_void, index: u32, out: *mut AckeeSystemEvent) -> bool,
+}
+
+/// One thing that fired a triggered system ([`AckeeApi::system_event`], ABI 1.58).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeSystemEvent {
+    /// The entity it happened to, which may be gone by now (always, for a despawn); zeroed for
+    /// an event of the whole world.
+    pub entity: AckeeEntity,
+    /// The data the event was sent with: `data_size` bytes, not aligned, valid until the system's
+    /// `run` returns. Null for none.
+    pub data: *const c_void,
+    pub data_size: u32,
+    pub _reserved: u32,
+}
+
+/// The data of the engine's `physics.CollisionBegin`, `physics.CollisionEnd`,
+/// `physics.TriggerEnter`, `physics.TriggerExit` and `physics.JointBroken` events (ABI 1.58),
+/// raised on each of the two entities.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeePhysicsEventData {
+    /// The other entity; zeroed for a joint to the world.
+    pub other: AckeeEntity,
+}
+
+/// The data of the engine's `physics.ContactForce` event (ABI 1.58), raised on each of the two
+/// entities.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeContactForceEventData {
+    pub other: AckeeEntity,
+    /// The sum of the contact forces' magnitudes, in newtons.
+    pub magnitude: f32,
+    /// The force that pushes this entity.
+    pub force: AckeeVec3,
+}
+
+/// The data of the engine's `net.` events (ABI 1.58), which are raised on the whole world.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeNetEventData {
+    /// The client; for `net.ClientRejoined`, the id it has now.
+    pub client: u32,
+    /// For `net.ClientRejoined`, the id it had before; 0 otherwise.
+    pub previous: u32,
 }
 
 /// An engine component's schema ([`AckeeApi::component_schema`], ABI 1.57).
@@ -7349,6 +7442,15 @@ pub struct AckeeSystemInfo {
     /// place in the order. An unknown name, another stage's system, a module's system and a
     /// system another module already replaces are refused at load.
     pub replaces: AckeeStr,
+
+    // ----- ABI 1.58 -------------------------------------------------------------------------
+    /// What makes it run: an `ACKEE_TRIGGER_*` constant (ADR 0158). A module built before 1.58
+    /// declares a shorter entry, which reads as `ACKEE_TRIGGER_EVERY_RUN`.
+    pub trigger: u32,
+    pub _trigger_reserved: u32,
+    /// The trigger's subject: an event's name, or a component named as a query's term is (for
+    /// added and removed, a behaviour's name too). Empty for `ACKEE_TRIGGER_EVERY_RUN`.
+    pub trigger_subject: AckeeStr,
 }
 
 /// What a system's `run` is handed (ABI 1.52).
@@ -7633,7 +7735,15 @@ const _: () = {
     // ABI 1.57 (ADR 0157): four schema calls, from `engine_component_count` to `component_field`.
     assert!(std::mem::offset_of!(AckeeApi, engine_component_count) == ACKEE_API_1_56_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, component_field) == ACKEE_API_1_56_SIZE + 3 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_56_SIZE + 4 * 8);
+    assert!(ACKEE_API_1_57_SIZE == ACKEE_API_1_56_SIZE + 4 * 8);
+    // ABI 1.58 (ADR 0158): three trigger calls, from `event_send` to `system_event`.
+    assert!(std::mem::offset_of!(AckeeApi, event_send) == ACKEE_API_1_57_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, system_event) == ACKEE_API_1_57_SIZE + 2 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_57_SIZE + 3 * 8);
+    assert!(size_of::<AckeeSystemEvent>() == 24);
+    assert!(size_of::<AckeePhysicsEventData>() == 8);
+    assert!(size_of::<AckeeContactForceEventData>() == 24);
+    assert!(size_of::<AckeeNetEventData>() == 8);
     assert!(size_of::<AckeeComponentSchema>() == 16);
     assert!(size_of::<AckeeComponentField>() == 8);
     assert!(size_of::<AckeeVelocityData>() == 24);
@@ -7659,7 +7769,9 @@ const _: () = {
     assert!(size_of::<AckeeSystemContext>() == 32);
     // ABI 1.56 appended `replaces`; a module built before it declares 80 bytes.
     assert!(std::mem::offset_of!(AckeeSystemInfo, replaces) == 80);
-    assert!(size_of::<AckeeSystemInfo>() == 96);
+    // ABI 1.58 appended the trigger; a module built before it declares 96 bytes.
+    assert!(std::mem::offset_of!(AckeeSystemInfo, trigger) == 96);
+    assert!(size_of::<AckeeSystemInfo>() == 120);
     assert!(size_of::<AckeeDataInfo>() == 64);
     assert!(size_of::<AckeeLatencyReport>() == 56);
     assert!(align_of::<AckeeLatencyReport>() == 8);
@@ -7881,6 +7993,10 @@ pub const ACKEE_API_1_55_SIZE: usize = 4800;
 /// The size of [`AckeeApi`] as ABI 1.56 laid it out, which is where the 1.57 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_56_SIZE: usize = 4840;
+
+/// The size of [`AckeeApi`] as ABI 1.57 laid it out, which is where the 1.58 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_57_SIZE: usize = 4872;
 
 #[cfg(test)]
 mod tests {

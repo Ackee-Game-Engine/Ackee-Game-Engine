@@ -61,7 +61,9 @@ pub fn derive_resource(input: TokenStream) -> TokenStream {
 /// `Res<R>`, `ResMut<R>`, `Commands`) are its declaration, so what it reaches cannot drift from
 /// what it says. Options: `stage = pre_update | fixed_update | update | post_update`,
 /// `before = "label"`, `after = "label"`, `replaces = "label"` (an engine system it runs in
-/// place of, ABI 1.56), `parallel`, `main_thread`, `predicted`.
+/// place of, ABI 1.56), `parallel`, `main_thread`, `predicted`, and one trigger (ABI 1.58):
+/// `on_event = "name"`, `on_added = T`, `on_changed = T` or `on_removed = T`. A system with a
+/// trigger runs only when it fired, and an `Events` parameter says what fired it.
 #[proc_macro_attribute]
 pub fn system(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = parse_macro_input!(item as syn::ItemFn);
